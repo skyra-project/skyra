@@ -11,7 +11,7 @@ const Root = LanguageKeys.Commands.Moderation;
 	entries: [
 		{ name: 'mute', key: Root.ChatInputVoiceMute, command: 'vmute' },
 		{ name: 'unmute', key: Root.ChatInputVoiceUnmute, command: 'vunmute' },
-		{ name: 'kick', key: Root.ChatInputVoiceKick, command: 'voicekick' }
+		{ name: 'kick', key: Root.ChatInputVoiceKick, command: 'voicekick', requiredMemberPermissions: PermissionFlagsBits.MoveMembers }
 	]
 })
 export class UserCommand extends ModerationGroupCommand {}

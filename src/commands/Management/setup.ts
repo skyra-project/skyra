@@ -1,10 +1,10 @@
-import { readSettings, writeSettings } from '#lib/database';
+import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { getAction } from '#lib/moderation';
 import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
-import { resolveRoleOption } from '#utils/moderation-utilities';
+import { assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
 import { TypeVariation } from '#utils/moderationConstants';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
@@ -35,7 +35,7 @@ export class UserCommand extends SkyraCommand {
 		registry.registerChatInputCommand((builder) =>
 			applyLocalizedBuilder(builder, Root.ChatInputSetup)
 				.setContexts(InteractionContextType.Guild)
-				.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+				.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild | PermissionFlagsBits.ManageRoles | PermissionFlagsBits.ManageChannels)
 				.addSubcommand((subcommand) =>
 					applyLocalizedBuilder(subcommand, Root.ChatInputSetupRestrictionRole)
 						.addIntegerOption((option) =>
@@ -59,20 +59,27 @@ export class UserCommand extends SkyraCommand {
 	}
 
 	public override async chatInputRun(interaction: SkyraCommand.ChatInputInteraction) {
+		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles | PermissionFlagsBits.ManageChannels);
+
 		const { guild } = interaction;
 		const action = getAction(interaction.options.getInteger('type', true) as RestrictionType);
 		const selected = interaction.options.getRole('role') ? await resolveRoleOption(interaction) : null;
 
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-		if (selected) await writeSettings(guild, { [action.roleKey]: selected.id });
 
 		// Without a role, the channels are updated for the one already configured, if any:
 		const settings = await readSettings(guild);
-		const configured = guild.roles.cache.get(settings[action.roleKey] ?? '');
+		const previousId = settings[action.roleKey] ?? '';
+		const configured = guild.roles.cache.get(previousId);
 		const role = selected ?? configured ?? (await action.createRole(guild, interaction.user));
 		await action.updateChannelsOverrides(guild, role);
 
-		const content = getSupportedUserLanguageT(interaction)(Root.SetupRestrictionRoleSuccess, { role: roleMention(role.id) });
-		return interaction.editReply({ content });
+		// The channels must be ready before the restricted members are moved to the new role:
+		const failed = selected ? await action.replaceRole(guild, selected, interaction.user) : 0;
+
+		const t = getSupportedUserLanguageT(interaction);
+		const content = [t(Root.SetupRestrictionRoleSuccess, { role: roleMention(role.id) })];
+		if (failed > 0) content.push(t(Root.SetupRestrictionRoleFailed, { count: failed, role: roleMention(previousId) }));
+		return interaction.editReply({ content: content.join('\n') });
 	}
 }

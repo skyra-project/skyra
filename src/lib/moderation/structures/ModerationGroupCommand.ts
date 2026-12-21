@@ -3,6 +3,7 @@ import type { ModerationCommand } from '#lib/moderation/structures/ModerationCom
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
 import type { GuildMessage } from '#lib/types';
 import { seconds } from '#utils/common';
+import { assertMemberPermissions } from '#utils/moderation-utilities';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type ChatInputCommand } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
@@ -48,11 +49,17 @@ export abstract class ModerationGroupCommand extends SkyraCommand {
 	}
 
 	public override async chatInputRun(interaction: SkyraCommand.ChatInputInteraction) {
-		const command = this.#getCommand(this.#entries.get(interaction.options.getSubcommand(true))!);
+		const entry = this.#entries.get(interaction.options.getSubcommand(true))!;
+		const command = this.#getCommand(entry) as ModerationCommand<any, any> & ChatInputCommand;
 
-		// The framework only checks this command's preconditions, each subcommand has its own (e.g. client permissions):
-		const result = await command.preconditions.chatInputRun(interaction, command as ChatInputCommand, {});
-		if (result.isErr()) throw result.unwrapErr();
+		if (entry.requiredMemberPermissions) assertMemberPermissions(interaction, entry.requiredMemberPermissions);
+
+		// The framework only checks this command's preconditions. Each subcommand may be disabled in the server or the
+		// channel, which is a global precondition, and has its own (e.g. client permissions):
+		for (const preconditions of [this.container.stores.get('preconditions'), command.preconditions]) {
+			const result = await preconditions.chatInputRun(interaction, command, {});
+			if (result.isErr()) throw result.unwrapErr();
+		}
 
 		return command.chatInputRun(interaction);
 	}
@@ -72,6 +79,8 @@ export namespace ModerationGroupCommand {
 		key: string;
 		/** The name of the {@link ModerationCommand} to run. */
 		command: string;
+		/** The permissions the member needs on top of the group's, checked in the server. */
+		requiredMemberPermissions?: bigint;
 	}
 
 	export interface Options extends Partial<SkyraCommand.Options> {

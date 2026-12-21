@@ -137,6 +137,44 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	}
 
 	/**
+	 * Changes the role for this action, moving the members that have the previous one to it. Undoing the action only looks
+	 * at the configured role, so they would keep the previous one forever otherwise.
+	 *
+	 * @param guild - The guild to change the role at.
+	 * @param role - The new role.
+	 * @param author - The user who authorized the change.
+	 * @returns The number of members that could not be moved.
+	 * @throws {UserError} If the previous role is in use and shared with another action, as it is unknown which one applied it.
+	 */
+	public async replaceRole(guild: Guild, role: Role, author: User): Promise<number> {
+		const replaced = await this.#replaceRoleSettings(guild, role);
+		if (replaced === null) return 0;
+
+		const { previousId, userIds } = replaced;
+		const reason = `[Role Setup] Authorized by ${author.username} (${author.id}).`;
+		let failed = 0;
+		for (const userId of userIds) {
+			try {
+				const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
+				// Members who left get the new role when they join back:
+				if (!member?.roles.cache.has(previousId)) continue;
+
+				const roles = new Set(member.roles.cache.keys());
+				roles.delete(guild.id);
+				roles.delete(previousId);
+				// The action may have been undone since the settings were changed:
+				if (await getStickyRoles(guild).has(userId, role.id)) roles.add(role.id);
+				await member.edit({ roles: [...roles], reason });
+			} catch (error) {
+				container.logger.error(this.logPrefix, `Could not replace the role ${previousId} of ${userId}:`, error);
+				failed++;
+			}
+		}
+
+		return failed;
+	}
+
+	/**
 	 * Updates the channel overrides for a given guild and role.
 	 *
 	 * This method iterates through all the channels in the guild, excluding threads, and updates the channel overrides
@@ -406,6 +444,40 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		return role;
 	}
 
+	/**
+	 * Replaces the configured role, and the sticky roles of the members it was applied to, in a single write.
+	 *
+	 * @returns The previous role and the users who had it, or `null` if there is nobody to move.
+	 */
+	async #replaceRoleSettings(guild: Guild, role: Role) {
+		using trx = await writeSettingsTransaction(guild);
+
+		const { settings } = trx;
+		const previousId = settings[this.roleKey];
+		if (previousId === role.id) return null;
+
+		// Every role action adds a sticky role, and removes it when undone:
+		const userIds = isNullish(previousId)
+			? []
+			: settings.stickyRoles.filter((entry) => entry.roles.includes(previousId)).map((entry) => entry.user);
+		if (isNullish(previousId) || userIds.length === 0) {
+			await trx.write({ [this.roleKey]: role.id }).submit();
+			return null;
+		}
+
+		if (RoleKeys.some((key) => key !== this.roleKey && settings[key] === previousId)) {
+			throw new UserError({ identifier: Root.SetupRestrictionRoleShared });
+		}
+
+		const stickyRoles = settings.stickyRoles.map((entry) =>
+			entry.roles.includes(previousId)
+				? { user: entry.user, roles: [...new Set(entry.roles.map((id) => (id === previousId ? role.id : id)))] }
+				: entry
+		);
+		await trx.write({ [this.roleKey]: role.id, stickyRoles }).submit();
+		return { previousId, userIds };
+	}
+
 	#extractRoles(member: GuildMember, highestPosition: number) {
 		const keepRoles = new Set<Snowflake>();
 		const removedRoles = new Set<Snowflake>();
@@ -448,3 +520,12 @@ export namespace RoleModerationAction {
 		Voice = 'rolesRestrictedVoice'
 	}
 }
+
+const RoleKeys = [
+	RoleModerationAction.RoleKey.All,
+	RoleModerationAction.RoleKey.Reaction,
+	RoleModerationAction.RoleKey.Embed,
+	RoleModerationAction.RoleKey.Emoji,
+	RoleModerationAction.RoleKey.Attachment,
+	RoleModerationAction.RoleKey.Voice
+] as const;

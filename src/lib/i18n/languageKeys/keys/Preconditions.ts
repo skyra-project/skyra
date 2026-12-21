@@ -37,6 +37,7 @@ export const ThreadOnly = T('preconditions:threadOnly');
 
 // Skyra:
 export const Administrator = FT<{ command: Command }>('preconditions:administrator');
+export const DisabledGuild = T('preconditions:disabledGuild');
 export const Moderator = FT<{ command: Command }>('preconditions:moderator');
 export const NewsOnly = T('preconditions:newsOnly');
 export const PermissionNodes = T('preconditions:permissionNodes');

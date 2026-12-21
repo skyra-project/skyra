@@ -234,4 +234,6 @@ export const RestrictionRoleNotConfigured = T('commands/moderation:restrictionRo
 export const RoleHigherHierarchyAuthor = T('commands/moderation:roleHigherHierarchyAuthor');
 export const RoleHigherHierarchySkyra = T('commands/moderation:roleHigherHierarchySkyra');
 export const RoleNotAssignable = T('commands/moderation:roleNotAssignable');
+export const SetupRestrictionRoleFailed = FT<{ count: number; role: string }>('commands/moderation:setupRestrictionRoleFailed');
+export const SetupRestrictionRoleShared = T('commands/moderation:setupRestrictionRoleShared');
 export const SetupRestrictionRoleSuccess = FT<{ role: string }>('commands/moderation:setupRestrictionRoleSuccess');

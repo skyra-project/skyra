@@ -7,7 +7,7 @@ import { isGuildOwner } from '#utils/functions';
 import { resolveTimeSpan } from '#utils/resolvers';
 import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
 import { isNullishOrEmpty } from '@sapphire/utilities';
-import type { Role } from 'discord.js';
+import type { ChatInputCommandInteraction, Role } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
 
@@ -57,6 +57,15 @@ export function resolveDeleteMessagesOption(interaction: ModerationCommand.Inter
 
 export function registerRoleOption(builder: ModerationCommand.OptionsBuilder) {
 	builder.addRoleOption((option) => applyLocalizedBuilder(option, Root.OptionsRole).setRequired(true));
+}
+
+/**
+ * Ensures the member who used the command has the given permissions in the server, for the actions that need more than
+ * what the command itself asks for.
+ */
+export function assertMemberPermissions(interaction: ChatInputCommandInteraction<'cached'>, permissions: bigint) {
+	const missing = interaction.member.permissions.missing(permissions);
+	if (missing.length > 0) throw getSupportedUserLanguageT(interaction)(LanguageKeys.Preconditions.UserPermissions, { missing });
 }
 
 /**

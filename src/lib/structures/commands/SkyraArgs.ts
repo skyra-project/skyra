@@ -1,7 +1,7 @@
 import { Args, Result, UserError, type MessageCommand } from '@sapphire/framework';
-import { ArgumentStream, Parser } from '@sapphire/lexure';
+import { ArgumentStream, Parser, type ParserResult } from '@sapphire/lexure';
 import type { TFunction } from '@sapphire/plugin-i18next';
-import type { Message } from 'discord.js';
+import type { ChatInputCommandInteraction, Message } from 'discord.js';
 
 export class SkyraArgs extends Args {
 	public override t: TFunction;
@@ -52,6 +52,18 @@ export class SkyraArgs extends Args {
 		// eslint-disable-next-line @typescript-eslint/dot-notation
 		const args = new ArgumentStream(parser.run(command['lexer'].run(parameters)));
 		return new SkyraArgs(message, command, args, context, t);
+	}
+
+	/**
+	 * Creates an instance that holds a slash command option as its only parameter, spaces included. This allows using
+	 * arguments and serializers, which only read who sent the message and where.
+	 */
+	public static fromOption(command: MessageCommand, interaction: ChatInputCommandInteraction<'cached'>, parameter: string, t: TFunction) {
+		const { client, guild, guildId, channel, channelId, member, user } = interaction;
+		const message = { client, guild, guildId, channel, channelId, member, author: user, content: parameter } as unknown as Message;
+		const ordered = [{ value: parameter, raw: parameter, separators: [], leading: '' }];
+		const parser = new ArgumentStream({ ordered, flags: new Set(), options: new Map() } as unknown as ParserResult);
+		return new SkyraArgs(message, command, parser, { commandName: command.name, commandPrefix: '/', prefix: '/' }, t);
 	}
 }
 

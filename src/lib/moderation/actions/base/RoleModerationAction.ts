@@ -1,4 +1,4 @@
-import { readSettings, writeSettings, writeSettingsTransaction } from '#lib/database';
+import { readSettings, writeSettings, writeSettingsTransaction, type ReadonlyGuildData } from '#lib/database';
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
@@ -172,6 +172,18 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		}
 
 		return failed;
+	}
+
+	/**
+	 * Ensures {@linkcode replaceRole} would accept the role, for callers with work to do before replacing it.
+	 *
+	 * @param settings - The guild's settings.
+	 * @param role - The role that will replace the configured one.
+	 */
+	public assertReplaceableRole(settings: ReadonlyGuildData, role: Role) {
+		const previousId = settings[this.roleKey];
+		if (isNullish(previousId) || previousId === role.id) return;
+		if (this.#getRestrictedUserIds(settings, previousId).length > 0) this.#assertNotShared(settings, previousId);
 	}
 
 	/**
@@ -449,6 +461,17 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @returns The previous role and the users who had it, or `null` if there is nobody to move.
 	 */
+	#getRestrictedUserIds(settings: ReadonlyGuildData, roleId: Snowflake | null) {
+		if (isNullish(roleId)) return [];
+		return settings.stickyRoles.filter((entry) => entry.roles.includes(roleId)).map((entry) => entry.user);
+	}
+
+	#assertNotShared(settings: ReadonlyGuildData, roleId: Snowflake) {
+		if (RoleKeys.some((key) => key !== this.roleKey && settings[key] === roleId)) {
+			throw new UserError({ identifier: Root.SetupRestrictionRoleShared });
+		}
+	}
+
 	async #replaceRoleSettings(guild: Guild, role: Role) {
 		using trx = await writeSettingsTransaction(guild);
 
@@ -457,17 +480,13 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		if (previousId === role.id) return null;
 
 		// Every role action adds a sticky role, and removes it when undone:
-		const userIds = isNullish(previousId)
-			? []
-			: settings.stickyRoles.filter((entry) => entry.roles.includes(previousId)).map((entry) => entry.user);
+		const userIds = this.#getRestrictedUserIds(settings, previousId);
 		if (isNullish(previousId) || userIds.length === 0) {
 			await trx.write({ [this.roleKey]: role.id }).submit();
 			return null;
 		}
 
-		if (RoleKeys.some((key) => key !== this.roleKey && settings[key] === previousId)) {
-			throw new UserError({ identifier: Root.SetupRestrictionRoleShared });
-		}
+		this.#assertNotShared(settings, previousId);
 
 		const stickyRoles = settings.stickyRoles.map((entry) =>
 			entry.roles.includes(previousId)

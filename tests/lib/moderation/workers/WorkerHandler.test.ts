@@ -110,7 +110,8 @@ describe('WorkerHandler', () => {
 		const given: NoId<IncomingRunRegExpPayload> = { type: IncomingType.RunRegExp, regExp, content: `${'a'.repeat(100)}!` };
 
 		await expect(handler.send(given, 5)).rejects.toBeInstanceOf(TimeoutError);
-		expect(handleMessage).not.toHaveBeenCalled();
+		// The worker's first heartbeat may arrive in the meantime, but never a response:
+		expect(handleMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: 0 }));
 		expect(restart).toHaveBeenCalledTimes(1);
 		expect(destroy).toHaveBeenCalledTimes(1);
 		expect(terminate).toHaveBeenCalledTimes(1);

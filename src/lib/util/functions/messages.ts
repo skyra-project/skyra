@@ -5,7 +5,14 @@ import { canReact, canRemoveAllReactions } from '@sapphire/discord.js-utilities'
 import { container } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { resolveKey, type TOptions } from '@sapphire/plugin-i18next';
-import { RESTJSONErrorCodes, type Message, type MessageCreateOptions, type UserResolvable } from 'discord.js';
+import {
+	MessageFlags,
+	RESTJSONErrorCodes,
+	type ChatInputCommandInteraction,
+	type Message,
+	type MessageCreateOptions,
+	type UserResolvable
+} from 'discord.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const messageCommands = new WeakMap<Message, SkyraCommand>();
@@ -197,4 +204,18 @@ export async function promptForMessage(
 	floatPromise(deleteMessage(response));
 
 	return responses.size === 0 ? null : responses.first()!.content;
+}
+
+/**
+ * Replies privately to an interaction, sending the content as a file if it does not fit in a message.
+ * @param interaction The interaction to reply to.
+ * @param content The content to send.
+ * @param name The name of the file, without the extension.
+ */
+export function replyPrivately(interaction: ChatInputCommandInteraction, content: string, name: string) {
+	if (content.length > 2000) {
+		return interaction.reply({ files: [{ attachment: Buffer.from(content), name: `${name}.txt` }], flags: MessageFlags.Ephemeral });
+	}
+
+	return interaction.reply({ content, flags: MessageFlags.Ephemeral });
 }

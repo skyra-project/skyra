@@ -3,13 +3,14 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
+import { replyPrivately } from '#utils/functions';
+import { assertManageableRoles, assertMemberPermissions } from '#utils/moderation-utilities';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
 import {
 	InteractionContextType,
-	MessageFlags,
 	PermissionFlagsBits,
 	type AutocompleteInteraction,
 	type Guild,
@@ -38,7 +39,7 @@ export class UserCommand extends SkyraSubcommand {
 		registry.registerChatInputCommand((builder) =>
 			applyLocalizedBuilder(builder, Root.ChatInputRoleSets)
 				.setContexts(InteractionContextType.Guild)
-				.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+				.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild | PermissionFlagsBits.ManageRoles)
 				.addSubcommand((subcommand) =>
 					applyLocalizedBuilder(subcommand, Root.ChatInputRoleSetsAdd)
 						.addStringOption((option) => this.registerName(option).setRequired(true))
@@ -67,28 +68,38 @@ export class UserCommand extends SkyraSubcommand {
 
 	public async chatInputAdd(interaction: SkyraSubcommand.Interaction) {
 		const t = getSupportedUserLanguageT(interaction);
+		const name = interaction.options.getString('name', true);
+		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
+
+		// Claiming a role removes the others in its set, so the member must be able to manage them all:
 		const roles = this.resolveRoles(interaction, t);
-		return this.reply(interaction, await this.addRoles(interaction.guild, t, interaction.options.getString('name', true), roles));
+		const content = await this.addRoles(interaction.guild, t, name, roles, (ids) =>
+			assertManageableRoles(interaction, interaction.guild.roles.cache.filter((role) => ids.includes(role.id)).values())
+		);
+		return replyPrivately(interaction, content, 'role-sets');
 	}
 
 	public async chatInputRemove(interaction: SkyraSubcommand.Interaction) {
 		const t = getSupportedUserLanguageT(interaction);
 		const name = interaction.options.getString('name', true);
+		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
+
 		const roles = this.resolveRoles(interaction, t);
 		const sets = await this.#getUniqueRoleSets(interaction.guild);
 		if (!sets.some((set) => set.name === name)) this.error(Root.RoleSetResetNotExists, { name });
 
-		return this.reply(interaction, await this.removeRoles(interaction.guild, t, name, roles));
+		return replyPrivately(interaction, await this.removeRoles(interaction.guild, t, name, roles), 'role-sets');
 	}
 
 	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
 		const t = getSupportedUserLanguageT(interaction);
-		return this.reply(interaction, await this.resetSets(interaction.guild, t, interaction.options.getString('name')));
+		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
+		return replyPrivately(interaction, await this.resetSets(interaction.guild, t, interaction.options.getString('name')), 'role-sets');
 	}
 
 	public async chatInputList(interaction: SkyraSubcommand.Interaction) {
 		const list = await this.handleList(interaction.guild, getSupportedUserLanguageT(interaction));
-		return this.reply(interaction, list.join('\n'));
+		return replyPrivately(interaction, list.join('\n'), 'role-sets');
 	}
 
 	// This subcommand will always ADD roles in to a existing set OR it will create a new set if that set does not exist
@@ -146,10 +157,6 @@ export class UserCommand extends SkyraSubcommand {
 
 	private registerName(option: SlashCommandStringOption) {
 		return applyLocalizedBuilder(option, Root.OptionsRoleSetsName).setAutocomplete(true);
-	}
-
-	private reply(interaction: SkyraSubcommand.Interaction, content: string) {
-		return interaction.reply({ content, flags: MessageFlags.Ephemeral });
 	}
 
 	private resolveRoles(interaction: SkyraSubcommand.Interaction, t: TFunction) {
@@ -243,27 +250,21 @@ export class UserCommand extends SkyraSubcommand {
 			.filter((set) => set.roles.length > 0);
 	}
 
-	private async addRoles(guild: Guild, t: TFunction, name: string, roles: readonly Role[]) {
+	private async addRoles(guild: Guild, t: TFunction, name: string, roles: readonly Role[], validate?: (ids: readonly string[]) => Promise<void>) {
 		// Get all rolesets from settings and check if there is an existing set with the name provided by the user
 		using trx = await writeSettingsTransaction(guild);
 
 		const entries = trx.settings.rolesUniqueRoleSets;
 		const index = entries.findIndex((set) => set.name === name);
-
-		// If it does not exist we need to create a brand new set
-		if (index === -1) {
-			const rolesUniqueRoleSets = entries.concat({ name, roles: roles.map((role) => role.id) });
-			trx.write({ rolesUniqueRoleSets });
-		} else {
-			// The set does exist so we want to only ADD new roles in
-			// Create a new array that we can use to overwrite the existing one in settings
-			const entry = entries[index];
-			const rolesUniqueRoleSets = entries.with(index, { name, roles: [...new Set(entry.roles.concat(roles.map((role) => role.id)))] });
-			trx.write({ rolesUniqueRoleSets });
-		}
-		await trx.submit();
-
 		const created = index === -1;
+
+		// If it does not exist we need to create a brand new set, otherwise we want to only ADD new roles in
+		const existing = created ? [] : entries[index].roles;
+		const entry = { name, roles: [...new Set([...existing, ...roles.map((role) => role.id)])] };
+		await validate?.(entry.roles);
+
+		await trx.write({ rolesUniqueRoleSets: created ? entries.concat(entry) : entries.with(index, entry) }).submit();
+
 		const key = created ? Root.RoleSetCreated : Root.RoleSetAdded;
 		return t(key, { name, roles: roles.map((role) => role.name) });
 	}

@@ -4,7 +4,7 @@ import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { minutes } from '#utils/common';
 import { BrandingColors } from '#utils/constants';
-import { getColor, getFullEmbedAuthor, sendLoadingMessage } from '#utils/util';
+import { extractDetailedMentions, getColor, getFullEmbedAuthor, sendLoadingMessage } from '#utils/util';
 import { channelMention } from '@discordjs/builders';
 import type { GuildSubscription, TwitchSubscription, TwitchSubscriptionType } from '@prisma/client';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
@@ -28,6 +28,7 @@ import {
 	MessageFlags,
 	PermissionFlagsBits,
 	type Guild,
+	type GuildBasedChannel,
 	type GuildChannel,
 	type SlashCommandChannelOption,
 	type SlashCommandStringOption,
@@ -94,7 +95,10 @@ export class UserCommand extends SkyraSubcommand {
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 		const { streamer, channel, status } = await this.resolveOptions(interaction);
 		const t = getSupportedUserLanguageT(interaction);
-		const content = await this.addSubscription(interaction.guild, t, streamer!, channel, status, interaction.options.getString('message'));
+		const message = interaction.options.getString('message');
+		this.assertChannelPermissions(interaction, t, channel, message);
+
+		const content = await this.addSubscription(interaction.guild, t, streamer!, channel, status, message);
 		return interaction.editReply({ content });
 	}
 
@@ -320,6 +324,22 @@ export class UserCommand extends SkyraSubcommand {
 		display.setIdle(minutes(5));
 		for (const page of chunk(lines, 10)) display.addPageEmbed((embed) => embed.setDescription(page.join('\n')));
 		return display;
+	}
+
+	/**
+	 * Ensures the member could post the message themselves, as Skyra will send it for them.
+	 */
+	private assertChannelPermissions(interaction: SkyraSubcommand.Interaction, t: TFunction, channel: GuildBasedChannel, message: string | null) {
+		const permissions = channel.permissionsFor(interaction.member);
+		if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
+			throw t(Root.TwitchMissingChannelPermissions, { channel: channelMention(channel.id) });
+		}
+
+		if (permissions.has(PermissionFlagsBits.MentionEveryone)) return;
+
+		const { parse, roles } = extractDetailedMentions(message);
+		const mentionsRole = [...roles].some((id) => !interaction.guild.roles.cache.get(id)?.mentionable);
+		if (parse.length > 0 || mentionsRole) throw t(Root.TwitchMissingMentionPermissions, { channel: channelMention(channel.id) });
 	}
 
 	private async resolveOptions(interaction: SkyraSubcommand.Interaction) {

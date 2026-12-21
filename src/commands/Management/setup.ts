@@ -69,6 +69,8 @@ export class UserCommand extends SkyraCommand {
 
 		// Without a role, the channels are updated for the one already configured, if any:
 		const settings = await readSettings(guild);
+		if (selected) action.assertReplaceableRole(settings, selected);
+
 		const previousId = settings[action.roleKey] ?? '';
 		const configured = guild.roles.cache.get(previousId);
 		const role = selected ?? configured ?? (await action.createRole(guild, interaction.user));

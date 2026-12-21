@@ -30,7 +30,7 @@ const Root = LanguageKeys.Commands.Management;
 		aliases: ['pr', 'role', 'public-roles', 'public-role'],
 		description: LanguageKeys.Commands.Management.RolesDescription,
 		detailedDescription: LanguageKeys.Commands.Management.RolesExtended,
-		requiredClientPermissions: [PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageMessages],
+		requiredClientPermissions: [PermissionFlagsBits.ManageRoles],
 		runIn: [CommandOptionsRunTypeEnum.GuildAny]
 	})
 )

@@ -1,0 +1,35 @@
+import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { fetchT } from '@sapphire/plugin-i18next';
+import { LockdownNever, endLockdown, type LockdownData } from '#lib/moderation';
+import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
+import { seconds } from '#utils/common';
+import { getLogPrefix } from '#utils/functions';
+import { isNullish } from '@sapphire/utilities';
+import { DiscordAPIError, HTTPError, RESTJSONErrorCodes } from 'discord.js';
+
+const UnknownErrors: unknown[] = [RESTJSONErrorCodes.UnknownGuild, RESTJSONErrorCodes.UnknownChannel, RESTJSONErrorCodes.UnknownRole];
+
+export class UserTask extends Task {
+	public override async run(data: LockdownData): Promise<PartialResponseValue> {
+		const guild = this.container.client.guilds.cache.get(data.guildId);
+		if (isNullish(guild)) return { type: ResponseType.Ignore };
+		if (!guild.available) return this.#retry();
+
+		try {
+			const t = await fetchT(guild);
+			await endLockdown(guild, data, t(LanguageKeys.Commands.Lockdown.AuditLogExpired));
+			return { type: ResponseType.Finished };
+		} catch (error) {
+			if (error instanceof HTTPError || (error as Error).name === 'AbortError') return this.#retry();
+			if (error instanceof DiscordAPIError && UnknownErrors.includes(error.code)) return { type: ResponseType.Finished };
+
+			this.container.logger.error(getLogPrefix(this), error);
+			// Keep the data, so that a moderator can still unlock it once the permissions are fixed:
+			return { type: ResponseType.Update, value: LockdownNever };
+		}
+	}
+
+	#retry() {
+		return { type: ResponseType.Update, value: new Date(Date.now() + seconds(30)) } as const;
+	}
+}

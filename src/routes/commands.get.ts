@@ -3,6 +3,7 @@ import { getT } from '#lib/i18n/translate';
 import type { SkyraCommand } from '#lib/structures';
 import { PermissionLevels } from '#lib/types';
 import { seconds } from '#utils/common';
+import { getChatInputCommandName } from '#utils/slash-commands';
 import type { Command } from '@sapphire/framework';
 import { Route } from '@sapphire/plugin-api';
 import type { TFunction } from '@sapphire/plugin-i18next';
@@ -15,7 +16,7 @@ export class UserRoute extends Route {
 		const commands = this.container.stores.get('commands');
 		const language = getT(lang as LocaleString);
 		const filtered = (category ? commands.filter((cmd) => cmd.category === category) : commands).filter(
-			(cmd) => (cmd as SkyraCommand).permissionLevel < PermissionLevels.BotOwner
+			(cmd) => getChatInputCommandName(cmd) !== null && (cmd as SkyraCommand).permissionLevel < PermissionLevels.BotOwner
 		);
 
 		return response.json(filtered.map(UserRoute.process.bind(null, language)));
@@ -28,7 +29,7 @@ export class UserRoute extends Route {
 			description: t(command.description),
 			extendedHelp: t(command.detailedDescription, { prefix: process.env.CLIENT_PREFIX }),
 			guarded: command.guarded,
-			name: command.name,
+			name: getChatInputCommandName(command),
 			permissionLevel: command.permissionLevel,
 			preconditions: command.preconditions
 		};

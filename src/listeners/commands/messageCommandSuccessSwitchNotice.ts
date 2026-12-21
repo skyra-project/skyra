@@ -2,6 +2,7 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { SkyraArgs } from '#lib/structures';
 import { hours } from '#utils/common';
 import { getChatInputCommandName } from '#utils/slash-commands';
+import { ApplyOptions } from '@sapphire/decorators';
 import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { Events, Listener, type Command, type MessageCommandSuccessPayload } from '@sapphire/framework';
 import { RateLimitManager } from '@sapphire/ratelimits';
@@ -55,20 +56,17 @@ const Removed = new Set([
 	'vote'
 ]);
 
-/** The message commands that already do nothing but point to their slash command. */
-const Redirects = new Set(['case', 'info', 'permissions', 'snipe', 'whois']);
-
+@ApplyOptions<Listener.Options>({ event: Events.MessageCommandSuccess })
 export class UserListener extends Listener<typeof Events.MessageCommandSuccess> {
 	// One notice per channel and hour, so busy channels are not flooded:
 	readonly #ratelimits = new RateLimitManager(hours(1), 1);
 
-	public async run({ message, command, ...payload }: MessageCommandSuccessPayload) {
-		const args = payload.args as SkyraArgs;
-		// Commands with this flag, such as `prune`, were asked to leave no trace:
-		if (args.getFlags('silent', 's')) return;
+	public async run({ message, command, result, ...payload }: MessageCommandSuccessPayload) {
+		// The commands that reply return the message, they return `null` when they were told not to:
+		if (result === null) return;
 		if (!message.channel.isSendable() || !canSendMessages(message.channel)) return;
 
-		const content = this.#getContent(command, args);
+		const content = this.#getContent(command, payload.args as SkyraArgs);
 		if (!content) return;
 
 		const ratelimit = this.#ratelimits.acquire(message.channelId);
@@ -79,7 +77,8 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 	}
 
 	#getContent(command: Command, { t }: SkyraArgs) {
-		if (Redirects.has(command.name) || command.name.startsWith('automod-')) return null;
+		// These already do nothing but point to their slash command:
+		if (command.name === 'whois' || command.detailedDescription === Root.SlashOnlyDetailedDescription) return null;
 
 		const date = time(RemovalDate, TimestampStyles.LongDate);
 		if (Removed.has(command.name)) return t(Root.SwitchNoticeRemoved, { date });

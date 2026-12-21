@@ -7,6 +7,7 @@ import { resolveTimeSpan } from '#utils/resolvers';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
+import { Time } from '@sapphire/time-utilities';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
 import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits, channelMention, type TextChannel } from 'discord.js';
 
@@ -33,10 +34,11 @@ export class UserCommand extends SkyraCommand {
 	}
 
 	public override async messageRun(message: GuildMessage, args: SkyraCommand.Args) {
-		const cooldown = await args
+		const duration = await args
 			.pick('reset')
 			.then(() => 0)
 			.catch(() => args.rest('timespan', { minimum: 0, maximum: MAXIMUM_DURATION }));
+		const cooldown = this.#roundCooldown(duration);
 
 		const channel = message.channel as TextChannel;
 		await channel.setRateLimitPerUser(seconds.fromMilliseconds(cooldown));
@@ -72,8 +74,14 @@ export class UserCommand extends SkyraCommand {
 	#resolveCooldown(t: TFunction, parameter: string) {
 		if (parameter.toLowerCase() === 'off') return 0;
 
-		return resolveTimeSpan(parameter, { minimum: 0, maximum: MAXIMUM_DURATION })
+		const duration = resolveTimeSpan(parameter, { minimum: 0, maximum: MAXIMUM_DURATION })
 			.mapErr((key) => t(key, { parameter, minimum: 0, maximum: MAXIMUM_DURATION }))
 			.unwrapRaw();
+		return this.#roundCooldown(duration);
+	}
+
+	/** Discord takes seconds. Rounds up, so that a short duration does not turn slowmode off. */
+	#roundCooldown(duration: number) {
+		return seconds(Math.ceil(duration / Time.Second));
 	}
 }

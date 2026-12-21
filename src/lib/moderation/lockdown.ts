@@ -139,14 +139,26 @@ export async function lockGuild(role: Role, userId: Snowflake, duration: number 
 	await startLockdown(data, duration, previous, () => role.setPermissions(permissions & ~GuildLockdownPermissions, reason));
 }
 
-export async function lockChannel(channel: LockdownChannel, role: Role, me: GuildMember, userId: Snowflake, duration: number | null, reason: string) {
-	const applied = getChannelLockdownPermissions(channel);
+/**
+ * Denies a role the `applied` permissions in a channel.
+ */
+export async function lockChannel(
+	channel: LockdownChannel,
+	role: Role,
+	me: GuildMember,
+	applied: bigint,
+	userId: Snowflake,
+	duration: number | null,
+	reason: string
+) {
+	const previous = findChannelLockdown(channel, role);
+	const tracked = applied | BigInt(previous?.data.permissionsApplied ?? 0);
+
 	const overwrite = channel.permissionOverwrites.cache.get(role.id);
-	const allow = (overwrite?.allow.bitfield ?? 0n) & applied;
-	const deny = (overwrite?.deny.bitfield ?? 0n) & applied;
+	const allow = (overwrite?.allow.bitfield ?? 0n) & tracked;
+	const deny = (overwrite?.deny.bitfield ?? 0n) & tracked;
 
 	// If somebody undid part of an earlier lockdown by hand, keep what is known about the rest:
-	const previous = findChannelLockdown(channel, role);
 	const ours = previous ? deny & BigInt(previous.data.permissionsApplied) & ~BigInt(previous.data.permissionsOriginalDeny) : 0n;
 
 	const grantAccess = losesAccess(channel, role, me, applied);
@@ -156,7 +168,7 @@ export async function lockChannel(channel: LockdownChannel, role: Role, me: Guil
 		userId,
 		channelId: channel.id,
 		roleId: role.id,
-		permissionsApplied: Number(applied),
+		permissionsApplied: Number(tracked),
 		permissionsOriginalAllow: Number(allow | (previous ? ours & BigInt(previous.data.permissionsOriginalAllow) : 0n)),
 		permissionsOriginalDeny: Number(deny & ~ours),
 		grantedAccess: grantAccess || (previous?.data.grantedAccess ?? false)
@@ -192,11 +204,11 @@ export async function unlockGuild(role: Role, data: LockdownGuildData, reason: s
 
 /**
  * Gives a role the permissions it had before the channel was locked. Permissions changed since then are left as they are.
- * @param data The data of the lockdown, or `null` to reset the permissions if Skyra has none.
+ * @param data The data of the lockdown, or `null` to only reset Send Messages if Skyra has none.
  * @returns Whether there was anything to give back.
  */
 export async function unlockChannel(channel: LockdownChannel, role: Role, me: GuildMember, data: LockdownChannelData | null, reason: string) {
-	const applied = data ? BigInt(data.permissionsApplied) : getChannelLockdownPermissions(channel);
+	const applied = data ? BigInt(data.permissionsApplied) : PermissionFlagsBits.SendMessages;
 	const originalAllow = BigInt(data?.permissionsOriginalAllow ?? 0);
 	const originalDeny = BigInt(data?.permissionsOriginalDeny ?? 0);
 

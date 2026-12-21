@@ -29,6 +29,7 @@ export const ChannelAlreadyLocked = FT<{ channel: string; role: string }>('comma
 export const ChannelNotLocked = FT<{ channel: string; role: string }>('commands/lockdown:channelNotLocked');
 export const ChannelMissingPermissions = FT<{ channel: string }>('commands/lockdown:channelMissingPermissions');
 export const ChannelUnmanageable = FT<{ channel: string }>('commands/lockdown:channelUnmanageable');
+export const ChannelSkipped = FT<{ role: string; missing: string[] }>('commands/lockdown:channelSkipped');
 export const CategoryNote = T('commands/lockdown:categoryNote');
 
 // Server

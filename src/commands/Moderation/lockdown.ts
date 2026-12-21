@@ -142,7 +142,7 @@ export class UserCommand extends SkyraCommand {
 	#assertChannelAccess(t: TFunction, interaction: SkyraCommand.ChatInputInteraction, channel: LockdownChannel | LockdownThreadChannel) {
 		if (channel.id === interaction.channelId) return;
 
-		const manage = channel.isThread() ? PermissionFlagsBits.ManageThreads : PermissionFlagsBits.ManageChannels;
+		const manage = channel.isThread() ? PermissionFlagsBits.ManageThreads : PermissionFlagsBits.ManageChannels | PermissionFlagsBits.ManageRoles;
 		if (channel.permissionsFor(interaction.member).has(PermissionFlagsBits.ViewChannel | manage)) return;
 		throw t(Root.ChannelMissingPermissions, { channel: channelMention(channel.id) });
 	}
@@ -222,18 +222,26 @@ export class UserCommand extends SkyraCommand {
 		if (role.permissions.has(PermissionFlagsBits.Administrator)) return t(Root.RoleAdministrator, context);
 
 		const permissions = getChannelLockdownPermissions(channel);
-		if ((getEffectivePermissions(channel, role) & permissions) === 0n) return t(Root.ChannelAlreadyLocked, context);
+		const effective = getEffectivePermissions(channel, role) & permissions;
+		if (effective === 0n) return t(Root.ChannelAlreadyLocked, context);
 
 		const me = await channel.guild.members.fetchMe();
 		if (!this.#isManageable(channel)) return t(Root.ChannelUnmanageable, context);
 
-		// Discord only lets Skyra change the permissions it has in the server:
-		const missing = me.permissions.missing(permissions);
-		if (missing.length > 0) return t(Root.MissingOwnPermissions, { missing });
+		// Discord only lets Skyra change the permissions it has in the server. Its invite does not ask for all of these, so
+		// the ones it lacks are left alone, as long as it can stop the role from talking:
+		const applied = me.permissions.has(PermissionFlagsBits.Administrator) ? permissions : permissions & me.permissions.bitfield;
+		const skipped = PermissionsBits.toArray(effective & ~applied);
+		if ((applied & PermissionFlagsBits.SendMessages) === 0n) return t(Root.MissingOwnPermissions, { missing: ['SendMessages'] });
+		if ((effective & applied) === 0n) return t(Root.MissingOwnPermissions, { missing: skipped });
 
-		await lockChannel(channel, role, me, user.id, duration, t(Root.AuditLogLock, { user: getTag(user) }));
+		await lockChannel(channel, role, me, applied, user.id, duration, t(Root.AuditLogLock, { user: getTag(user) }));
 		const content = duration ? t(Root.ChannelLockedUntil, { ...context, date: this.#formatEnd(duration) }) : t(Root.ChannelLocked, context);
-		return channel.type === ChannelType.GuildCategory ? `${content}\n${t(Root.CategoryNote)}` : content;
+
+		const lines = [content];
+		if (channel.type === ChannelType.GuildCategory) lines.push(t(Root.CategoryNote));
+		if (skipped.length > 0) lines.push(t(Root.ChannelSkipped, { role: context.role, missing: skipped }));
+		return lines.join('\n');
 	}
 
 	async #unlockChannel(t: TFunction, user: User, channel: LockdownChannel, role: Role) {

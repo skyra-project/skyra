@@ -3,6 +3,7 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedLanguageT, getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { getAction, type ActionByType, type GetContextType } from '#lib/moderation/actions';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
+import { MaximumEvidenceSize } from '#lib/moderation/common/evidence';
 import type { ModerationManager } from '#lib/moderation/managers/ModerationManager';
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
 import { PermissionLevels, type GuildMessage, type TypedT } from '#lib/types';
@@ -498,6 +499,7 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 		const attachment = interaction.options.getAttachment('evidence');
 		if (attachment === null) return null;
 		if (!isImageAttachment(attachment)) throw getSupportedUserLanguageT(interaction)(RootCommand.EvidenceNotImage);
+		if (attachment.size > MaximumEvidenceSize) throw getSupportedUserLanguageT(interaction)(RootCommand.EvidenceTooLarge);
 		return attachment.proxyURL ?? attachment.url;
 	}
 

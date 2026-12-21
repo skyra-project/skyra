@@ -16,7 +16,7 @@ export class UserRoute extends Route {
 		const commands = this.container.stores.get('commands');
 		const language = getT(lang as LocaleString);
 		const filtered = (category ? commands.filter((cmd) => cmd.category === category) : commands).filter(
-			(cmd) => getChatInputCommandName(cmd) !== null && (cmd as SkyraCommand).permissionLevel < PermissionLevels.BotOwner
+			(cmd) => (cmd as SkyraCommand).permissionLevel < PermissionLevels.BotOwner
 		);
 
 		return response.json(filtered.map(UserRoute.process.bind(null, language)));
@@ -29,7 +29,9 @@ export class UserRoute extends Route {
 			description: t(command.description),
 			extendedHelp: t(command.detailedDescription, { prefix: process.env.CLIENT_PREFIX }),
 			guarded: command.guarded,
-			name: getChatInputCommandName(command),
+			// The settings refer to commands by this name, `slashName` is only for display:
+			name: command.name,
+			slashName: getChatInputCommandName(command),
 			permissionLevel: command.permissionLevel,
 			preconditions: command.preconditions
 		};

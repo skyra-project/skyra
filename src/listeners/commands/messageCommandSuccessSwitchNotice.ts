@@ -62,10 +62,13 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 	// One notice per channel and hour, so busy channels are not flooded:
 	readonly #ratelimits = new RateLimitManager(hours(1), 1);
 
-	public async run({ message, command, args }: MessageCommandSuccessPayload) {
+	public async run({ message, command, ...payload }: MessageCommandSuccessPayload) {
+		const args = payload.args as SkyraArgs;
+		// Commands with this flag, such as `prune`, were asked to leave no trace:
+		if (args.getFlags('silent', 's')) return;
 		if (!message.channel.isSendable() || !canSendMessages(message.channel)) return;
 
-		const content = this.#getContent(command, args as SkyraArgs);
+		const content = this.#getContent(command, args);
 		if (!content) return;
 
 		const ratelimit = this.#ratelimits.acquire(message.channelId);

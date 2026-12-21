@@ -86,5 +86,7 @@
 	"optionsTwitchMessageName": "message",
 	"optionsTwitchMessageDescription": "The message to post. Required for offline notifications.",
 	"twitchStatusOnline": "When the stream starts",
-	"twitchStatusOffline": "When the stream ends"
+	"twitchStatusOffline": "When the stream ends",
+	"twitchMissingChannelPermissions": "{{REDCROSS}} You need the View Channel and Send Messages permissions in {{channel}}.",
+	"twitchMissingMentionPermissions": "{{REDCROSS}} The message mentions everyone or a role that you are not allowed to mention in {{channel}}."
 }

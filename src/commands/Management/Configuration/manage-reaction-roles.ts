@@ -226,7 +226,8 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	private getEntryId(entry: ReactionRole) {
-		return `${entry.message ?? entry.channel}.${entry.role}.${entry.emoji}`;
+		// The emoji is decoded because choices are limited to 100 characters, and encoded ones can take most of them:
+		return `${entry.message ?? entry.channel}.${entry.role}.${getEmojiTextFormat(entry.emoji)}`;
 	}
 
 	private formatChoice(entry: ReactionRole, guild: Guild) {

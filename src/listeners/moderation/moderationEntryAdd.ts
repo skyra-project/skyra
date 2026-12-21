@@ -1,13 +1,13 @@
 import { writeSettings } from '#lib/database';
 import type { ModerationManager } from '#lib/moderation';
-import { getEmbed, getUndoTaskName } from '#lib/moderation/common';
+import { fetchEphemeralEvidence, getEmbed, getUndoTaskName } from '#lib/moderation/common';
 import { resolveOnErrorCodes } from '#utils/common';
 import { getModeration } from '#utils/functions';
-import { canSendEmbeds } from '@sapphire/discord.js-utilities';
+import { canSendAttachments, canSendEmbeds } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
 import { fetchT } from '@sapphire/plugin-i18next';
 import { isNullishOrZero } from '@sapphire/utilities';
-import { RESTJSONErrorCodes } from 'discord.js';
+import { RESTJSONErrorCodes, type Message } from 'discord.js';
 
 export class UserListener extends Listener {
 	public run(entry: ModerationManager.Entry) {
@@ -20,12 +20,30 @@ export class UserListener extends Listener {
 		if (channel === null || !canSendEmbeds(channel)) return;
 
 		const t = await fetchT(entry.guild);
-		const options = { embeds: [await getEmbed(t, entry)] };
+		const embed = await getEmbed(t, entry);
+		const evidence = canSendAttachments(channel) ? await fetchEphemeralEvidence(entry) : null;
+		if (evidence) embed.setImage(`attachment://${evidence.name}`);
+
+		let message: Message | null;
 		try {
-			await resolveOnErrorCodes(channel.send(options), RESTJSONErrorCodes.MissingAccess, RESTJSONErrorCodes.MissingPermissions);
+			message = await resolveOnErrorCodes(
+				channel.send({ embeds: [embed], files: evidence ? [evidence] : [] }),
+				RESTJSONErrorCodes.MissingAccess,
+				RESTJSONErrorCodes.MissingPermissions
+			);
 		} catch (error) {
 			await writeSettings(entry.guild, { channelsLogsModeration: null });
+			return;
 		}
+
+		const imageURL = message?.embeds[0]?.image?.url;
+		if (evidence && imageURL) await this.saveEvidence(entry, imageURL);
+	}
+
+	/** Saves the uploaded image without `edit`, which would edit the log message that was just sent. */
+	private async saveEvidence(entry: ModerationManager.Entry, imageURL: string) {
+		await this.container.prisma.moderation.updateMany({ where: { caseId: entry.id, guildId: entry.guild.id }, data: { imageURL } });
+		entry.patch({ imageURL });
 	}
 
 	private async scheduleDuration(entry: ModerationManager.Entry) {

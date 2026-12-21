@@ -1,13 +1,17 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedLanguageT } from '#lib/i18n/translate';
 import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { BrandingColors } from '#utils/constants';
 import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
-import { CommandOptionsRunTypeEnum } from '@sapphire/framework';
+import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
-import { PermissionFlagsBits } from 'discord.js';
+import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
+import { InteractionContextType, PermissionFlagsBits, type Role } from 'discord.js';
+
+const Root = LanguageKeys.Commands.Management;
 
 @ApplyOptions<SkyraCommand.Options>({
 	description: LanguageKeys.Commands.Management.RoleInfoDescription,
@@ -17,30 +21,46 @@ import { PermissionFlagsBits } from 'discord.js';
 	runIn: [CommandOptionsRunTypeEnum.GuildAny]
 })
 export class UserCommand extends SkyraCommand {
+	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
+		registry.registerChatInputCommand((builder) =>
+			applyLocalizedBuilder(builder, Root.ChatInputRoleInfo)
+				.setContexts(InteractionContextType.Guild)
+				.addRoleOption((option) => applyLocalizedBuilder(option, Root.OptionsRoleInfoRole))
+		);
+	}
+
 	public override async messageRun(message: GuildMessage, args: SkyraCommand.Args) {
 		const role = args.finished ? message.member.roles.highest : await args.pick('roleName');
-		const roleInfoTitles = args.t(LanguageKeys.Commands.Management.RoleInfoTitles);
+		return send(message, { embeds: [this.#getEmbed(args.t, role)] });
+	}
+
+	public override chatInputRun(interaction: SkyraCommand.ChatInputInteraction) {
+		const role = interaction.options.getRole('role') ?? interaction.member.roles.highest;
+		return interaction.reply({ embeds: [this.#getEmbed(getSupportedLanguageT(interaction), role)] });
+	}
+
+	#getEmbed(t: TFunction, role: Role) {
+		const roleInfoTitles = t(Root.RoleInfoTitles);
 
 		const permissions = role.permissions.bitfield;
 		const permissionsString = PermissionsBits.has(permissions, PermissionFlagsBits.Administrator)
-			? args.t(LanguageKeys.Commands.Management.RoleInfoAll)
+			? t(Root.RoleInfoAll)
 			: permissions > 0n
 				? PermissionsBits.toArray(permissions)
-						.map((name) => `+ ${args.t(`permissions:${name}`)}`)
+						.map((name) => `+ ${t(`permissions:${name}`)}`)
 						.join('\n')
-				: args.t(LanguageKeys.Commands.Management.RoleInfoNoPermissions);
+				: t(Root.RoleInfoNoPermissions);
 
-		const description = args.t(LanguageKeys.Commands.Management.RoleInfoData, {
+		const description = t(Root.RoleInfoData, {
 			role,
-			hoisted: args.t(role.hoist ? LanguageKeys.Globals.Yes : LanguageKeys.Globals.No),
-			mentionable: args.t(role.mentionable ? LanguageKeys.Globals.Yes : LanguageKeys.Globals.No)
+			hoisted: t(role.hoist ? LanguageKeys.Globals.Yes : LanguageKeys.Globals.No),
+			mentionable: t(role.mentionable ? LanguageKeys.Globals.Yes : LanguageKeys.Globals.No)
 		});
 
-		const embed = new EmbedBuilder()
+		return new EmbedBuilder()
 			.setColor(role.color || BrandingColors.Secondary)
 			.setTitle(`${role.name} [${role.id}]`)
 			.setDescription(description)
 			.addFields({ name: roleInfoTitles.PERMISSIONS, value: permissionsString });
-		return send(message, { embeds: [embed] });
 	}
 }

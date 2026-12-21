@@ -237,3 +237,13 @@ export const RoleNotAssignable = T('commands/moderation:roleNotAssignable');
 export const SetupRestrictionRoleFailed = FT<{ count: number; role: string }>('commands/moderation:setupRestrictionRoleFailed');
 export const SetupRestrictionRoleShared = T('commands/moderation:setupRestrictionRoleShared');
 export const SetupRestrictionRoleSuccess = FT<{ role: string }>('commands/moderation:setupRestrictionRoleSuccess');
+
+export const ChatInputSlowmode = 'commands/moderation:chatInputSlowmode';
+export const OptionsSlowmodeDuration = 'commands/moderation:optionsSlowmodeDuration';
+export const OptionsSlowmodeChannel = 'commands/moderation:optionsSlowmodeChannel';
+export const ChatInputDehoist = 'commands/moderation:chatInputDehoist';
+export const ChatInputModerationDm = 'commands/moderation:chatInputModerationDm';
+export const OptionsModerationDmEnabled = 'commands/moderation:optionsModerationDmEnabled';
+export const SlowmodeInvalidChannel = T('commands/moderation:slowmodeInvalidChannel');
+export const SlowmodeNotManageable = FT<{ channel: string }>('commands/moderation:slowmodeNotManageable');
+export const SlowmodeMissingPermissions = FT<{ channel: string }>('commands/moderation:slowmodeMissingPermissions');

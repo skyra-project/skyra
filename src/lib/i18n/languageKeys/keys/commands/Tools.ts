@@ -10,3 +10,7 @@ export const VoteContentNeeded = T('commands/tools:voteContentNeeded');
 export const VoteReactionBlocked = T('commands/tools:voteReactionBlocked');
 export const WhoisExtended = T<LanguageHelpDisplayOptions>('commands/tools:whoisExtended');
 export const WhoisMemberRoleListAndMore = FT<{ count: number }, string>('commands/tools:whoisMemberRoleListAndMore');
+
+export const ChatInputAvatar = 'commands/tools:chatInputAvatar';
+export const OptionsAvatarUser = 'commands/tools:optionsAvatarUser';
+export const OptionsAvatarSize = 'commands/tools:optionsAvatarSize';

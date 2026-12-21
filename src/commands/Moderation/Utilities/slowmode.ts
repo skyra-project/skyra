@@ -1,12 +1,16 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { hours, seconds } from '#utils/common';
+import { resolveTimeSpan } from '#utils/resolvers';
 import { ApplyOptions } from '@sapphire/decorators';
-import { CommandOptionsRunTypeEnum } from '@sapphire/framework';
+import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
-import { PermissionFlagsBits, type TextChannel } from 'discord.js';
+import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
+import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits, channelMention, type TextChannel } from 'discord.js';
 
+const Root = LanguageKeys.Commands.Moderation;
 const MAXIMUM_DURATION = hours(6);
 
 @ApplyOptions<SkyraCommand.Options>({
@@ -18,6 +22,16 @@ const MAXIMUM_DURATION = hours(6);
 	runIn: [CommandOptionsRunTypeEnum.GuildText]
 })
 export class UserCommand extends SkyraCommand {
+	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
+		registry.registerChatInputCommand((builder) =>
+			applyLocalizedBuilder(builder, Root.ChatInputSlowmode)
+				.setContexts(InteractionContextType.Guild)
+				.setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+				.addStringOption((option) => applyLocalizedBuilder(option, Root.OptionsSlowmodeDuration).setMaxLength(50).setRequired(true))
+				.addChannelOption((option) => applyLocalizedBuilder(option, Root.OptionsSlowmodeChannel).addChannelTypes(ChannelType.GuildText))
+		);
+	}
+
 	public override async messageRun(message: GuildMessage, args: SkyraCommand.Args) {
 		const cooldown = await args
 			.pick('reset')
@@ -33,5 +47,33 @@ export class UserCommand extends SkyraCommand {
 				: args.t(LanguageKeys.Commands.Moderation.SlowmodeSet, { cooldown });
 
 		return send(message, content);
+	}
+
+	public override async chatInputRun(interaction: SkyraCommand.ChatInputInteraction) {
+		const t = getSupportedUserLanguageT(interaction);
+		const channel = (interaction.options.getChannel('channel') ?? interaction.channel) as TextChannel | null;
+		if (channel?.type !== ChannelType.GuildText) throw t(Root.SlowmodeInvalidChannel);
+
+		// Discord only checks the command's permissions in the channel it was used in:
+		const isRemote = channel.id !== interaction.channelId;
+		if (isRemote && !channel.permissionsFor(interaction.member).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels])) {
+			throw t(Root.SlowmodeMissingPermissions, { channel: channelMention(channel.id) });
+		}
+
+		if (!channel.manageable) throw t(Root.SlowmodeNotManageable, { channel: channelMention(channel.id) });
+
+		const cooldown = this.#resolveCooldown(t, interaction.options.getString('duration', true));
+		await channel.setRateLimitPerUser(seconds.fromMilliseconds(cooldown));
+
+		const content = cooldown === 0 ? t(Root.SlowmodeReset) : t(Root.SlowmodeSet, { cooldown });
+		return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+	}
+
+	#resolveCooldown(t: TFunction, parameter: string) {
+		if (parameter.toLowerCase() === 'off') return 0;
+
+		return resolveTimeSpan(parameter, { minimum: 0, maximum: MAXIMUM_DURATION })
+			.mapErr((key) => t(key, { parameter, minimum: 0, maximum: MAXIMUM_DURATION }))
+			.unwrapRaw();
 	}
 }

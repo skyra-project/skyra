@@ -104,8 +104,10 @@ export class UserCommand extends SkyraCommand {
 		if (before && after) throw t(Root.PruneBeforeAndAfter);
 
 		const target = before ?? after;
-		const targetId = target ? parseMessageReference(target)?.messageId : interaction.id;
-		if (!targetId) throw t(Root.PruneInvalidMessage);
+		const reference = target ? parseMessageReference(target) : { channelId: null, messageId: interaction.id };
+		if (!reference) throw t(Root.PruneInvalidMessage);
+		// An ID from another channel is still a valid position in this one, and would delete unrelated messages:
+		if (reference.channelId && reference.channelId !== interaction.channelId) throw t(Root.PruneOtherChannel);
 
 		const age = options.getString('age');
 		const range = { minimum: 0, maximum: MaximumAge };
@@ -130,7 +132,7 @@ export class UserCommand extends SkyraCommand {
 		const channel = interaction.channel!;
 		const limit = options.getInteger('amount', true);
 		const position = after ? 'after' : 'before';
-		const messages = await this.fetchMessages(channel, position, targetId, matches);
+		const messages = await this.fetchMessages(channel, position, reference.messageId, matches);
 		const count = await this.deleteMessages(channel, interaction.user.id, this.resolveKeys([...messages.keys()], position, limit));
 		return interaction.editReply({ content: t(Root.PruneAlert, { count, total: limit }) });
 	}

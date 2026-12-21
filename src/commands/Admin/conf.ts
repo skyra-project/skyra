@@ -7,7 +7,9 @@ import {
 	reset,
 	SchemaKey,
 	set,
-	writeSettingsTransaction
+	writeSettingsTransaction,
+	type GuildDataKey,
+	type ReadonlyGuildData
 } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
@@ -15,6 +17,8 @@ import { SettingsMenu, SkyraArgs, SkyraSubcommand } from '#lib/structures';
 import type { GuildMessage } from '#lib/types';
 import { PermissionLevels } from '#lib/types';
 import { isValidCustomEmoji, isValidSerializedTwemoji, isValidTwemoji } from '#lib/util/functions/emojis';
+import { replyPrivately } from '#utils/functions';
+import { assertManageableRoles, assertMemberPermissions } from '#utils/moderation-utilities';
 import { inlineCode } from '@discordjs/builders';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type MessageCommand } from '@sapphire/framework';
@@ -25,7 +29,6 @@ import { isNullish, toTitleCase } from '@sapphire/utilities';
 import {
 	ChannelType,
 	InteractionContextType,
-	MessageFlags,
 	PermissionFlagsBits,
 	type ApplicationCommandOptionChoiceData,
 	type AutocompleteInteraction,
@@ -36,7 +39,20 @@ import {
 const Root = LanguageKeys.Commands.Admin;
 const MaximumChoices = 25;
 const MaximumChoiceLength = 100;
-const MaximumContentLength = 2000;
+
+/** The settings whose roles Skyra gives to members. */
+const AssignableRoleKeys = new Set<GuildDataKey>([
+	'rolesInitial',
+	'rolesInitialBots',
+	'rolesInitialHumans',
+	'rolesMuted',
+	'rolesPublic',
+	'rolesRestrictedAttachment',
+	'rolesRestrictedEmbed',
+	'rolesRestrictedEmoji',
+	'rolesRestrictedReaction',
+	'rolesRestrictedVoice'
+]);
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	aliases: ['settings', 'config', 'configs', 'configuration'],
@@ -117,11 +133,15 @@ export class UserCommand extends SkyraSubcommand {
 
 	public async chatInputShow(interaction: SkyraSubcommand.Interaction) {
 		const key = interaction.options.getString('key') ?? '';
-		return this.#reply(interaction, await this.#show(interaction.guild, getSupportedUserLanguageT(interaction), key));
+		return replyPrivately(interaction, await this.#show(interaction.guild, getSupportedUserLanguageT(interaction), key), 'settings');
 	}
 
 	public chatInputSet(interaction: SkyraSubcommand.Interaction) {
-		return this.#chatInputUpdate(interaction, set);
+		return this.#chatInputUpdate(interaction, async (settings, key, args) => {
+			const changes = await set(settings, key, args);
+			if (AssignableRoleKeys.has(key.property)) await this.#assertRoles(interaction, settings[key.property], changes[key.property]);
+			return changes;
+		});
 	}
 
 	public chatInputRemove(interaction: SkyraSubcommand.Interaction) {
@@ -130,22 +150,29 @@ export class UserCommand extends SkyraSubcommand {
 
 	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
 		const key = interaction.options.getString('key', true);
-		return this.#reply(interaction, await this.#reset(interaction.guild, getSupportedUserLanguageT(interaction), key));
+		return replyPrivately(interaction, await this.#reset(interaction.guild, getSupportedUserLanguageT(interaction), key), 'settings');
 	}
 
 	async #chatInputUpdate(interaction: SkyraSubcommand.Interaction, update: Update) {
 		const value = interaction.options.getString('value', true);
 		const args = SkyraArgs.fromOption(this as MessageCommand, interaction, value, getSupportedUserLanguageT(interaction));
-		return this.#reply(interaction, await this.#update(interaction.guild, args, interaction.options.getString('key', true), update));
+		return replyPrivately(
+			interaction,
+			await this.#update(interaction.guild, args, interaction.options.getString('key', true), update),
+			'settings'
+		);
 	}
 
-	#reply(interaction: SkyraSubcommand.Interaction, content: string) {
-		// Long lists, such as the filtered words, do not fit in a message:
-		if (content.length > MaximumContentLength) {
-			return interaction.reply({ files: [{ attachment: Buffer.from(content), name: 'settings.txt' }], flags: MessageFlags.Ephemeral });
-		}
+	/**
+	 * Ensures the member could give the added roles, as they would otherwise get Skyra to do it for them.
+	 */
+	async #assertRoles(interaction: SkyraSubcommand.Interaction, previous: unknown, next: unknown) {
+		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
 
-		return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+		const existing = new Set([previous].flat());
+		const added = [next].flat().filter((id) => !existing.has(id));
+		const roles = added.map((id) => interaction.guild.roles.cache.get(id as string)).filter((role) => role !== undefined);
+		await assertManageableRoles(interaction, roles);
 	}
 
 	async #show(guild: Guild, t: TFunction, key: string) {
@@ -262,4 +289,4 @@ export class UserCommand extends SkyraSubcommand {
 	}
 }
 
-type Update = typeof set | typeof remove;
+type Update = (settings: ReadonlyGuildData, key: SchemaKey, args: SkyraArgs) => ReturnType<typeof set>;

@@ -66,5 +66,25 @@
 			"show kyranet",
 			"show"
 		]
-	}
+	},
+	"chatInputTwitchName": "twitch",
+	"chatInputTwitchDescription": "Manage the Twitch notifications of this server.",
+	"chatInputTwitchAddName": "add",
+	"chatInputTwitchAddDescription": "Post a message when a streamer goes online or offline.",
+	"chatInputTwitchRemoveName": "remove",
+	"chatInputTwitchRemoveDescription": "Stop posting messages for a streamer in a channel.",
+	"chatInputTwitchResetName": "reset",
+	"chatInputTwitchResetDescription": "Remove the notifications of a streamer, or all of them.",
+	"chatInputTwitchShowName": "show",
+	"chatInputTwitchShowDescription": "View the notifications of this server.",
+	"optionsTwitchStreamerName": "streamer",
+	"optionsTwitchStreamerDescription": "The streamer's Twitch username.",
+	"optionsTwitchChannelName": "channel",
+	"optionsTwitchChannelDescription": "The channel the messages are posted in.",
+	"optionsTwitchStatusName": "status",
+	"optionsTwitchStatusDescription": "When to post the message.",
+	"optionsTwitchMessageName": "message",
+	"optionsTwitchMessageDescription": "The message to post. Required for offline notifications.",
+	"twitchStatusOnline": "When the stream starts",
+	"twitchStatusOffline": "When the stream ends"
 }

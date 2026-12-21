@@ -1,15 +1,17 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
-import { SkyraCommand, SkyraSubcommand } from '#lib/structures';
+import { getSupportedLanguageT, getSupportedUserLanguageT } from '#lib/i18n/translate';
+import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { minutes } from '#utils/common';
+import { BrandingColors } from '#utils/constants';
 import { getColor, getFullEmbedAuthor, sendLoadingMessage } from '#utils/util';
 import { channelMention } from '@discordjs/builders';
 import type { GuildSubscription, TwitchSubscription, TwitchSubscriptionType } from '@prisma/client';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
 import { PaginatedMessage } from '@sapphire/discord.js-utilities';
-import { Args, CommandOptionsRunTypeEnum } from '@sapphire/framework';
+import { Args, CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
-import type { TFunction } from '@sapphire/plugin-i18next';
+import { applyLocalizedBuilder, createLocalizedChoice, type TFunction } from '@sapphire/plugin-i18next';
 import { chunk, isNullish, isNullishOrEmpty } from '@sapphire/utilities';
 import { envIsDefined } from '@skyra/env-utilities';
 import {
@@ -19,7 +21,21 @@ import {
 	TwitchEventSubTypes,
 	type TwitchHelixUsersSearchResult
 } from '@skyra/twitch-helpers';
-import { EmbedBuilder, PermissionFlagsBits, type Guild } from 'discord.js';
+import {
+	ChannelType,
+	EmbedBuilder,
+	InteractionContextType,
+	MessageFlags,
+	PermissionFlagsBits,
+	type Guild,
+	type GuildChannel,
+	type SlashCommandChannelOption,
+	type SlashCommandStringOption,
+	type ThreadChannel,
+	type User
+} from 'discord.js';
+
+const Root = LanguageKeys.Commands.Twitch;
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	enabled: envIsDefined('TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'TWITCH_EVENT_SUB_SECRET', 'TWITCH_EVENT_SUB_CALLBACK'),
@@ -30,19 +46,117 @@ import { EmbedBuilder, PermissionFlagsBits, type Guild } from 'discord.js';
 	requiredClientPermissions: [PermissionFlagsBits.EmbedLinks],
 	runIn: [CommandOptionsRunTypeEnum.GuildAny],
 	subcommands: [
-		{ name: 'add', messageRun: 'add' },
-		{ name: 'remove', messageRun: 'remove' },
-		{ name: 'reset', messageRun: 'reset' },
-		{ name: 'show', messageRun: 'show', default: true }
+		{ name: 'add', messageRun: 'add', chatInputRun: 'chatInputAdd' },
+		{ name: 'remove', messageRun: 'remove', chatInputRun: 'chatInputRemove' },
+		{ name: 'reset', messageRun: 'reset', chatInputRun: 'chatInputReset' },
+		{ name: 'show', messageRun: 'show', chatInputRun: 'chatInputShow', default: true }
 	]
 })
 export class UserCommand extends SkyraSubcommand {
+	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
+		const streamer = (option: SlashCommandStringOption) => applyLocalizedBuilder(option, Root.OptionsTwitchStreamer).setMaxLength(25);
+		const requiredStreamer = (option: SlashCommandStringOption) => streamer(option).setRequired(true);
+		const channel = (option: SlashCommandChannelOption) =>
+			applyLocalizedBuilder(option, Root.OptionsTwitchChannel)
+				.addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+				.setRequired(true);
+		const status = (option: SlashCommandStringOption) =>
+			applyLocalizedBuilder(option, Root.OptionsTwitchStatus)
+				.addChoices(
+					createLocalizedChoice(Root.TwitchStatusOnline, { value: 'StreamOnline' }),
+					createLocalizedChoice(Root.TwitchStatusOffline, { value: 'StreamOffline' })
+				)
+				.setRequired(true);
+
+		registry.registerChatInputCommand((builder) =>
+			applyLocalizedBuilder(builder, Root.ChatInputTwitch)
+				.setContexts(InteractionContextType.Guild)
+				.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+				.addSubcommand((subcommand) =>
+					applyLocalizedBuilder(subcommand, Root.ChatInputTwitchAdd)
+						.addStringOption(requiredStreamer)
+						.addChannelOption(channel)
+						.addStringOption(status)
+						.addStringOption((option) => applyLocalizedBuilder(option, Root.OptionsTwitchMessage).setMaxLength(200))
+				)
+				.addSubcommand((subcommand) =>
+					applyLocalizedBuilder(subcommand, Root.ChatInputTwitchRemove)
+						.addStringOption(requiredStreamer)
+						.addChannelOption(channel)
+						.addStringOption(status)
+				)
+				.addSubcommand((subcommand) => applyLocalizedBuilder(subcommand, Root.ChatInputTwitchReset).addStringOption(streamer))
+				.addSubcommand((subcommand) => applyLocalizedBuilder(subcommand, Root.ChatInputTwitchShow).addStringOption(streamer))
+		);
+	}
+
+	public async chatInputAdd(interaction: SkyraSubcommand.Interaction) {
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+		const { streamer, channel, status } = await this.resolveOptions(interaction);
+		const t = getSupportedUserLanguageT(interaction);
+		const content = await this.addSubscription(interaction.guild, t, streamer!, channel, status, interaction.options.getString('message'));
+		return interaction.editReply({ content });
+	}
+
+	public async chatInputRemove(interaction: SkyraSubcommand.Interaction) {
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+		const { streamer, channel, status } = await this.resolveOptions(interaction);
+		const content = await this.removeGuildSubscription(interaction.guild, getSupportedUserLanguageT(interaction), streamer!, channel, status);
+		return interaction.editReply({ content });
+	}
+
+	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+		const streamer = await this.resolveStreamer(interaction);
+		return interaction.editReply({ content: await this.resetGuild(interaction.guild, getSupportedUserLanguageT(interaction), streamer) });
+	}
+
+	public async chatInputShow(interaction: SkyraSubcommand.Interaction) {
+		await interaction.deferReply();
+		const streamer = await this.resolveStreamer(interaction);
+		const color = interaction.member.displayColor || BrandingColors.Primary;
+		const display = await this.getDisplay(interaction.guild, getSupportedLanguageT(interaction), streamer, interaction.user, color);
+		return display.run(interaction, interaction.user);
+	}
+
 	public async add(message: GuildMessage, args: SkyraSubcommand.Args) {
 		const streamer = await args.pick(UserCommand.streamer);
 		const channel = await args.pick('channelName');
 		const subscriptionType = await args.pick(UserCommand.status);
 		const customMessage = await args.rest('string', { maximum: 200 }).catch(() => null);
 
+		return send(message, await this.addSubscription(message.guild, args.t, streamer, channel, subscriptionType, customMessage));
+	}
+
+	public async remove(message: GuildMessage, args: SkyraSubcommand.Args) {
+		const streamer = await args.pick(UserCommand.streamer);
+		const channel = await args.pick('channelName');
+		const subscriptionType = await args.pick(UserCommand.status);
+		return send(message, await this.removeGuildSubscription(message.guild, args.t, streamer, channel, subscriptionType));
+	}
+
+	public async reset(message: GuildMessage, args: SkyraSubcommand.Args) {
+		const streamer = args.finished ? null : await args.pick(UserCommand.streamer);
+		return send(message, await this.resetGuild(message.guild, args.t, streamer));
+	}
+
+	@RequiresClientPermissions(PermissionFlagsBits.EmbedLinks)
+	public async show(message: GuildMessage, args: SkyraSubcommand.Args) {
+		const streamer = args.finished ? null : await args.pick(UserCommand.streamer);
+		const response = await sendLoadingMessage(message, args.t);
+		const display = await this.getDisplay(message.guild, args.t, streamer, message.author, getColor(message));
+		await display.run(response, message.author);
+		return response;
+	}
+
+	private async addSubscription(
+		guild: Guild,
+		t: TFunction,
+		streamer: TwitchHelixUsersSearchResult,
+		channel: GuildChannel | ThreadChannel,
+		subscriptionType: TwitchSubscriptionType,
+		customMessage: string | null
+	) {
 		if (subscriptionType === 'StreamOffline' && isNullishOrEmpty(customMessage)) {
 			this.error(LanguageKeys.Commands.Twitch.TwitchSubscriptionAddMessageForOfflineRequired);
 		}
@@ -54,7 +168,7 @@ export class UserCommand extends SkyraSubcommand {
 			where: { streamerId: streamer.id, subscriptionType }
 		});
 		const guildSubscriptionsForGuild = await prisma.guildSubscription.findMany({
-			where: { guildId: message.guild.id, channelId: channel.id },
+			where: { guildId: guild.id, channelId: channel.id },
 			include: { subscription: true }
 		});
 
@@ -73,7 +187,7 @@ export class UserCommand extends SkyraSubcommand {
 		if (streamerForType) {
 			await prisma.guildSubscription.create({
 				data: {
-					guildId: message.guild.id,
+					guildId: guild.id,
 					channelId: channel.id,
 					message: customMessage ?? undefined,
 					subscriptionId: streamerForType.id
@@ -85,7 +199,7 @@ export class UserCommand extends SkyraSubcommand {
 			const subscription = await addEventSubscription(streamer.id, TwitchEventSubTypes[subscriptionType]);
 			await prisma.guildSubscription.create({
 				data: {
-					guildId: message.guild.id,
+					guildId: guild.id,
 					channelId: channel.id,
 					message: customMessage ?? undefined,
 					subscription: {
@@ -100,23 +214,22 @@ export class UserCommand extends SkyraSubcommand {
 			});
 		}
 
-		const content = args.t(
+		return t(
 			subscriptionType === 'StreamOnline'
 				? LanguageKeys.Commands.Twitch.TwitchSubscriptionAddSuccessLive
 				: LanguageKeys.Commands.Twitch.TwitchSubscriptionAddSuccessOffline,
 			{ name: streamer.display_name, channel: channel.toString() }
 		);
-
-		return send(message, content);
 	}
 
-	public async remove(message: GuildMessage, args: SkyraCommand.Args) {
-		const guildSubscriptions = await this.getGuildSubscriptions(message.guild);
-
-		// Only get the args if there are any subscriptions to process
-		const streamer = await args.pick(UserCommand.streamer);
-		const channel = await args.pick('channelName');
-		const subscriptionType = await args.pick(UserCommand.status);
+	private async removeGuildSubscription(
+		guild: Guild,
+		t: TFunction,
+		streamer: TwitchHelixUsersSearchResult,
+		channel: GuildChannel | ThreadChannel,
+		subscriptionType: TwitchSubscriptionType
+	) {
+		const guildSubscriptions = await this.getGuildSubscriptions(guild);
 
 		// Get all subscriptions for the provided streamer
 		const streamers = guildSubscriptions.filter((guildSubscription) => guildSubscription.subscription.streamerId === streamer.id);
@@ -132,7 +245,7 @@ export class UserCommand extends SkyraSubcommand {
 
 		// If there are no subscriptions for this status then throw
 		if (!statuses.length) {
-			const statuses = args.t(LanguageKeys.Commands.Twitch.TwitchSubscriptionShowStatus);
+			const statuses = t(LanguageKeys.Commands.Twitch.TwitchSubscriptionShowStatus);
 
 			this.error(LanguageKeys.Commands.Twitch.TwitchSubscriptionRemoveStreamerStatusNotMatch, {
 				streamer: streamer.display_name,
@@ -154,21 +267,16 @@ export class UserCommand extends SkyraSubcommand {
 		// Remove the subscription from the twitch API (if needed)
 		await this.removeSubscription(streamerWithStatusHasChannel.subscription.subscriptionId);
 
-		const content = args.t(
+		return t(
 			subscriptionType === 'StreamOnline'
 				? LanguageKeys.Commands.Twitch.TwitchSubscriptionRemoveSuccessLive
 				: LanguageKeys.Commands.Twitch.TwitchSubscriptionRemoveSuccessOffline,
 			{ name: streamer.display_name, channel: channelMention(channel.id) }
 		);
-
-		return send(message, content);
 	}
 
-	public async reset(message: GuildMessage, args: SkyraCommand.Args) {
-		const guildSubscriptions = await this.getGuildSubscriptions(message.guild);
-
-		// Only get the arg if there are any subscriptions to process
-		const streamer = args.finished ? null : await args.pick(UserCommand.streamer);
+	private async resetGuild(guild: Guild, t: TFunction, streamer: TwitchHelixUsersSearchResult | null) {
+		const guildSubscriptions = await this.getGuildSubscriptions(guild);
 		let count = 0;
 
 		const removals: Promise<void>[] = [];
@@ -195,36 +303,40 @@ export class UserCommand extends SkyraSubcommand {
 		// Reset twitch subscriptions
 		await this.resetSubscriptions(streamer);
 
-		const content = args.t(LanguageKeys.Commands.Twitch.TwitchSubscriptionResetSuccess, { count });
-		return send(message, content);
+		return t(Root.TwitchSubscriptionResetSuccess, { count });
 	}
 
-	@RequiresClientPermissions(PermissionFlagsBits.EmbedLinks)
-	public async show(message: GuildMessage, args: SkyraCommand.Args) {
-		const streamer = args.finished ? null : await args.pick(UserCommand.streamer);
-		const { t } = args;
-
-		// Create the response message.
-		const response = await sendLoadingMessage(message, t);
-
+	private async getDisplay(guild: Guild, t: TFunction, streamer: TwitchHelixUsersSearchResult | null, author: User, color: number) {
 		// Fetch the content to show in the reply message
-		const lines = isNullish(streamer) ? await this.showAll(message.guild, t) : await this.showSingle(message.guild, streamer, t);
+		const lines = isNullish(streamer) ? await this.showAll(guild, t) : await this.showSingle(guild, streamer, t);
 
 		// Create the pages and the URD to display them.
-		const pages = chunk(lines, 10);
 		const display = new PaginatedMessage({
 			template: new EmbedBuilder() //
-				.setAuthor(getFullEmbedAuthor(message.author))
-				.setColor(getColor(message))
+				.setAuthor(getFullEmbedAuthor(author))
+				.setColor(color)
 		});
 
 		display.setIdle(minutes(5));
-		for (const page of pages) display.addPageEmbed((embed) => embed.setDescription(page.join('\n')));
+		for (const page of chunk(lines, 10)) display.addPageEmbed((embed) => embed.setDescription(page.join('\n')));
+		return display;
+	}
 
-		// Start the display and return the message.
-		await display.run(response, message.author);
+	private async resolveOptions(interaction: SkyraSubcommand.Interaction) {
+		return {
+			streamer: await this.resolveStreamer(interaction),
+			channel: interaction.options.getChannel('channel', true),
+			status: interaction.options.getString('status', true) as TwitchSubscriptionType
+		};
+	}
 
-		return response;
+	private async resolveStreamer(interaction: SkyraSubcommand.Interaction) {
+		const login = interaction.options.getString('streamer');
+		if (isNullishOrEmpty(login)) return null;
+
+		const streamer = await UserCommand.fetchStreamer(login);
+		if (isNullish(streamer)) this.error(Root.TwitchSubscriptionStreamerNotFound);
+		return streamer;
 	}
 
 	private async showSingle(guild: Guild, streamer: TwitchHelixUsersSearchResult, t: TFunction) {
@@ -355,13 +467,8 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	private static readonly streamer = Args.make<TwitchHelixUsersSearchResult>(async (parameter, { argument }) => {
-		try {
-			const { data } = (await fetchUsers({ logins: [parameter] })).unwrapRaw();
-			if (data.length > 0) return Args.ok(data[0]);
-			return Args.error({ parameter, argument, identifier: LanguageKeys.Commands.Twitch.TwitchSubscriptionStreamerNotFound });
-		} catch {
-			return Args.error({ parameter, argument, identifier: LanguageKeys.Commands.Twitch.TwitchSubscriptionStreamerNotFound });
-		}
+		const streamer = await UserCommand.fetchStreamer(parameter);
+		return streamer ? Args.ok(streamer) : Args.error({ parameter, argument, identifier: Root.TwitchSubscriptionStreamerNotFound });
 	});
 
 	private static readonly status = Args.make<TwitchSubscriptionType>((parameter, { args, argument }) => {
@@ -370,6 +477,15 @@ export class UserCommand extends SkyraSubcommand {
 		if (index === 0) return Args.ok('StreamOnline');
 		return Args.ok('StreamOffline');
 	});
+
+	private static async fetchStreamer(login: string): Promise<TwitchHelixUsersSearchResult | null> {
+		try {
+			const { data } = (await fetchUsers({ logins: [login] })).unwrapRaw();
+			return data.at(0) ?? null;
+		} catch {
+			return null;
+		}
+	}
 }
 
 type Subscription = GuildSubscription & { subscription: TwitchSubscription };

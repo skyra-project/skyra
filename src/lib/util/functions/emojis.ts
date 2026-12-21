@@ -47,6 +47,8 @@ export interface EmojiObject extends EmojiObjectPartial {
 
 export type SerializedEmoji = string & { __TYPE__: 'SerializedEmoji' };
 
+// `TwemojiRegex` is global, so using it with `test` would fail every second time.
+const fullTwemojiRegExp = new RegExp(`^(?:${TwemojiRegex.source})\\ufe0f?$`);
 const customEmojiRegExp = /^[as]\d{17,19}$/;
 
 /**
@@ -54,7 +56,7 @@ const customEmojiRegExp = /^[as]\d{17,19}$/;
  * @param emoji The emoji to validate.
  */
 export function isValidTwemoji(emoji: string) {
-	return TwemojiRegex.test(emoji);
+	return fullTwemojiRegExp.test(emoji);
 }
 
 export function isValidCustomEmoji(emoji: string) {

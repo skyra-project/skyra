@@ -1,5 +1,6 @@
 import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedLanguageT, getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { getAction, type ActionByType, type GetContextType } from '#lib/moderation/actions';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
 import type { ModerationManager } from '#lib/moderation/managers/ModerationManager';
@@ -8,12 +9,25 @@ import { PermissionLevels, type GuildMessage, type TypedT } from '#lib/types';
 import { asc, floatPromise, seconds } from '#utils/common';
 import { deleteMessage, isGuildOwner } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
+import { resolveTimeSpan } from '#utils/resolvers';
 import { getImage, getTag, isUserSelf } from '#utils/util';
-import { Args, CommandOptionsRunTypeEnum, type Awaitable } from '@sapphire/framework';
+import { isImageAttachment } from '@sapphire/discord.js-utilities';
+import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type Awaitable } from '@sapphire/framework';
 import { free, send } from '@sapphire/plugin-editable-commands';
-import type { User } from 'discord.js';
+import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
+import { isNullishOrEmpty } from '@sapphire/utilities';
+import {
+	InteractionContextType,
+	MessageFlags,
+	type Guild,
+	type GuildMember,
+	type SlashCommandBuilder,
+	type SlashCommandSubcommandBuilder,
+	type User
+} from 'discord.js';
 
 const Root = LanguageKeys.Moderation;
+const RootCommand = LanguageKeys.Commands.Moderation;
 
 export abstract class ModerationCommand<Type extends TypeVariation, ValueType> extends SkyraCommand {
 	/**
@@ -56,6 +70,11 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	 */
 	protected readonly requiredDuration: boolean;
 
+	/**
+	 * The options for the slash command, or `null` if the command is only reachable as another command's subcommand.
+	 */
+	protected readonly chatInput: ModerationCommand.ChatInputOptions | null;
+
 	protected constructor(context: ModerationCommand.LoaderContext, options: ModerationCommand.Options<Type>) {
 		super(context, {
 			cooldownDelay: seconds(5),
@@ -74,6 +93,67 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 		this.maximumDuration = this.action.maximumDuration;
 		this.requiredMember = options.requiredMember ?? false;
 		this.requiredDuration = this.action.durationRequired && !this.isUndoAction;
+		this.chatInput = options.chatInput ?? null;
+	}
+
+	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
+		const { chatInput } = this;
+		if (chatInput === null) return;
+
+		registry.registerChatInputCommand((builder) =>
+			this.registerOptions(applyLocalizedBuilder(builder, chatInput.key))
+				.setContexts(InteractionContextType.Guild)
+				.setDefaultMemberPermissions(chatInput.defaultMemberPermissions)
+		);
+	}
+
+	/**
+	 * Adds the options shared by all moderation commands to a slash command or subcommand.
+	 *
+	 * @param builder - The builder to add the options to.
+	 */
+	public registerOptions<Builder extends ModerationCommand.OptionsBuilder>(builder: Builder): Builder {
+		builder.addUserOption((option) => applyLocalizedBuilder(option, RootCommand.OptionsUser).setRequired(true));
+		this.registerExtraOptions(builder);
+		if (this.supportsSchedule) {
+			builder.addStringOption((option) =>
+				applyLocalizedBuilder(option, RootCommand.OptionsDuration).setMaxLength(50).setRequired(this.requiredDuration)
+			);
+		}
+
+		builder
+			.addStringOption((option) => applyLocalizedBuilder(option, RootCommand.OptionsReason).setMaxLength(500))
+			.addBooleanOption((option) => applyLocalizedBuilder(option, RootCommand.OptionsDm))
+			.addBooleanOption((option) => applyLocalizedBuilder(option, RootCommand.OptionsAnonymous))
+			.addAttachmentOption((option) => applyLocalizedBuilder(option, RootCommand.OptionsEvidence));
+		return builder;
+	}
+
+	public override async chatInputRun(interaction: ModerationCommand.Interaction): Promise<unknown> {
+		// Everything that can fail from user input is resolved before deferring, so those errors are always ephemeral:
+		const parameters = await this.resolveChatInputParameters(interaction);
+
+		const settings = await readSettings(interaction.guild);
+		const show = settings.messagesModerationMessageDisplay;
+		await interaction.deferReply(show ? {} : { flags: MessageFlags.Ephemeral });
+
+		const t = show ? getSupportedLanguageT(interaction) : getSupportedUserLanguageT(interaction);
+		const source = { guild: interaction.guild, member: interaction.member, author: interaction.user };
+		const { targets, ...shared } = parameters;
+		const [target] = targets;
+
+		const preHandled = await this.preHandle(source, parameters);
+		let log: ModerationManager.Entry;
+		try {
+			const context = { ...shared, t, target, preHandled };
+			await this.checkTargetCanBeModerated(source, context);
+			log = await this.handle(source, context);
+		} finally {
+			await this.postHandle(source, { ...parameters, preHandled });
+		}
+
+		const content = this.formatProcessed(t, [{ log, target }], settings.messagesModerationReasonDisplay);
+		return interaction.editReply({ content });
 	}
 
 	public override messageRun(
@@ -83,7 +163,7 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	): Promise<GuildMessage | null>;
 
 	public override async messageRun(message: GuildMessage, args: ModerationCommand.Args) {
-		const resolved = await this.resolveParameters(args);
+		const resolved = { ...(await this.resolveParameters(args)), ...this.resolveMessageFlags(message, args) };
 		const preHandled = await this.preHandle(message, resolved);
 		const processed = [] as Array<{ log: ModerationManager.Entry; target: User }>;
 		const errored = [] as Array<{ error: Error | string; target: User }>;
@@ -93,7 +173,7 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 		const { targets, ...handledRaw } = resolved;
 		for (const target of new Set(targets)) {
 			try {
-				const handled = { ...handledRaw, args, target, preHandled };
+				const handled = { ...handledRaw, t: args.t, target, preHandled };
 				await this.checkTargetCanBeModerated(message, handled);
 				const log = await this.handle(message, handled);
 				processed.push({ log, target });
@@ -117,15 +197,7 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 		if (settings.messagesModerationMessageDisplay) {
 			const output: string[] = [];
 			if (processed.length) {
-				const reason = settings.messagesModerationReasonDisplay ? processed[0].log.reason! : null;
-				const sorted = processed.sort((a, b) => asc(a.log.id, b.log.id));
-				const cases = sorted.map(({ log }) => log.id);
-				const users = sorted.map(({ target }) => `\`${getTag(target)}\``);
-				const range = cases.length === 1 ? cases[0] : `${cases[0]}..${cases[cases.length - 1]}`;
-				const key = reason //
-					? LanguageKeys.Commands.Moderation.ModerationOutputWithReason
-					: LanguageKeys.Commands.Moderation.ModerationOutput;
-				output.push(args.t(key, { count: cases.length, range, users, reason }));
+				output.push(this.formatProcessed(args.t, processed, settings.messagesModerationReasonDisplay));
 			}
 
 			if (errored.length) {
@@ -151,13 +223,30 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	}
 
 	/**
+	 * Formats the cases created by the command.
+	 *
+	 * @param t - The translation function to use.
+	 * @param processed - The cases created, alongside their targets.
+	 * @param displayReason - Whether or not the reason should be included.
+	 */
+	protected formatProcessed(t: TFunction, processed: { log: ModerationManager.Entry; target: User }[], displayReason: boolean): string {
+		const reason = displayReason ? processed[0].log.reason! : null;
+		const sorted = processed.sort((a, b) => asc(a.log.id, b.log.id));
+		const cases = sorted.map(({ log }) => log.id);
+		const users = sorted.map(({ target }) => `\`${getTag(target)}\``);
+		const range = cases.length === 1 ? cases[0] : `${cases[0]}..${cases[cases.length - 1]}`;
+		const key = reason ? RootCommand.ModerationOutputWithReason : RootCommand.ModerationOutput;
+		return t(key, { count: cases.length, range, users, reason });
+	}
+
+	/**
 	 * Handles an action before taking the moderation action.
 	 *
-	 * @param message - The message that triggered the command.
+	 * @param source - The guild, member, and user that triggered the command.
 	 * @param context - The context for the moderation command, shared for all targets.
 	 * @returns The value that will be set in {@linkcode ModerationCommand.HandlerParameters.preHandled}.
 	 */
-	protected preHandle(message: GuildMessage, context: ModerationCommand.Parameters): Awaitable<ValueType>;
+	protected preHandle(source: ModerationCommand.Source, context: ModerationCommand.Parameters): Awaitable<ValueType>;
 	protected preHandle() {
 		return null as ValueType;
 	}
@@ -165,47 +254,47 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	/**
 	 * Handles the moderation action.
 	 *
-	 * @param message - The message that triggered the command.
+	 * @param source - The guild, member, and user that triggered the command.
 	 * @param context - The context for the moderation command, for a single target.
 	 */
 	protected handle(
-		message: GuildMessage,
+		source: ModerationCommand.Source,
 		context: ModerationCommand.HandlerParameters<ValueType>
 	): Promise<ModerationManager.Entry> | ModerationManager.Entry;
 
-	protected async handle(message: GuildMessage, context: ModerationCommand.HandlerParameters<ValueType>) {
-		const dataContext = this.getHandleDataContext(message, context);
+	protected async handle(source: ModerationCommand.Source, context: ModerationCommand.HandlerParameters<ValueType>) {
+		const dataContext = this.getHandleDataContext(source, context);
 
-		const options = this.resolveOptions(message, context);
-		const data = await this.getActionData(message, context.args, context.target, dataContext);
-		const isActive = await this.isActionActive(message, context, dataContext);
+		const options = this.resolveOptions(source, context);
+		const data = await this.getActionData(source, context, dataContext);
+		const isActive = await this.isActionActive(source, context, dataContext);
 
 		if (this.isUndoAction) {
 			// If this command is an undo action, and the action is not active, throw an error.
 			if (!isActive) {
-				throw context.args.t(this.getActionStatusKey(context));
+				throw context.t(this.getActionStatusKey(context));
 			}
 
 			// @ts-expect-error mismatching types due to unions
-			return this.action.undo(message.guild, options, data);
+			return this.action.undo(source.guild, options, data);
 		}
 
 		// If this command is not an undo action, and the action is active, throw an error.
 		if (isActive) {
-			throw context.args.t(this.getActionStatusKey(context));
+			throw context.t(this.getActionStatusKey(context));
 		}
 
 		// @ts-expect-error mismatching types due to unions
-		return this.action.apply(message.guild, options, data);
+		return this.action.apply(source.guild, options, data);
 	}
 
 	/**
 	 * Gets the data context required for some actions, if any.
 	 *
-	 * @param message - The message that triggered the command.
+	 * @param source - The guild, member, and user that triggered the command.
 	 * @param context - The context for the moderation command, for a single target.
 	 */
-	protected getHandleDataContext(message: GuildMessage, context: ModerationCommand.HandlerParameters<ValueType>): GetContextType<Type>;
+	protected getHandleDataContext(source: ModerationCommand.Source, context: ModerationCommand.HandlerParameters<ValueType>): GetContextType<Type>;
 	protected getHandleDataContext(): GetContextType<Type> {
 		return null as GetContextType<Type>;
 	}
@@ -213,17 +302,17 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	/**
 	 * Checks if the action is active.
 	 *
-	 * @param message - The message that triggered the command.
+	 * @param source - The guild, member, and user that triggered the command.
 	 * @param context - The context for the moderation command, for a single target.
 	 * @param dataContext - The data context required for some actions, if any.
 	 * @returns
 	 */
 	protected isActionActive(
-		message: GuildMessage,
+		source: ModerationCommand.Source,
 		context: ModerationCommand.HandlerParameters<ValueType>,
 		dataContext: GetContextType<Type>
 	): Awaitable<boolean> {
-		return this.action.isActive(message.guild, context.target.id, dataContext as never);
+		return this.action.isActive(source.guild, context.target.id, dataContext as never);
 	}
 
 	/**
@@ -243,29 +332,29 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	/**
 	 * Handles an action after taking the moderation action.
 	 *
-	 * @param message - The message that triggered the command.
+	 * @param source - The guild, member, and user that triggered the command.
 	 * @param context - The context for the moderation command, shared for all targets.
 	 */
-	protected postHandle(message: GuildMessage, context: ModerationCommand.PostHandleParameters<ValueType>): unknown;
+	protected postHandle(source: ModerationCommand.Source, context: ModerationCommand.PostHandleParameters<ValueType>): unknown;
 	protected postHandle() {
 		return null;
 	}
 
-	protected async checkTargetCanBeModerated(message: GuildMessage, context: ModerationCommand.HandlerParameters<ValueType>) {
-		if (context.target.id === message.author.id) {
-			throw context.args.t(Root.ActionTargetSelf);
+	protected async checkTargetCanBeModerated(source: ModerationCommand.Source, context: ModerationCommand.HandlerParameters<ValueType>) {
+		if (context.target.id === source.author.id) {
+			throw context.t(Root.ActionTargetSelf);
 		}
 
-		if (context.target.id === message.guild.ownerId) {
-			throw context.args.t(Root.ActionTargetGuildOwner);
+		if (context.target.id === source.guild.ownerId) {
+			throw context.t(Root.ActionTargetGuildOwner);
 		}
 
 		if (isUserSelf(context.target.id)) {
-			throw context.args.t(Root.ActionTargetSkyra);
+			throw context.t(Root.ActionTargetSkyra);
 		}
 
-		const member = await message.guild.members.fetch(context.target.id).catch(() => {
-			if (this.requiredMember) throw context.args.t(LanguageKeys.Misc.UserNotInGuild);
+		const member = await source.guild.members.fetch(context.target.id).catch(() => {
+			if (this.requiredMember) throw context.t(LanguageKeys.Misc.UserNotInGuild);
 			return null;
 		});
 
@@ -273,14 +362,14 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 			const targetHighestRolePosition = member.roles.highest.position;
 
 			// Skyra cannot moderate members with higher role position than her:
-			const me = await message.guild.members.fetchMe();
+			const me = await source.guild.members.fetchMe();
 			if (targetHighestRolePosition >= me.roles.highest.position) {
-				throw context.args.t(Root.ActionTargetHigherHierarchySkyra);
+				throw context.t(Root.ActionTargetHigherHierarchySkyra);
 			}
 
 			// A member who isn't a server owner is not allowed to moderate somebody with higher role than them:
-			if (!isGuildOwner(message.member) && targetHighestRolePosition >= message.member.roles.highest.position) {
-				throw context.args.t(Root.ActionTargetHigherHierarchyAuthor);
+			if (!isGuildOwner(source.member) && targetHighestRolePosition >= source.member.roles.highest.position) {
+				throw context.t(Root.ActionTargetHigherHierarchyAuthor);
 			}
 		}
 
@@ -288,32 +377,56 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	}
 
 	protected async getActionData(
-		message: GuildMessage,
-		args: Args,
-		target: User,
-		context?: GetContextType<Type>
+		source: ModerationCommand.Source,
+		context: ModerationCommand.HandlerParameters<ValueType>,
+		dataContext?: GetContextType<Type>
 	): Promise<ModerationAction.Data<GetContextType<Type>>> {
-		const settings = await readSettings(message.guild);
+		const settings = await readSettings(source.guild);
 		return {
-			moderator: args.getFlags('no-author') ? null : args.getFlags('authored') || settings.messagesModeratorNameDisplay ? message.author : null,
+			moderator: (context.displayModerator ?? settings.messagesModeratorNameDisplay) ? source.author : null,
 			sendDirectMessage:
-				// --no-dm disables
-				!args.getFlags('no-dm') &&
-				// --dm and enabledDM enable
-				(args.getFlags('dm') || settings.messagesModerationDm) &&
+				(context.sendDirectMessage ?? settings.messagesModerationDm) &&
 				// user settings
-				(await this.container.prisma.user.fetchModerationDirectMessageEnabled(target.id)),
-			context
+				(await this.container.prisma.user.fetchModerationDirectMessageEnabled(context.target.id)),
+			context: dataContext
 		};
 	}
 
-	protected resolveOptions(message: GuildMessage, context: ModerationCommand.HandlerParameters<ValueType>): ModerationAction.PartialOptions<Type> {
+	protected resolveOptions(
+		source: ModerationCommand.Source,
+		context: ModerationCommand.HandlerParameters<ValueType>
+	): ModerationAction.PartialOptions<Type> {
 		return {
 			user: context.target,
-			moderator: message.author,
+			moderator: source.author,
 			reason: context.reason,
-			imageURL: getImage(message),
+			imageURL: context.imageURL,
 			duration: context.duration
+		};
+	}
+
+	/**
+	 * Adds the options specific to this command, called right after the `user` option.
+	 *
+	 * @param builder - The builder to add the options to.
+	 */
+	protected registerExtraOptions(builder: ModerationCommand.OptionsBuilder): void;
+	protected registerExtraOptions() {}
+
+	/**
+	 * Resolves the parameters from a slash command's options.
+	 *
+	 * @param interaction - The interaction that triggered the command.
+	 */
+	protected resolveChatInputParameters(interaction: ModerationCommand.Interaction): Awaitable<ModerationCommand.ResolvedParameters> {
+		const anonymous = interaction.options.getBoolean('anonymous');
+		return {
+			targets: [interaction.options.getUser('user', true)],
+			duration: this.resolveChatInputDuration(interaction),
+			reason: interaction.options.getString('reason'),
+			displayModerator: anonymous === null ? null : !anonymous,
+			sendDirectMessage: interaction.options.getBoolean('dm'),
+			imageURL: this.resolveChatInputEvidence(interaction)
 		};
 	}
 
@@ -369,6 +482,34 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	protected resolveParametersReason(args: ModerationCommand.Args): Promise<string | null> {
 		return args.finished ? Promise.resolve(null) : args.rest('string');
 	}
+
+	private resolveChatInputDuration(interaction: ModerationCommand.Interaction): number | null {
+		if (!this.supportsSchedule) return null;
+
+		const parameter = interaction.options.getString('duration', this.requiredDuration);
+		if (isNullishOrEmpty(parameter)) return null;
+
+		return resolveTimeSpan(parameter, { minimum: this.minimumDuration, maximum: this.maximumDuration })
+			.mapErr((key) => getSupportedUserLanguageT(interaction)(key, { parameter, minimum: this.minimumDuration, maximum: this.maximumDuration }))
+			.unwrapRaw();
+	}
+
+	private resolveChatInputEvidence(interaction: ModerationCommand.Interaction): string | null {
+		const attachment = interaction.options.getAttachment('evidence');
+		if (attachment === null) return null;
+		if (!isImageAttachment(attachment)) throw getSupportedUserLanguageT(interaction)(RootCommand.EvidenceNotImage);
+		return attachment.proxyURL ?? attachment.url;
+	}
+
+	private resolveMessageFlags(message: GuildMessage, args: ModerationCommand.Args): ModerationCommand.SharedParameters {
+		return {
+			// --no-author overrides --authored, and both override the server's setting:
+			displayModerator: args.getFlags('no-author') ? false : args.getFlags('authored') || null,
+			// --no-dm overrides --dm, and both override the server's setting:
+			sendDirectMessage: args.getFlags('no-dm') ? false : args.getFlags('dm') || null,
+			imageURL: getImage(message)
+		};
+	}
 }
 
 export namespace ModerationCommand {
@@ -380,6 +521,28 @@ export namespace ModerationCommand {
 		isUndoAction?: boolean;
 		actionStatusKey?: TypedT;
 		requiredMember?: boolean;
+		chatInput?: ChatInputOptions;
+	}
+
+	/**
+	 * The options for commands that register their own slash command.
+	 */
+	export interface ChatInputOptions {
+		/** The base language key, suffixed with `Name` and `Description`. */
+		key: string;
+		defaultMemberPermissions: bigint;
+	}
+
+	export type OptionsBuilder = SlashCommandBuilder | SlashCommandSubcommandBuilder;
+	export type Interaction = SkyraCommand.ChatInputInteraction;
+
+	/**
+	 * What triggered the command, satisfied by both guild messages and interactions.
+	 */
+	export interface Source {
+		guild: Guild;
+		member: GuildMember;
+		author: User;
 	}
 
 	export type Args = SkyraCommand.Args;
@@ -392,8 +555,18 @@ export namespace ModerationCommand {
 		reason: string | null;
 	}
 
-	export interface HandlerParameters<ValueType> extends Omit<Parameters, 'targets'> {
-		args: Args;
+	export interface SharedParameters {
+		/** Whether or not to show the moderator in the DM, `null` to use the server's setting. */
+		displayModerator: boolean | null;
+		/** Whether or not to DM the user, `null` to use the server's setting. */
+		sendDirectMessage: boolean | null;
+		imageURL: string | null;
+	}
+
+	export interface ResolvedParameters extends Parameters, SharedParameters {}
+
+	export interface HandlerParameters<ValueType> extends Omit<ResolvedParameters, 'targets'> {
+		t: TFunction;
 		target: User;
 		preHandled: ValueType;
 	}

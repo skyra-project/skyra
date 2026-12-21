@@ -22,7 +22,8 @@ import {
 	type NonThreadGuildBasedChannel,
 	type PermissionOverwriteOptions,
 	type RoleData,
-	type Snowflake
+	type Snowflake,
+	type User
 } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
@@ -96,18 +97,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 */
 	public async setup(message: GuildMessage) {
 		const { guild } = message;
+		const role = await this.createRole(guild, message.author);
+
 		const settings = await readSettings(guild);
-		const roleId = settings[this.roleKey];
-		if (roleId && guild.roles.cache.has(roleId)) throw new UserError({ identifier: Root.ActionSetupMuteExists });
-		if (guild.roles.cache.size >= GuildLimits.MaximumRoles) throw new UserError({ identifier: Root.ActionSetupTooManyRoles });
-
-		const role = await guild.roles.create({
-			...this.roleData,
-			reason: `[Role Setup] Authorized by ${message.author.username} (${message.author.id}).`
-		});
-		using trx = await writeSettingsTransaction(guild);
-		await trx.write({ [this.roleKey]: role.id }).submit();
-
 		const t = getT(settings.language);
 		const manageableChannelCount = guild.channels.cache.reduce(
 			(acc, channel) => (!isThreadChannel(channel) && channel.manageable ? acc + 1 : acc),
@@ -118,6 +110,30 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		if (await promptConfirmation(message, content)) {
 			await this.updateChannelsOverrides(guild, role);
 		}
+	}
+
+	/**
+	 * Creates the role for this action and stores it in the guild's settings.
+	 *
+	 * @param guild - The guild to create the role at.
+	 * @param author - The user who authorized the creation.
+	 * @returns The created role.
+	 * @throws {UserError} If the role already exists or if there are too many roles in the guild.
+	 */
+	public async createRole(guild: Guild, author: User): Promise<Role> {
+		const settings = await readSettings(guild);
+		const roleId = settings[this.roleKey];
+		if (roleId && guild.roles.cache.has(roleId)) throw new UserError({ identifier: Root.ActionSetupMuteExists });
+		if (guild.roles.cache.size >= GuildLimits.MaximumRoles) throw new UserError({ identifier: Root.ActionSetupTooManyRoles });
+
+		const role = await guild.roles.create({
+			...this.roleData,
+			reason: `[Role Setup] Authorized by ${author.username} (${author.id}).`
+		});
+		using trx = await writeSettingsTransaction(guild);
+		await trx.write({ [this.roleKey]: role.id }).submit();
+
+		return role;
 	}
 
 	/**

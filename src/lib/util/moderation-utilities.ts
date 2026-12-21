@@ -1,5 +1,15 @@
+import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedUserLanguageT } from '#lib/i18n/translate';
+import type { ModerationCommand } from '#lib/moderation';
 import type { SkyraArgs } from '#lib/structures';
 import { seconds } from '#utils/common';
+import { isGuildOwner } from '#utils/functions';
+import { resolveTimeSpan } from '#utils/resolvers';
+import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
+import { isNullishOrEmpty } from '@sapphire/utilities';
+import type { Role } from 'discord.js';
+
+const Root = LanguageKeys.Commands.Moderation;
 
 export const SecondsOptions = ['s', 'sec', 'secs', 'second', 'seconds'] as const;
 export const MinutesOptions = ['m', 'min', 'mins', 'minute', 'minutes'] as const;
@@ -24,4 +34,41 @@ function getUnit(args: SkyraArgs, flags: readonly string[], cb?: (value: number)
 
 	const parsed = Number(value);
 	return Number.isInteger(parsed) ? (cb ? cb(parsed) : parsed) : 0;
+}
+
+export function registerDeleteMessagesOption(builder: ModerationCommand.OptionsBuilder) {
+	builder.addStringOption((option) => applyLocalizedBuilder(option, Root.OptionsDeleteMessages).setMaxLength(50));
+}
+
+/**
+ * Resolves the `delete-messages` option.
+ * @returns The amount of seconds of messages to delete, `0` if the option was not provided.
+ */
+export function resolveDeleteMessagesOption(interaction: ModerationCommand.Interaction): number {
+	const parameter = interaction.options.getString('delete-messages');
+	if (isNullishOrEmpty(parameter)) return 0;
+
+	const range = { minimum: 0, maximum: seconds(maximum) };
+	const duration = resolveTimeSpan(parameter, range)
+		.mapErr((key) => getSupportedUserLanguageT(interaction)(key, { parameter, ...range }))
+		.unwrapRaw();
+	return Math.floor(seconds.fromMilliseconds(duration));
+}
+
+export function registerRoleOption(builder: ModerationCommand.OptionsBuilder) {
+	builder.addRoleOption((option) => applyLocalizedBuilder(option, Root.OptionsRole).setRequired(true));
+}
+
+/**
+ * Resolves the `role` option, ensuring both the member and Skyra are allowed to manage it.
+ */
+export async function resolveRoleOption(interaction: ModerationCommand.Interaction): Promise<Role> {
+	const role = interaction.options.getRole('role', true);
+	const t = getSupportedUserLanguageT(interaction);
+	if (role.managed || role.id === interaction.guildId) throw t(Root.RoleNotAssignable);
+
+	const me = await interaction.guild.members.fetchMe();
+	if (role.position >= me.roles.highest.position) throw t(Root.RoleHigherHierarchySkyra);
+	if (!isGuildOwner(interaction.member) && role.position >= interaction.member.roles.highest.position) throw t(Root.RoleHigherHierarchyAuthor);
+	return role;
 }

@@ -1,6 +1,7 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationCommand } from '#lib/moderation';
-import { PermissionLevels, type GuildMessage } from '#lib/types';
+import { PermissionLevels } from '#lib/types';
+import { registerRoleOption, resolveRoleOption } from '#utils/moderation-utilities';
 import { TypeVariation } from '#utils/moderationConstants';
 import { ApplyOptions } from '@sapphire/decorators';
 import { PermissionFlagsBits, type Role } from 'discord.js';
@@ -28,7 +29,15 @@ export class UserModerationCommand extends ModerationCommand<Type, ValueType> {
 		};
 	}
 
-	protected override getHandleDataContext(_message: GuildMessage, context: HandlerParameters) {
+	protected override registerExtraOptions(builder: ModerationCommand.OptionsBuilder) {
+		registerRoleOption(builder);
+	}
+
+	protected override async resolveChatInputParameters(interaction: ModerationCommand.Interaction) {
+		return { ...(await super.resolveChatInputParameters(interaction)), role: await resolveRoleOption(interaction) };
+	}
+
+	protected override getHandleDataContext(_source: ModerationCommand.Source, context: HandlerParameters) {
 		return context.role;
 	}
 }

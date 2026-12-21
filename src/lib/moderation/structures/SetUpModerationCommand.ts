@@ -1,6 +1,7 @@
 import { readSettings, writeSettings } from '#lib/database';
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import type { RoleTypeVariation } from '#lib/moderation';
 import { ModerationCommand } from '#lib/moderation/structures/ModerationCommand';
 import type { GuildMessage } from '#lib/types';
@@ -32,6 +33,16 @@ export abstract class SetUpModerationCommand<Type extends RoleTypeVariation, Val
 	): Promise<GuildMessage | null> {
 		await this.inhibit(message, args, context);
 		return super.messageRun(message, args, context);
+	}
+
+	public override async chatInputRun(interaction: ModerationCommand.Interaction): Promise<unknown> {
+		const settings = await readSettings(interaction.guild);
+		const roleId = settings[this.action.roleKey];
+		if (!roleId || !interaction.guild.roles.cache.has(roleId)) {
+			throw getSupportedUserLanguageT(interaction)(LanguageKeys.Commands.Moderation.RestrictionRoleNotConfigured);
+		}
+
+		return super.chatInputRun(interaction);
 	}
 
 	protected async inhibit(message: GuildMessage, args: ModerationCommand.Args, context: ModerationCommand.RunContext) {
@@ -76,6 +87,8 @@ export abstract class SetUpModerationCommand<Type extends RoleTypeVariation, Val
 export namespace SetUpModerationCommand {
 	export type Options<Type extends RoleTypeVariation> = ModerationCommand.Options<Type>;
 
+	export type Interaction = ModerationCommand.Interaction;
+	export type OptionsBuilder = ModerationCommand.OptionsBuilder;
 	export type Args = ModerationCommand.Args;
 	export type LoaderContext = ModerationCommand.LoaderContext;
 	export type RunContext = ModerationCommand.RunContext;

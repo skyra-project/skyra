@@ -229,6 +229,7 @@ export const ChatInputRestrictVoice = 'commands/moderation:chatInputRestrictVoic
 export const ChatInputUnrestrictVoice = 'commands/moderation:chatInputUnrestrictVoice';
 
 export const EvidenceNotImage = T('commands/moderation:evidenceNotImage');
+export const EvidenceTooLarge = T('commands/moderation:evidenceTooLarge');
 export const MuteUseTimeout = FT<{ command: string }>('commands/moderation:muteUseTimeout');
 export const RestrictionRoleNotConfigured = T('commands/moderation:restrictionRoleNotConfigured');
 export const RoleHigherHierarchyAuthor = T('commands/moderation:roleHigherHierarchyAuthor');

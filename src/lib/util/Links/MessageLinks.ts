@@ -12,8 +12,20 @@ const DiscordHostRegExp = /^(?:[^.]+\.)?(?:discord\.com|discordapp\.com|discorda
 /** Browsers read a backslash as a slash, and skip extra ones. */
 const StartRegExp = /https?:[/\\]*|\/\/[/\\]*|www\./gi;
 
-/** What can end a link in Discord's Markdown. */
-const MarkdownEndRegExp = /[*|`~)\]>]|_(?:[^0-9A-Za-z]|$)/;
+/** What can end a link: a quote, or what closes something in Discord's Markdown. */
+const LinkEndRegExp = /["*`)\]>]|\|\||~~|_(?![0-9A-Za-z])/g;
+
+/** What has to be before the link for each of them to close it. */
+const MarkdownStarts = new Map([
+	['*', /\*(?=\S)/],
+	['_', /_/],
+	['`', /`/],
+	['||', /\|\|/],
+	['~~', /~~/],
+	[')', /\(/],
+	[']', /\[/],
+	['>', /</]
+]);
 
 /** A backslash that Markdown removes from the target of a masked link. */
 const MarkdownEscapeRegExp = /\\([^0-9A-Za-z\s])/g;
@@ -36,9 +48,6 @@ const ForbiddenRegExp = /[\0-\x20<>[\]^|\x7F]/; // eslint-disable-line no-contro
 
 /** An allowed entry that is only a host. */
 const HostEntryRegExp = /^(?:[^/\\?#@:]+|\[[^\]]*\])$/;
-
-/** The start of a link that has no slashes before it. */
-const NestedStartRegExp = /https?:|www\./i;
 
 const NotLetterRegExp = /[^\p{ASCII}\p{Alphabetic}\p{N}\u3002\uFF0E\uFF61]/u;
 const NotLatinRegExp = /[\u0250-\u1DFF\u1F00-\uFFFF]/;
@@ -88,6 +97,7 @@ export function cleanContent(content: string): string {
 class LinkReader {
 	private readonly links: MessageLink[] = [];
 	private readonly parsed = new Map<string, string | null>();
+	private readonly starts = new Map<string, number>();
 	private reads = 0;
 
 	public constructor(private readonly content: string) {}
@@ -97,8 +107,8 @@ class LinkReader {
 	}
 
 	public run(): MessageLink[] | null {
-		for (const word of this.content.split(/[\s<]+/)) {
-			this.readWord(word);
+		for (const match of this.content.matchAll(/[^\s<]+/g)) {
+			this.readWord(match[0], match.index);
 		}
 
 		for (const match of this.content.matchAll(BracketLinkRegExp)) {
@@ -122,7 +132,7 @@ class LinkReader {
 		return this.isFull ? null : this.links;
 	}
 
-	private readWord(word: string) {
+	private readWord(word: string, offset: number) {
 		let position = 0;
 		while (!this.isFull) {
 			StartRegExp.lastIndex = position;
@@ -139,18 +149,37 @@ class LinkReader {
 			const link = this.readLink(start, hasProtocol, rest);
 			position = end + indexOrEnd(rest, NotHostRegExp);
 			if (link === null) continue;
-
-			// Discord takes everything up to a space as the path, but only of links that start like this.
 			this.links.push(link);
-			if (start !== 'http://' && start !== 'https://') continue;
 
 			// Another link may follow the host directly.
 			const authority = rest.slice(0, rest.length - link.path.length);
-			const host = authority.lastIndexOf('@') + 1;
-			const symbol = host + indexOrEnd(authority.slice(host), NotHostRegExp);
-			position =
-				end + (NestedStartRegExp.test(authority.slice(symbol)) ? symbol : Math.max(indexOrEnd(rest, MarkdownEndRegExp), authority.length));
+			const host = authority.slice(authority.lastIndexOf('@') + 1);
+			const text = host.replace(/:\d*$/, '');
+			position = end + authority.length - host.length + indexOrEnd(host, NotHostRegExp);
+			if (link.path.length === 0 || text.endsWith('_') || !this.parsed.get(link.isBare ? `www.${text}` : text)) continue;
+
+			// Discord takes everything up to a space as the path, but only of links that start like this.
+			position = end + authority.length + this.getPathLength(link.path, offset + match.index);
+			if (start === 'http://' || start === 'https://') continue;
+			position = Math.min(position, end + authority.length + indexOrEnd(link.path, /https?:/i));
 		}
+	}
+
+	/** Gets where the path of a link ends, which is before the Markdown that was open when the link started. */
+	private getPathLength(path: string, linkStart: number): number {
+		for (const { 0: end, index } of path.matchAll(LinkEndRegExp)) {
+			const pattern = MarkdownStarts.get(end);
+			if (pattern === undefined) return index;
+
+			let start = this.starts.get(end);
+			if (start === undefined) {
+				start = indexOrEnd(this.content, pattern);
+				this.starts.set(end, start);
+			}
+			if (start < linkStart) return index;
+		}
+
+		return path.length;
 	}
 
 	/** Reads the target of a link that Markdown marks. */

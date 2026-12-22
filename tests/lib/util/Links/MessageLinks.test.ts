@@ -9,6 +9,8 @@ describe('MessageLinks', () => {
 		'// a comment',
 		'https://file.notatld',
 		'https://allowed.com/path?a=b',
+		'https://allowed.com/web/*/https://example.com',
+		'https://allowed.com/~user?u=https://example.com',
 		'See https://allowed.com.',
 		'**www.allowed.com**',
 		'[a](https://allowed.com)',

@@ -5,6 +5,11 @@ const InviteRegExp = /(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discor
 
 const InviteHostRegExp = /(?:^|\.)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)$/;
 
+const DotsRegExp = /(?:\.|%2e){2}/i;
+
+/** The most parts to read of paths with dots, as each of those can give several invites. */
+const MaximumSegments = 10_000;
+
 const InviteDomainRegExp = /discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com/;
 
 export interface MessageInvite {
@@ -18,7 +23,7 @@ export interface MessageInvite {
 /**
  * Finds the invites in a message, without repeats.
  * @param ignoredCodes The codes of the invites to leave out.
- * @returns The invites, or `null` if there are too many links to read.
+ * @returns The invites, or `null` if there is too much to read.
  */
 export function findInvites(content: string, ignoredCodes: readonly string[]): MessageInvite[] | null {
 	if (!hasInviteDomain(content)) return [];
@@ -26,16 +31,24 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 	const links = findLinks(content);
 	if (links === null) return null;
 
+	let segments = 0;
 	const invites = new Map<string, MessageInvite>();
 	const add = (host: string, path: string) => {
-		const invite = readInvite(host, path);
-		if (invite === null) return;
+		const domain = InviteHostRegExp.exec(host)?.[1];
+		if (domain === undefined || segments > MaximumSegments) return;
 
-		// Markdown may also end the link before an underscore in the middle.
-		const [code] = invite.code.split('_', 1);
-		const shorter = invite.official && code.length >= 2 ? [createOfficialInvite(code)] : [];
-		for (const entry of [invite, ...shorter]) {
-			if (!entry.official || !ignoredCodes.includes(entry.code)) invites.set(entry.url, entry);
+		const parts = path.split(/[?#]/, 1)[0].split(/[/\\]/);
+		if (DotsRegExp.test(path)) segments += parts.length;
+		for (const names of readPaths(parts)) {
+			const invite = readInvite(domain, names);
+			if (invite === null) continue;
+
+			// Markdown may also end the link before an underscore in the middle.
+			const [code] = invite.code.split('_', 1);
+			const shorter = invite.official && code.length >= 2 ? [createOfficialInvite(code)] : [];
+			for (const entry of [invite, ...shorter]) {
+				if (!entry.official || !ignoredCodes.includes(entry.code)) invites.set(entry.url, entry);
+			}
 		}
 	};
 
@@ -44,7 +57,7 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 		for (const host of destinations) add(host, path);
 	}
 
-	return [...invites.values()];
+	return segments > MaximumSegments ? null : [...invites.values()];
 }
 
 /** Whether a text has the domain of an invite, however it is written. */
@@ -62,17 +75,30 @@ function normalizeText(text: string): string {
 		.toLowerCase();
 }
 
-function readInvite(host: string, path: string): MessageInvite | null {
-	const domain = InviteHostRegExp.exec(host)?.[1];
-	if (domain === undefined) return null;
+/**
+ * Resolves the dots of a path like a browser. The link may end before any of them, so it also gives the paths until each.
+ * @returns The first two names of every path.
+ */
+function* readPaths(parts: readonly string[]): Generator<readonly string[]> {
+	const parents: (readonly string[])[] = [];
+	let names: readonly string[] = [];
+	for (const part of parts.slice(1)) {
+		const text = part.replace(/%([0-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+		if (text === '.') continue;
+		if (text === '..') {
+			yield names;
+			names = parents.pop() ?? [];
+			continue;
+		}
 
-	// The parser resolves backslashes and dots like a browser.
-	const { pathname } = new URL(`https://discord.gg${path}`);
-	const segments = pathname
-		.replace(/%([0-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
-		.split('/')
-		.filter((segment) => segment.length > 0);
+		parents.push(names);
+		if (names.length < 2) names = [...names, ...text.split('/').filter((name) => name.length > 0)].slice(0, 2);
+	}
 
+	yield names;
+}
+
+function readInvite(domain: string, segments: readonly string[]): MessageInvite | null {
 	const isLong = domain === 'discord.com' || domain === 'discordapp.com';
 	const hasPrefix = segments[0]?.toLowerCase() === 'invite';
 	if (isLong && !hasPrefix) return null;

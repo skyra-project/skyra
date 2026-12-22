@@ -9,6 +9,7 @@ on:
       - 'crates/**'
       - 'Cargo.*'
       - 'rust*.toml'
+      - 'aether.Dockerfile'
   pull_request:
     paths: *paths
 
@@ -46,3 +47,46 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+
+  image:
+    name: Build the image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - name: Checkout Project
+        uses: actions/checkout@v4
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3.10.0
+      - name: Build the image
+        uses: docker/build-push-action@v6.15.0
+        with:
+          context: .
+          file: aether.Dockerfile
+          load: true
+          tags: ghcr.io/skyra-project/aether:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Create the tables with it
+        run: >
+          docker run --rm --network host --env DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
+          ghcr.io/skyra-project/aether:latest migrate
+      - name: Login to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the image
+        if: github.event_name == 'push'
+        run: docker push ghcr.io/skyra-project/aether:latest

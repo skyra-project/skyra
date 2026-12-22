@@ -22,6 +22,20 @@ Run `aether register <application ID>` to tell Discord about the commands, once 
 
 Who can use a command is up to Discord: a server changes it in Server Settings > Integrations. The admin and moderator roles in Skyra's settings only decide who can use the website's dashboard and whom automod leaves alone.
 
+## In Docker
+
+`aether.Dockerfile` builds an image with only the binary, whose arguments are the commands above:
+
+```sh
+docker build --file aether.Dockerfile --tag ghcr.io/skyra-project/aether .
+docker run --rm --env-file aether.env ghcr.io/skyra-project/aether migrate
+docker run --detach --restart unless-stopped --env-file aether.env --volume aether:/data ghcr.io/skyra-project/aether
+```
+
+`SNAPSHOT_PATH` is `/data/snapshot`, so keep the volume between containers. In a container, `API_ADDRESS` and `TWITCH_EVENT_SUB_ADDRESS` need `0.0.0.0` as the address. Publish the port of the first only to where the website runs.
+
+Stopping takes at most about 8 seconds. Docker waits 10 by default, so don't lower that.
+
 ## It needs a database of its own
 
 Aether uses the same tables as the TypeScript bot, so it can take over that bot's database once the bot has stopped for good. **They must never use one database at the same time.** Each remembers settings, case numbers and scheduled tasks, so they would undo each other's changes, fail to create cases, and end the same punishment twice. Nothing in the database tells them apart, so Aether cannot detect this.

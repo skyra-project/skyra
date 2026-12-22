@@ -21,6 +21,14 @@ const UnknownErrors: unknown[] = [
 	RESTJSONErrorCodes.UnknownBan
 ];
 
+const FinalErrors: unknown[] = [
+	RESTJSONErrorCodes.UnknownGuild,
+	RESTJSONErrorCodes.MissingAccess,
+	RESTJSONErrorCodes.MissingPermissions,
+	RESTJSONErrorCodes.InvalidFormBodyOrContentType,
+	RESTJSONErrorCodes.TwoFactorAuthenticationIsRequired
+];
+
 export abstract class ModerationTask<T = unknown> extends Task {
 	/**
 	 * The tasks that were handled, but whose entry could not be completed yet.
@@ -147,8 +155,7 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	 * would leave the user punished forever.
 	 */
 	#isFinal(error: unknown) {
-		// Discord's own errors have a code. The others can come from a proxy, or from a token that is no longer valid:
-		if (error instanceof DiscordAPIError) return Number(error.code) > 0;
+		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code) || FinalErrors.includes(error.code);
 		// Skyra's own errors, for example when she cannot manage the role:
 		return error instanceof UserError;
 	}

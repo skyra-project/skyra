@@ -6,12 +6,9 @@ import { ApplyOptions } from '@sapphire/decorators';
 import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { Events, Listener, type Command, type MessageCommandSuccessPayload } from '@sapphire/framework';
 import { RateLimitManager } from '@sapphire/ratelimits';
-import { inlineCode, time, TimestampStyles } from 'discord.js';
+import { inlineCode } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Shared;
-
-/** The day message commands only work with a mention. */
-const PrefixRemovalDate = new Date('2027-01-09T12:00:00Z');
 
 /** The message commands whose slash command has a different name. */
 const Replacements = new Map([
@@ -65,16 +62,14 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 		if (result === null) return;
 		if (!message.channel.isSendable() || !canSendMessages(message.channel)) return;
 
-		const args = payload.args as SkyraArgs;
-		const notice = this.#getContent(command, args);
-		if (!notice) return;
+		const content = this.#getContent(command, payload.args as SkyraArgs);
+		if (!content) return;
 
 		const ratelimit = this.#ratelimits.acquire(message.channelId);
 		if (ratelimit.limited) return;
 
 		ratelimit.consume();
-		const prefixNotice = args.t(Root.PrefixNotice, { date: time(PrefixRemovalDate, TimestampStyles.LongDate) });
-		await message.channel.send({ content: `${prefixNotice}\n${notice}`, allowedMentions: { parse: [] } });
+		await message.channel.send({ content, allowedMentions: { parse: [] } });
 	}
 
 	#getContent(command: Command, { t }: SkyraArgs) {

@@ -2,6 +2,7 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import {
 	GuildLockdownPermissions,
+	deleteLockdown,
 	findChannelLockdown,
 	findGuildLockdown,
 	findThreadLockdown,
@@ -10,6 +11,7 @@ import {
 	lockChannel,
 	lockGuild,
 	lockThread,
+	runLockdownOperation,
 	setThreadLocked,
 	unlockChannel,
 	unlockGuild,
@@ -97,13 +99,13 @@ export class UserCommand extends SkyraCommand {
 
 		const action = name ?? (this.#isLocked(channel, role) ? 'unlock' : 'lock');
 		if (action === 'unlock') {
-			const content = await this.#run(t, () => this.#unlock(t, message.author, channel, role));
+			const content = await this.#run(t, channel, role, () => this.#unlock(t, message.author, channel, role));
 			return canSendMessages(message.channel) ? send(message, { content, allowedMentions: { parse: [] } }) : null;
 		}
 
 		const duration = args.finished ? null : await args.pick('timespan', DurationRange);
 		const response = await send(message, t(Root.Locking, { channel: channelMention(channel.id) }));
-		const content = await this.#run(t, () => this.#lock(t, message.author, channel, role, duration));
+		const content = await this.#run(t, channel, role, () => this.#lock(t, message.author, channel, role, duration));
 		return response.edit({ content, allowedMentions: { parse: [] } });
 	}
 
@@ -125,7 +127,7 @@ export class UserCommand extends SkyraCommand {
 		else this.#assertGuildAccess(t, interaction, role);
 
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-		const content = await this.#run(t, () =>
+		const content = await this.#run(t, channel, role, () =>
 			action === 'lock' ? this.#lock(t, user, channel, role, duration) : this.#unlock(t, user, channel, role)
 		);
 		return interaction.editReply({ content });
@@ -138,9 +140,11 @@ export class UserCommand extends SkyraCommand {
 			.unwrapRaw();
 	}
 
-	/** Discord only checks the command's permissions in the channel it was used in. */
+	/**
+	 * Discord only checks the command's permissions in the channel it was used in, and those don't include managing threads.
+	 */
 	#assertChannelAccess(t: TFunction, interaction: SkyraCommand.ChatInputInteraction, channel: LockdownChannel | LockdownThreadChannel) {
-		if (channel.id === interaction.channelId) return;
+		if (channel.id === interaction.channelId && !channel.isThread()) return;
 
 		const manage = channel.isThread() ? PermissionFlagsBits.ManageThreads : PermissionFlagsBits.ManageChannels | PermissionFlagsBits.ManageRoles;
 		if (channel.permissionsFor(interaction.member).has(PermissionFlagsBits.ViewChannel | manage)) return;
@@ -155,9 +159,9 @@ export class UserCommand extends SkyraCommand {
 	}
 
 	/** Runs an action, turning the errors from Discord into a message. */
-	async #run(t: TFunction, action: () => Promise<string>) {
+	async #run(t: TFunction, channel: LockdownChannel | LockdownThreadChannel | null, role: Role, action: () => Promise<string>) {
 		try {
-			return await action();
+			return await runLockdownOperation(role.guild, channel ?? role, action);
 		} catch (error) {
 			if (!(error instanceof DiscordAPIError)) throw error;
 			if (error.code === RESTJSONErrorCodes.UnknownChannel || error.code === RESTJSONErrorCodes.UnknownRole) return t(Root.NotFound);
@@ -213,7 +217,7 @@ export class UserCommand extends SkyraCommand {
 		if (!me.permissions.has(PermissionFlagsBits.ManageRoles) || !role.editable) return t(Root.GuildUnmanageable, context);
 
 		const unlocked = await unlockGuild(role, entry.data, t(Root.AuditLogUnlock, { user: getTag(user) }));
-		await entry.delete();
+		await deleteLockdown(entry);
 		return t(unlocked ? Root.GuildUnlocked : Root.GuildNotLocked, context);
 	}
 
@@ -251,7 +255,7 @@ export class UserCommand extends SkyraCommand {
 
 		const entry = findChannelLockdown(channel, role);
 		const unlocked = await unlockChannel(channel, role, me, entry?.data ?? null, t(Root.AuditLogUnlock, { user: getTag(user) }));
-		await entry?.delete();
+		await deleteLockdown(entry);
 		return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
 	}
 
@@ -271,7 +275,7 @@ export class UserCommand extends SkyraCommand {
 		const context = { channel: channelMention(channel.id), role: channel.guild.roles.everyone.toString() };
 		const entry = findThreadLockdown(channel);
 		if (!channel.locked) {
-			await entry?.delete();
+			await deleteLockdown(entry);
 			return t(Root.ChannelNotLocked, context);
 		}
 
@@ -279,7 +283,7 @@ export class UserCommand extends SkyraCommand {
 		if (!channel.manageable) return t(Root.ChannelUnmanageable, context);
 
 		await setThreadLocked(channel, false, t(Root.AuditLogUnlock, { user: getTag(user) }));
-		await entry?.delete();
+		await deleteLockdown(entry);
 		return t(Root.ChannelUnlocked, context);
 	}
 

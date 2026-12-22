@@ -1,15 +1,17 @@
 import type { ScheduleEntry } from '#lib/schedule';
 import { PermissionsBits } from '#utils/bits';
+import { AsyncQueue } from '@sapphire/async-queue';
+import { Prisma } from '@prisma/client';
 import { container } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
 import {
 	ChannelType,
 	PermissionFlagsBits,
+	Role,
 	type AnyThreadChannel,
 	type Guild,
 	type GuildBasedChannel,
 	type GuildMember,
-	type Role,
 	type Snowflake
 } from 'discord.js';
 
@@ -71,6 +73,48 @@ export type LockdownData = LockdownGuildData | LockdownChannelData | LockdownThr
 
 type LockdownEntry<Data extends LockdownData> = ScheduleEntry<'moderationEndLockdown'> & { data: Data };
 
+const queues = new Map<Snowflake, AsyncQueue>();
+
+/**
+ * Runs one lockdown operation at a time in each server, with the target's current permissions. The cache can't be relied
+ * on for that, as it only changes once Discord sends an event about the previous operation.
+ * @param target The channel to refresh, or the role if the entire server is locked or unlocked.
+ */
+export async function runLockdownOperation<T>(
+	guild: Guild,
+	target: LockdownChannel | LockdownThreadChannel | Role,
+	cb: () => Promise<T>
+): Promise<T> {
+	let queue = queues.get(guild.id);
+	if (!queue) queues.set(guild.id, (queue = new AsyncQueue()));
+
+	await queue.wait();
+	try {
+		if (target instanceof Role) {
+			await guild.roles.fetch(target.id, { force: true });
+		} else {
+			await guild.members.fetchMe();
+			if (target.viewable) await guild.channels.fetch(target.id, { force: true });
+		}
+
+		return await cb();
+	} finally {
+		queue.shift();
+		if (queue.remaining === 0) queues.delete(guild.id);
+	}
+}
+
+/**
+ * Deletes a stored lockdown, which may already be gone if its time just ran out.
+ */
+export async function deleteLockdown(entry: LockdownEntry<LockdownData> | null) {
+	try {
+		await entry?.delete();
+	} catch (error) {
+		if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2025') throw error;
+	}
+}
+
 export function findGuildLockdown(role: Role) {
 	return findLockdown<LockdownGuildData>((data) => data.type === LockdownType.Guild && data.roleId === role.id);
 }
@@ -119,10 +163,10 @@ async function startLockdown(
 	try {
 		await apply();
 	} catch (error) {
-		await entry.delete();
+		await deleteLockdown(entry);
 		throw error;
 	}
-	await previous?.delete();
+	await deleteLockdown(previous);
 }
 
 export async function lockGuild(role: Role, userId: Snowflake, duration: number | null, reason: string) {
@@ -225,38 +269,46 @@ export async function unlockChannel(channel: LockdownChannel, role: Role, me: Gu
 		const other = findLockdown<LockdownChannelData>(
 			(entry) => entry.type === LockdownType.Channel && entry.channelId === channel.id && entry.roleId !== role.id
 		);
-		if (!other) await revokeAccess(channel, me, reason);
+		// The last lockdown to end takes the access away:
+		if (other) await other.update({ data: { ...other.data, grantedAccess: true } });
+		else await revokeAccess(channel, me, reason);
 	}
 
 	return changes !== 0n;
 }
 
 export async function setThreadLocked(channel: LockdownThreadChannel, locked: boolean, reason: string) {
+	const { archived } = channel;
 	// Discord does not allow changes in archived threads, unless they are reopened at the same time:
-	await channel.edit({ locked, archived: channel.archived ? false : undefined, reason });
+	await channel.edit({ locked, archived: archived ? false : undefined, reason });
+	if (archived) await channel.setArchived(true, reason).catch((error) => container.logger.error(error));
 }
 
 /**
  * Undoes a lockdown whose time ran out.
+ * @param id The ID of the scheduled entry.
  */
-export async function endLockdown(guild: Guild, data: LockdownData, reason: string) {
+export async function endLockdown(guild: Guild, id: number, data: LockdownData, reason: string) {
 	const role = data.type === LockdownType.Thread ? null : guild.roles.cache.get(data.roleId);
 	if (role === undefined) return;
 
-	if (data.type === LockdownType.Guild) {
-		await unlockGuild(role!, data, reason);
-		return;
-	}
-
 	// Archived threads are not cached, so this may need a request:
-	const channel = await guild.channels.fetch(data.channelId);
-	if (isNullish(channel)) return;
+	const channel = data.type === LockdownType.Guild ? null : await guild.channels.fetch(data.channelId);
+	const target = data.type === LockdownType.Guild ? role : channel;
+	if (isNullish(target)) return;
 
-	if (channel.isThread()) {
-		if (channel.locked) await setThreadLocked(channel, false, reason);
-	} else if (data.type === LockdownType.Channel) {
-		await unlockChannel(channel, role!, await guild.members.fetchMe(), data, reason);
-	}
+	await runLockdownOperation(guild, target, async () => {
+		// A moderator may have unlocked it while this was waiting:
+		if (!container.schedule.queue.some((entry) => entry.id === id)) return;
+
+		if (data.type === LockdownType.Guild) {
+			await unlockGuild(role!, data, reason);
+		} else if (data.type === LockdownType.Channel) {
+			await unlockChannel(channel as LockdownChannel, role!, await guild.members.fetchMe(), data, reason);
+		} else if ((channel as LockdownThreadChannel).locked) {
+			await setThreadLocked(channel as LockdownThreadChannel, false, reason);
+		}
+	});
 }
 
 function findLockdown<Data extends LockdownData>(predicate: (data: LockdownData) => boolean) {

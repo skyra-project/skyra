@@ -10,14 +10,14 @@ import { DiscordAPIError, HTTPError, RESTJSONErrorCodes } from 'discord.js';
 const UnknownErrors: unknown[] = [RESTJSONErrorCodes.UnknownGuild, RESTJSONErrorCodes.UnknownChannel, RESTJSONErrorCodes.UnknownRole];
 
 export class UserTask extends Task {
-	public override async run(data: LockdownData): Promise<PartialResponseValue> {
+	public override async run(data: LockdownData & { id: number }): Promise<PartialResponseValue> {
 		const guild = this.container.client.guilds.cache.get(data.guildId);
 		if (isNullish(guild)) return { type: ResponseType.Ignore };
 		if (!guild.available) return this.#retry();
 
 		try {
 			const t = await fetchT(guild);
-			await endLockdown(guild, data, t(LanguageKeys.Commands.Lockdown.AuditLogExpired));
+			await endLockdown(guild, data.id, data, t(LanguageKeys.Commands.Lockdown.AuditLogExpired));
 			return { type: ResponseType.Finished };
 		} catch (error) {
 			if (error instanceof HTTPError || (error as Error).name === 'AbortError') return this.#retry();

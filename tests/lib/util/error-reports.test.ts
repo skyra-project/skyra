@@ -51,11 +51,11 @@ describe('error-reports', () => {
 	});
 
 	test('GIVEN a cut value THEN keeps the calls of the stack trace', () => {
-		const error = new Error('Value "typed\n    at home');
+		const error = new Error('Value "typed\n    at a secret place');
 		const text = getErrorLogText(error);
 
 		expect(text).toMatch(/^Error: Value <value>\n {4}at .+:\d+:\d+/);
-		expect(text).not.toContain('home');
+		expect(text).not.toContain('secret place');
 	});
 
 	test('GIVEN a Discord error THEN adds the request without the token', () => {

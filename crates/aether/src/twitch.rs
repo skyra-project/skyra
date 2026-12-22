@@ -106,8 +106,10 @@ pub struct Twitch {
 	seen: Mutex<HashMap<String, Instant>>,
 	/// The posts of the last minutes.
 	posted: Mutex<HashMap<Channel, Posts>>,
-	/// When the latest event of each streamer arrived.
-	latest: Mutex<HashMap<String, Instant>>,
+	/// The latest event of each streamer, and when it arrived.
+	latest: Mutex<HashMap<String, (Instant, StreamEvent)>>,
+	/// When a message with another signature was last logged.
+	refused_at: Mutex<Option<Instant>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -204,6 +206,7 @@ impl Twitch {
 			seen: Mutex::default(),
 			posted: Mutex::default(),
 			latest: Mutex::default(),
+			refused_at: Mutex::default(),
 		}
 	}
 
@@ -230,7 +233,34 @@ impl Twitch {
 	}
 
 	fn is_latest(&self, streamer: &MessageEvent, arrived_at: Instant) -> bool {
-		self.latest.lock().get(&streamer.broadcaster_user_id) == Some(&arrived_at)
+		self.latest.lock().get(&streamer.broadcaster_user_id).is_some_and(|(at, _)| *at == arrived_at)
+	}
+
+	/// Whether nothing else happened since, or the same again.
+	fn is_current(&self, streamer: &MessageEvent, event: StreamEvent) -> bool {
+		self.latest.lock().get(&streamer.broadcaster_user_id).is_none_or(|(_, latest)| *latest == event)
+	}
+
+	/// Takes the turn again for a post that was prepared for a while. Another
+	/// event may have had one since.
+	fn renew_turn(&self, channel: Channel, event: StreamEvent) {
+		let mut posted = self.posted.lock();
+		let posts = posted.entry(channel).or_default();
+		*posts.at(event) = Some(Instant::now());
+		posts.last = Some(event);
+	}
+
+	/// Says that Twitch signs with something else, but not each time, as anyone
+	/// can send something here.
+	fn log_refusal(&self) {
+		let mut refused_at = self.refused_at.lock();
+		if refused_at.is_none_or(|at| at.elapsed() > StdDuration::from_secs(3600)) {
+			*refused_at = Some(Instant::now());
+			tracing::warn!(
+				"refused a message that is not signed with TWITCH_EVENT_SUB_SECRET or is old. If streams are missing, \
+				it is not the secret that Twitch has for the callback"
+			);
+		}
 	}
 
 	/// Gives the turn back when nothing was posted.
@@ -472,6 +502,9 @@ async fn receive(State(bot): State<Arc<Bot>>, headers: HeaderMap, body: Bytes) -
 	let sent_at = header("twitch-eventsub-message-timestamp");
 	let signature = header("twitch-eventsub-message-signature");
 	let Some(twitch) = bot.twitch.as_ref().filter(|twitch| twitch.is_authentic(id, sent_at, signature, &body)) else {
+		if let Some(twitch) = bot.twitch.as_ref().filter(|_| !signature.is_empty()) {
+			twitch.log_refusal();
+		}
 		return (StatusCode::FORBIDDEN, String::new());
 	};
 	let Ok(message) = serde_json::from_slice::<Message>(&body) else {
@@ -491,8 +524,8 @@ async fn receive(State(bot): State<Arc<Bot>>, headers: HeaderMap, body: Bytes) -
 			if let (true, Some(event), Some(streamer)) = (is_new, event, message.event) {
 				let arrived_at = Instant::now();
 				let mut latest = twitch.latest.lock();
-				latest.retain(|_, at| at.elapsed() < 2 * QUIET);
-				latest.insert(streamer.broadcaster_user_id.clone(), arrived_at);
+				latest.retain(|_, (at, _)| at.elapsed() < 2 * QUIET);
+				latest.insert(streamer.broadcaster_user_id.clone(), (arrived_at, event));
 				drop(latest);
 				let bot = Arc::clone(&bot);
 				tokio::spawn(async move { bot.stream_changed(event, streamer, arrived_at).await });
@@ -513,8 +546,7 @@ impl Bot {
 		loop {
 			let (bot, streamer_of_post) = (Arc::clone(&self), Arc::clone(&streamer));
 			// A stopping process waits for a post, but not for the next one.
-			let post =
-				self.tasks.spawn(async move { bot.announce_stream(event, &streamer_of_post, time, arrived_at).await });
+			let post = self.tasks.spawn(async move { bot.announce_stream(event, &streamer_of_post, time).await });
 			match post.await {
 				Ok(Ok(Some(next))) => sleep_until(next).await,
 				Ok(Ok(None)) => return,
@@ -532,17 +564,16 @@ impl Bot {
 
 	/// Returns when to try again, if a channel has to wait.
 	async fn announce_stream(
-		&self,
+		self: &Arc<Self>,
 		event: StreamEvent,
 		streamer: &MessageEvent,
 		time: OffsetDateTime,
-		arrived_at: Instant,
 	) -> anyhow::Result<Option<Instant>> {
 		let Some(twitch) = &self.twitch else { return Ok(None) };
 		let notifications = self.database.stream_notifications(&streamer.broadcaster_user_id, event).await?;
 		let mut next = None::<Instant>;
 		let is_due = |notification: &StreamNotification| {
-			if self.store.read(notification.guild_id, |_| ()).is_none() {
+			if self.is_missing(notification.guild_id) {
 				return false;
 			}
 			match twitch.take_turn((notification.channel_id, notification.streamer.clone()), event) {
@@ -559,12 +590,16 @@ impl Bot {
 			return Ok(next);
 		}
 		let stream = if event == StreamEvent::Started { self.started_stream(twitch, streamer).await } else { None };
-		// It may have ended while Skyra asked for its details.
-		if event == StreamEvent::Started && !twitch.is_latest(streamer, arrived_at) {
-			for notification in notifications {
-				twitch.return_turn(&(notification.channel_id, notification.streamer), event);
+		if event == StreamEvent::Started {
+			// It may have ended while Skyra asked for its details.
+			let is_current = twitch.is_current(streamer, event);
+			for notification in &notifications {
+				let channel = (notification.channel_id, notification.streamer.clone());
+				if is_current { twitch.renew_turn(channel, event) } else { twitch.return_turn(&channel, event) }
 			}
-			return Ok(None);
+			if !is_current {
+				return Ok(None);
+			}
 		}
 		let MessageEvent { broadcaster_user_login: login, broadcaster_user_name: name, .. } = streamer;
 		for StreamNotification { guild_id: guild, channel_id: channel, message, streamer, .. } in notifications {
@@ -577,7 +612,14 @@ impl Bot {
 			let Err(error) = request.await else { continue };
 			twitch.return_turn(&(channel, streamer), event);
 			if error_code(&error) == Some(10_003) {
-				self.remove_streams(twitch, guild, Some(channel), None, None).await?;
+				// The other channels do not have to wait for Twitch.
+				let bot = Arc::clone(self);
+				self.tasks.spawn(async move {
+					let Some(twitch) = &bot.twitch else { return };
+					if let Err(error) = bot.remove_streams(twitch, guild, Some(channel), None, None).await {
+						tracing::warn!(%guild, %error, "could not remove the streams of a deleted channel");
+					}
+				});
 			} else {
 				tracing::warn!(%guild, %error, "could not post about a stream");
 			}

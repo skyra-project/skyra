@@ -555,10 +555,7 @@ impl Bot {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		let settings = self.settings.get(guild).await?;
 		let permission = action.permission();
-		let has_permission = self.store.read(guild, |guild| {
-			guild.me.as_ref().is_none_or(|me| guild.permissions(self.me, &me.roles).contains(permission))
-		});
-		if has_permission == Some(false) {
+		if !self.has_permission(guild, permission) {
 			return Err(ModerationError::MissingPermission(permission));
 		}
 		if *action == Action::Timeout && !lift && request.duration.is_none_or(|duration| !duration.is_positive()) {
@@ -724,7 +721,7 @@ impl Bot {
 	}
 
 	/// Whether Skyra can give and take a role.
-	fn check_role(&self, guild: GuildId, id: RoleId) -> Result<()> {
+	pub fn check_role(&self, guild: GuildId, id: RoleId) -> Result<()> {
 		let check = self.store.read(guild, |guild| {
 			let role = guild.roles.get(&id).ok_or(ModerationError::RoleNotConfigured)?;
 			if role.managed {

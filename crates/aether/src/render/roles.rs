@@ -22,8 +22,10 @@ use super::{
 };
 use crate::roles::Setup;
 
-/// The reason in the audit log.
+/// The reasons in the audit log.
 pub const REACTION: &str = "Reaction role";
+pub const FIRST_ROLE: &str = "First role of new members";
+pub const ONE_OF_SET: &str = "Members can only have one role of this set";
 
 pub fn setup_reason(user: &User) -> String {
 	format!("Restriction role set up by {} ({})", user.name, user.id)

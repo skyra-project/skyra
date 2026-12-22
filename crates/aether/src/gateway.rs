@@ -22,6 +22,7 @@ use crate::{
 /// Only what a feature reads.
 const INTENTS: Intents = Intents::GUILDS
 	.union(Intents::GUILD_MEMBERS)
+	.union(Intents::GUILD_MODERATION)
 	.union(Intents::GUILD_EMOJIS_AND_STICKERS)
 	.union(Intents::GUILD_VOICE_STATES)
 	.union(Intents::GUILD_MESSAGES)
@@ -179,7 +180,13 @@ fn log_error(shard: u32, error: &ReceiveMessageError) {
 		ReceiveMessageErrorType::Deserializing { event } => {
 			let event = GatewayEventDeserializer::from_json(event);
 			let kind = event.as_ref().and_then(|event| event.event_type()).unwrap_or("unknown");
-			tracing::warn!(shard, kind, "could not read an event");
+			// Twilight does not know every change that Discord sends. Those that
+			// Aether reads, it does.
+			if kind == "GUILD_AUDIT_LOG_ENTRY_CREATE" {
+				tracing::debug!(shard, kind, "could not read an event");
+			} else {
+				tracing::warn!(shard, kind, "could not read an event");
+			}
 		}
 		_ => tracing::warn!(shard, %error, "gateway error"),
 	}

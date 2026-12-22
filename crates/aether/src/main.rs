@@ -5,6 +5,7 @@ mod bot;
 mod commands;
 mod config;
 mod gateway;
+mod members;
 mod moderation;
 mod render;
 mod roles;

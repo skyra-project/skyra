@@ -14,6 +14,7 @@ use twilight_gateway::{Event, EventTypeFlags, MessageSender};
 use twilight_http::Client;
 use twilight_model::{
 	gateway::payload::{incoming::GuildCreate, outgoing::RequestGuildMembers},
+	guild::Permissions,
 	id::{
 		Id,
 		marker::{GuildMarker, RoleMarker, UserMarker},
@@ -46,6 +47,7 @@ pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
 	.union(EventTypeFlags::MEMBER_UPDATE)
 	.union(EventTypeFlags::MEMBER_REMOVE)
 	.union(EventTypeFlags::MEMBER_CHUNK)
+	.union(EventTypeFlags::GUILD_AUDIT_LOG_ENTRY_CREATE)
 	.union(EventTypeFlags::VOICE_STATE_UPDATE)
 	.union(EventTypeFlags::MESSAGE_CREATE)
 	.union(EventTypeFlags::MESSAGE_UPDATE)
@@ -132,6 +134,14 @@ impl Bot {
 		!is_arriving && self.store.read(guild, |_| ()).is_none()
 	}
 
+	/// Whether Skyra has a permission, or may have it.
+	pub fn has_permission(&self, guild: Id<GuildMarker>, permission: Permissions) -> bool {
+		let has = self.store.read(guild, |guild| {
+			guild.me.as_ref().is_none_or(|me| guild.permissions(self.me, &me.roles).contains(permission))
+		});
+		has.unwrap_or(true)
+	}
+
 	/// The roles of a member, or `None` when the user is not one.
 	pub async fn member_roles(
 		&self,
@@ -179,18 +189,11 @@ impl Bot {
 			Event::ReactionRemove(event) => self.react(event, false),
 			Event::RoleDelete(event) => self.forget_role(event.guild_id, event.role_id),
 			Event::InteractionCreate(event) => self.interact(event),
-			Event::MemberAdd(event) => {
-				let (bot, guild, user) = (Arc::clone(self), event.guild_id, event.member.user.id);
-				tokio::spawn(async move {
-					for wait in [5, 60, 600, 0] {
-						let Err(error) = bot.welcome_back(guild, user).await else { return };
-						tracing::warn!(%guild, %error, "could not continue the punishments of a member");
-						if !error.is_outage() {
-							return;
-						}
-						tokio::time::sleep(Duration::from_secs(wait)).await;
-					}
-				});
+			Event::MemberAdd(event) => self.welcome(event),
+			Event::GuildAuditLogEntryCreate(event) => {
+				if let Some(guild) = event.guild_id {
+					self.audit(guild, event);
+				}
 			}
 			Event::VoiceStateUpdate(event) if event.mute && event.channel_id.is_some() => {
 				let Some(guild) = event.guild_id else { return };

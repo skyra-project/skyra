@@ -18,6 +18,8 @@ const UNCONFIRMED: usize = 100;
 /// How many to delete at once, so that a mistake is noticed before everything
 /// is gone.
 const LIMIT: usize = 2000;
+/// When this many fail in one run, it is an outage.
+const MAXIMUM_FAILURES: usize = 10;
 
 /// Runs until it is dropped. The removals recorded before `confirmed_before`
 /// are confirmed.
@@ -80,19 +82,33 @@ impl Bot {
 			);
 		}
 
-		let mut deleted = 0;
+		let (mut deleted, mut failed) = (0, 0);
 		for (guild, _) in due.into_iter().take(LIMIT) {
-			if self.is_gone(guild).await?
-				&& self.database.delete_guild(guild, before, || self.is_missing(guild)).await?
-			{
-				self.settings.evict(guild);
-				deleted += 1;
+			match self.delete_if_gone(guild, before).await {
+				Ok(is_deleted) => deleted += usize::from(is_deleted),
+				// The others must not wait for it, as the oldest come first every day.
+				Err(error) => {
+					tracing::warn!(%guild, error = format!("{error:#}"), "could not delete the data of an old server");
+					failed += 1;
+					if failed >= MAXIMUM_FAILURES {
+						bail!("{failed} servers failed, so the rest has to wait. {deleted} were deleted before");
+					}
+				}
 			}
 		}
 		if deleted > 0 {
-			tracing::info!(deleted, "deleted the data of servers without Skyra");
+			tracing::info!(deleted, failed, "deleted the data of servers without Skyra");
 		}
 		Ok(())
+	}
+
+	async fn delete_if_gone(&self, guild: Id<GuildMarker>, before: OffsetDateTime) -> Result<bool> {
+		let is_deleted =
+			self.is_gone(guild).await? && self.database.delete_guild(guild, before, || self.is_missing(guild)).await?;
+		if is_deleted {
+			self.settings.evict(guild);
+		}
+		Ok(is_deleted)
 	}
 
 	async fn listed_guilds(&self) -> Result<HashSet<Id<GuildMarker>>> {

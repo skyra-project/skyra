@@ -35,6 +35,8 @@ export interface MessageLink {
 	 * text Discord takes as the link.
 	 */
 	readonly hosts: readonly string[];
+	/** The hosts that the path belongs to, which leaves out what is before an `@`. */
+	readonly destinations: readonly string[];
 	/** What follows the host. It may have text that is not part of the link. */
 	readonly path: string;
 	/** Whether it starts with `www.` instead of a protocol. */
@@ -160,15 +162,20 @@ class LinkReader {
 		const path = rest.slice(authority.length);
 		const isBare = start.endsWith('.');
 
-		const hosts = new Set<string>();
+		const users = new Set<string>();
+		const destinations = new Set<string>();
 		if (isBare) {
-			this.readHosts(`www.${authority.slice(0, indexOrEnd(authority, NotHostRegExp))}`, false, hosts);
+			this.readHosts(`www.${authority.slice(0, indexOrEnd(authority, NotHostRegExp))}`, false, destinations);
 		} else {
 			// What is before an `@` is a user name, unless the link ends before it.
-			for (const part of authority.split('@')) this.readAuthorityPart(part, hasProtocol, hosts);
+			const parts = authority.split('@');
+			const destination = parts.pop()!;
+			for (const part of parts) this.readAuthorityPart(part, hasProtocol, users);
+			this.readAuthorityPart(destination, hasProtocol, destinations);
 		}
 
-		return hosts.size === 0 ? null : { hosts: [...hosts], path, isBare };
+		const hosts = [...new Set([...users, ...destinations])];
+		return hosts.length === 0 ? null : { hosts, destinations: [...destinations], path, isBare };
 	}
 
 	private readAuthorityPart(part: string, hasProtocol: boolean, hosts: Set<string>) {

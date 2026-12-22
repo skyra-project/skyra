@@ -8,6 +8,8 @@ const InviteRegExp = /(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discor
 
 const InviteHostRegExp = /(?:^|\.)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)$/;
 
+const InviteDomainRegExp = /discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com/;
+
 export interface MessageInvite {
 	readonly code: string;
 	/** The link, to show in the logs. */
@@ -22,6 +24,8 @@ export interface MessageInvite {
  * @returns The invites, or `null` if there are too many to read.
  */
 export function findInvites(content: string, ignoredCodes: readonly string[]): MessageInvite[] | null {
+	if (!hasInviteDomain(content)) return [];
+
 	const links = findLinks(content);
 	if (links === null) return null;
 
@@ -30,7 +34,7 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 		const invite = readInvite(host, path);
 		if (invite === null) return;
 
-		// Markdown may end the link before an underscore, and Discord's codes have none.
+		// Markdown may also end the link before an underscore in the middle.
 		const [code] = invite.code.split('_', 1);
 		const shorter = invite.official && code.length >= 2 ? [createOfficialInvite(code)] : [];
 		for (const entry of [invite, ...shorter]) {
@@ -39,12 +43,27 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 	};
 
 	for (const match of cleanContent(content).matchAll(InviteRegExp)) add(match[1].toLowerCase(), `/${match[2]}`);
-	for (const { hosts, path } of links) {
-		for (const host of hosts) add(host, path);
+	for (const { destinations, path } of links) {
+		for (const host of destinations) add(host, path);
 	}
 
 	const values = [...invites.values()];
 	return values.filter((invite) => invite.official).length > MaximumInvites ? null : values;
+}
+
+/** Whether a text has the domain of an invite, however it is written. */
+function hasInviteDomain(content: string): boolean {
+	const text = content.replace(/[\t\n\r\f\\]/g, '');
+	const decoded = text.replace(/(?:%[\da-f]{2})+/gi, (bytes) => Buffer.from(bytes.replaceAll('%', ''), 'hex').toString());
+	return [text, decoded].some((text) => InviteDomainRegExp.test(normalizeText(text)));
+}
+
+function normalizeText(text: string): string {
+	return text
+		.normalize('NFKD')
+		.replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+		.replaceAll('\u3002', '.')
+		.toLowerCase();
 }
 
 function readInvite(host: string, path: string): MessageInvite | null {
@@ -66,8 +85,11 @@ function readInvite(host: string, path: string): MessageInvite | null {
 	const code = segment === undefined ? null : /^[\w-]{2,}/.exec(segment)?.[0];
 	if (!code) return null;
 
-	const official = isLong || domain === 'discord.gg';
-	return official ? createOfficialInvite(code) : { code, url: `${domain}/${code}`, official };
+	if (!isLong && domain !== 'discord.gg') return { code, url: `${domain}/${code}`, official: false };
+
+	// Discord's codes have no underscores, so those at the end are of Markdown.
+	const trimmed = code.replace(/(?<!_)_+$/, '');
+	return trimmed.length < 2 ? null : createOfficialInvite(trimmed);
 }
 
 function createOfficialInvite(code: string): MessageInvite {

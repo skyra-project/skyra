@@ -47,10 +47,16 @@ describe('MessageInvites', () => {
 		['https://discord.com/invite/code?a=b', ['discord.gg/code']],
 		['discord.gg/one Discord.com/invite/one discord.gg/two', ['discord.gg/one', 'discord.gg/two']],
 		['discord.gg/skyra discord.me/skyra', ['discord.me/skyra']],
+		['__discord.gg/one__ __discord.gg/two__', ['discord.gg/one', 'discord.gg/two']],
+		['https://discord.me@example.com/docs', []],
 		['https://discord.com/channels/1/2', []],
 		['https://discord.gg', []]
 	])('GIVEN %j THEN returns %j', (content, expected) => {
 		expect(find(content)).toEqual(expected);
+	});
+
+	test('GIVEN too many links without an invite THEN returns an empty array', () => {
+		expect(findInvites('//a.b '.repeat(3000), [])).toEqual([]);
 	});
 
 	test('GIVEN too many invites THEN returns null', () => {

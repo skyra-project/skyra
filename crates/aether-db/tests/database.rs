@@ -347,12 +347,12 @@ async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_late_log_does_not_reach_a_case_with_the_same_number(pool: PgPool) {
+async fn the_number_of_a_deleted_case_is_not_used_again(pool: PgPool) {
 	let database = Database::new(pool);
 	let deleted = database.create_case(case(5, CaseKind::Kick)).await.unwrap().case;
 	database.delete_case(GUILD, deleted.id).await.unwrap();
 	let other = database.create_case(case(6, CaseKind::Kick)).await.unwrap().case;
-	assert_eq!(other.id, deleted.id);
+	assert_eq!(other.id, deleted.id + 1);
 
 	let image = Some("https://cdn.discordapp.com/evidence.png");
 	database.set_case_log(&deleted, Id::new(1), Id::new(2), image).await.unwrap();

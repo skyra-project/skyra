@@ -235,7 +235,7 @@ impl Database {
 		flags.set(CaseFlags::TEMPORARY, duration.is_some());
 		let query = format!(
 			r#"INSERT INTO "moderation" ({COLUMNS})
-			SELECT COALESCE(MAX("case_id"), 0) + 1, $1, $2, $3, $4, $5, $6, $7, $8, $9
+			SELECT GREATEST(MAX("case_id"), (SELECT "case_id" FROM "deleted_case" WHERE "guild_id" = $1), 0) + 1, $1, $2, $3, $4, $5, $6, $7, $8, $9
 			FROM "moderation" WHERE "guild_id" = $1
 			RETURNING {COLUMNS}, {LOG_COLUMNS}"#
 		);
@@ -503,6 +503,14 @@ impl Database {
 		if deleted.rows_affected() == 0 {
 			return Err(CaseError::NotFound);
 		}
+		sqlx::query(
+			r#"INSERT INTO "deleted_case" ("guild_id", "case_id") VALUES ($1, $2)
+			ON CONFLICT ("guild_id") DO UPDATE SET "case_id" = GREATEST("deleted_case"."case_id", $2)"#,
+		)
+		.bind(ids::text(guild))
+		.bind(id)
+		.execute(&mut *transaction)
+		.await?;
 		unschedule(&mut transaction, guild, &[id]).await?;
 		transaction.commit().await?;
 		Ok(())

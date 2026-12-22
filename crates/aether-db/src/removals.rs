@@ -78,6 +78,7 @@ impl Database {
 		for query in [
 			r#"DELETE FROM "guilds" WHERE "id" = $1"#,
 			r#"DELETE FROM "moderation" WHERE "guild_id" = $1"#,
+			r#"DELETE FROM "deleted_case" WHERE "guild_id" = $1"#,
 			r#"DELETE FROM "guild_subscription" WHERE "guild_id" = $1"#,
 			r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1"#,
 			// Lockdowns write it differently.

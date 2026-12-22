@@ -243,10 +243,11 @@ impl Bot {
 			Err(LockdownError::Database(error)) => Err(error),
 			Err(error) => {
 				tracing::warn!(%guild, row = due.id, %error, "could not end a lockdown");
-				let age = now - due.ends_at.unwrap_or(now);
-				let wait =
-					if error.is_unclear() { Duration::MINUTE } else { age.clamp(Duration::seconds(30), LONGEST_WAIT) };
-				self.database.postpone_task(due.id, now + wait).await
+				if error.is_unclear() {
+					return self.database.postpone_task(due.id, now + Duration::minutes(1)).await;
+				}
+				let wait = Duration::seconds(30) * 2_i32.pow(due.retries.min(7));
+				self.database.retry_lockdown(due.id, now + wait.min(LONGEST_WAIT)).await
 			}
 		}
 	}

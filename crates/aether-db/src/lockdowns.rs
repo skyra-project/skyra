@@ -66,6 +66,8 @@ pub struct SavedLockdown {
 	pub id: i32,
 	/// `None` when only a moderator ends it.
 	pub ends_at: Option<OffsetDateTime>,
+	/// How often Skyra tried to end it in vain.
+	pub retries: u32,
 	pub lockdown: Lockdown,
 }
 
@@ -114,6 +116,19 @@ impl Database {
 		Ok(lockdowns)
 	}
 
+	/// Tries to end a lockdown again later, and counts it.
+	pub async fn retry_lockdown(&self, id: i32, time: OffsetDateTime) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "schedule" SET "time" = $2, "data" = jsonb_set("data", '{scheduleRetryCount}',
+				to_jsonb(coalesce(("data"->>'scheduleRetryCount')::int, 0) + 1)) WHERE "id" = $1"#,
+		)
+		.bind(id)
+		.bind(cases::utc(time))
+		.execute(&self.pool)
+		.await
+		.map(drop)
+	}
+
 	/// Saves a lockdown in place of others, all or nothing. Returns its row.
 	pub async fn save_lockdown(
 		&self,
@@ -140,9 +155,10 @@ fn read(row: &PgRow) -> Option<SavedLockdown> {
 	let result = (|| {
 		let ends_at = row.try_get::<PrimitiveDateTime, _>("time")?.assume_utc();
 		let data = row.try_get::<Json<Value>, _>("data")?.0;
+		let retries = data["scheduleRetryCount"].as_u64().and_then(|retries| retries.try_into().ok()).unwrap_or(0);
 		let lockdown = serde_json::from_value(data).map_err(|error| sqlx::Error::Decode(error.into()))?;
 		let ends_at = (ends_at < NEVER).then_some(ends_at);
-		Ok::<_, sqlx::Error>(SavedLockdown { id: row.try_get("id")?, ends_at, lockdown })
+		Ok::<_, sqlx::Error>(SavedLockdown { id: row.try_get("id")?, ends_at, retries, lockdown })
 	})();
 	result.inspect_err(|error| tracing::error!(%error, "skipped a lockdown that cannot be read")).ok()
 }

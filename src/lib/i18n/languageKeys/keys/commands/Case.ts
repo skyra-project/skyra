@@ -21,6 +21,7 @@ export const OptionsShow = 'commands/case:optionsShow';
 
 export const TimeNotAllowed = FT<{ type: string }>('commands/case:timeNotAllowed');
 export const TimeNotAllowedInCompletedEntries = FT<{ caseId: number }>('commands/case:timeNotAllowedInCompletedEntries');
+export const TimeNotAllowedInUndatedEntries = FT<{ caseId: number }>('commands/case:timeNotAllowedInUndatedEntries');
 export const TimeEditNotSupported = FT<{ type: string }>('commands/case:timeEditNotSupported');
 export const TimeTooEarly = FT<{ time: string }>('commands/case:timeTooEarly');
 export const ListEmpty = T('commands/case:listEmpty');

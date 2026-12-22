@@ -8,7 +8,6 @@ import { getDisplayAvatar, getFullEmbedAuthor, getTag } from '#utils/util';
 import { EmbedBuilder } from '@discordjs/builders';
 import { container } from '@sapphire/framework';
 import type { TFunction } from '@sapphire/plugin-i18next';
-import { isNullishOrZero } from '@sapphire/utilities';
 import { TimestampStyles, chatInputApplicationCommandMention, time, type Snowflake } from 'discord.js';
 
 export function getTranslationKey<const Type extends TypeVariation>(type: Type): (typeof TranslationMappings)[Type] {
@@ -54,9 +53,9 @@ async function getEmbedDescription(t: TFunction, entry: ModerationManager.Entry)
 
 	const type = getTitle(t, entry);
 	const user = t(Root.EmbedUser, { tag: getTag(await entry.fetchUser()), id: entry.userId });
-	return isNullishOrZero(entry.duration)
+	return entry.expiresTimestamp === null
 		? t(Root.EmbedDescription, { type, user, reason })
-		: t(Root.EmbedDescriptionTemporary, { type, user, time: getEmbedDescriptionTime(entry.expiresTimestamp!), reason });
+		: t(Root.EmbedDescriptionTemporary, { type, user, time: getEmbedDescriptionTime(entry.expiresTimestamp), reason });
 }
 
 function getEmbedDescriptionTime(timestamp: number) {

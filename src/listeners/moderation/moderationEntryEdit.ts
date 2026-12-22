@@ -62,7 +62,7 @@ export class UserListener extends Listener {
 	private async fetchModerationLogMessage(entry: ModerationManager.Entry, channel: GuildTextBasedChannelTypes) {
 		const messages = await this.fetchChannelMessages(channel);
 		for (const message of messages.values()) {
-			if (this.#validateModerationLogMessage(message, entry.id)) return message;
+			if (this.#validateModerationLogMessage(message, entry)) return message;
 		}
 
 		return null;
@@ -88,23 +88,24 @@ export class UserListener extends Listener {
 		if (!isNullish(task) && !task.running) await task.delete();
 	}
 
-	#validateModerationLogMessage(message: Message, caseId: number) {
+	#validateModerationLogMessage(message: Message, entry: ModerationManager.Entry) {
 		return (
 			isUserSelf(message.author.id) &&
 			message.attachments.size === 0 &&
 			message.embeds.length === 1 &&
-			this.#validateModerationLogMessageEmbed(message.embeds[0]) &&
-			message.embeds[0].footer!.text.includes(caseId.toString())
+			this.#validateModerationLogMessageEmbed(message.embeds[0], entry) &&
+			// Match the whole number, otherwise case 0 would also match cases 10, 20, etc.:
+			message.embeds[0].footer!.text.match(/\d+/)?.[0] === entry.id.toString()
 		);
 	}
 
-	#validateModerationLogMessageEmbed(embed: Embed) {
+	#validateModerationLogMessageEmbed(embed: Embed, entry: ModerationManager.Entry) {
 		return (
 			this.#validateModerationLogMessageEmbedAuthor(embed.author) &&
 			this.#validateModerationLogMessageEmbedDescription(embed.description) &&
 			this.#validateModerationLogMessageEmbedColor(embed.color) &&
 			this.#validateModerationLogMessageEmbedFooter(embed.footer) &&
-			this.#validateModerationLogMessageEmbedTimestamp(embed.timestamp)
+			this.#validateModerationLogMessageEmbedTimestamp(embed.timestamp, entry)
 		);
 	}
 
@@ -124,8 +125,9 @@ export class UserListener extends Listener {
 		return footer !== null && typeof footer.text === 'string' && typeof footer.iconURL === 'string';
 	}
 
-	#validateModerationLogMessageEmbedTimestamp(timestamp: Embed['timestamp']) {
-		return !isNullish(timestamp);
+	#validateModerationLogMessageEmbedTimestamp(timestamp: Embed['timestamp'], entry: ModerationManager.Entry) {
+		// Imported entries have no creation date, so their messages have no timestamp:
+		return entry.createdAt === null || !isNullish(timestamp);
 	}
 
 	async #createNewTask(entry: ModerationManager.Entry) {

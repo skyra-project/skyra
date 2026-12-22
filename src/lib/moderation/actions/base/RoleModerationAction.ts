@@ -83,7 +83,8 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		if (isNullish(roleId)) return false;
 
 		const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-		return !isNullish(member) && member.roles.cache.has(roleId);
+		// If the member left, they get the sticky role back when they join again:
+		return isNullish(member) ? getStickyRoles(guild).has(userId, roleId) : member.roles.cache.has(roleId);
 	}
 
 	/**
@@ -191,6 +192,11 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 
 	protected override async handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
 		const member = await this.#fetchMemberForUndo(guild, entry);
+		if (isNullish(member)) {
+			await this.completeLastModerationEntryFromUser({ guild, userId: entry.userId });
+			return;
+		}
+
 		const role = await this.#fetchRole(guild);
 
 		const me = await guild.members.fetchMe();
@@ -211,6 +217,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		} else {
 			await this.#handleUndoPreRolesRemove(member, role, reason);
 		}
+
+		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails:
+		await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
 	}
 
 	/**
@@ -279,9 +288,6 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		roles.delete(role.id);
 
 		await member.edit({ roles: [...roles], reason });
-
-		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails:
-		await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
 	}
 
 	/**
@@ -348,20 +354,26 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		}
 	}
 
+	/**
+	 * Fetches the member to undo the action for. If they left, removes their sticky role instead, otherwise they would get
+	 * it again when they join back.
+	 *
+	 * @returns The member, or `null` if they left and had the sticky role.
+	 */
 	async #fetchMemberForUndo(guild: Guild, entry: ModerationAction.Entry<Type>) {
 		try {
 			return await this.#fetchMember(guild, entry);
 		} catch (error) {
-			// If the member left, remove the sticky role, otherwise they would get it again when they join back:
-			if (error instanceof UserError) await this.#removeStickyRole(guild, entry.userId);
-			throw error;
-		}
-	}
+			if (!(error instanceof UserError)) throw error;
 
-	async #removeStickyRole(guild: Guild, userId: Snowflake) {
-		const settings = await readSettings(guild);
-		const roleId = settings[this.roleKey];
-		if (!isNullish(roleId)) await getStickyRoles(guild).remove(userId, roleId);
+			const settings = await readSettings(guild);
+			const roleId = settings[this.roleKey];
+			const stickyRoles = getStickyRoles(guild);
+			if (isNullish(roleId) || !(await stickyRoles.has(entry.userId, roleId))) throw error;
+
+			await stickyRoles.remove(entry.userId, roleId);
+			return null;
+		}
 	}
 
 	#handleFetchMemberError(error: Error): never {

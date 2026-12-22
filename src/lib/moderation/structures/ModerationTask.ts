@@ -1,6 +1,9 @@
 import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getAction } from '#lib/moderation/actions';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
+import { RoleModerationAction } from '#lib/moderation/actions/base/RoleModerationAction';
+import type { ModerationManager } from '#lib/moderation/managers/ModerationManager';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { hours, minutes, seconds } from '#utils/common';
 import { getLogPrefix, getModeration } from '#utils/functions';
@@ -54,7 +57,8 @@ export abstract class ModerationTask<T = unknown> extends Task {
 			const entry = await getModeration(guild).fetch(data.caseID);
 			if (entry?.isCompleted()) return { type: ResponseType.Finished };
 
-			if (!this.#handled.has(data.id)) await this.#handle(guild, data);
+			const skip = this.#handled.has(data.id) || (entry !== null && (await this.#isReplaced(guild, entry)));
+			if (!skip) await this.#handle(guild, data);
 
 			// Mark the moderation entry as complete.
 			await getModeration(guild).complete(data.caseID);
@@ -85,6 +89,16 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	protected isTargetGone(error: unknown) {
 		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code);
 		return error instanceof UserError && (error.identifier === Root.ActionRequiredMember || error.identifier === Root.ActionRoleNotConfigured);
+	}
+
+	/**
+	 * Whether there is a newer entry for the same role, in which case that one decides when the role is removed.
+	 */
+	async #isReplaced(guild: Guild, entry: ModerationManager.Entry) {
+		if (!(getAction(entry.type) instanceof RoleModerationAction)) return false;
+
+		const entries = await getModeration(guild).fetch({ userId: entry.userId });
+		return [...entries.values()].some((other) => other.id > entry.id && other.type === entry.type && !other.isUndo() && !other.isArchived());
 	}
 
 	async #handle(guild: Guild, data: ModerationData<T>) {

@@ -13,7 +13,8 @@ export abstract class SetUpModerationCommand<Type extends RoleTypeVariation, Val
 	public constructor(context: ModerationCommand.LoaderContext, options: SetUpModerationCommand.Options<Type>) {
 		super(context, {
 			requiredClientPermissions: [PermissionFlagsBits.ManageRoles],
-			requiredMember: true,
+			// Members who left can be undone, so they do not get the role back when they join again:
+			requiredMember: !options.isUndoAction,
 			actionStatusKey: options.isUndoAction
 				? LanguageKeys.Moderation.ActionIsNotActiveRestrictionRole
 				: LanguageKeys.Moderation.ActionIsActiveRestrictionRole,

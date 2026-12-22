@@ -88,8 +88,7 @@ function argumentError(message: Message, t: TFunction, error: ArgumentError<unkn
 	const argument = error.argument.name;
 	const identifier = translate(error.identifier);
 	const parameter = error.parameter.replaceAll('`', '῾');
-	const commandContext = { commandPrefix: getDisplayPrefix() };
-	return alert(message, t(identifier, { ...error, ...(error.context as object), commandContext, argument, parameter: cutText(parameter, 50) }));
+	return alert(message, t(identifier, { ...error, ...getErrorContext(error), argument, parameter: cutText(parameter, 50) }));
 }
 
 function userError(message: Message, t: TFunction, error: UserError) {
@@ -98,8 +97,13 @@ function userError(message: Message, t: TFunction, error: UserError) {
 	if (Reflect.get(Object(error.context), 'silent')) return;
 
 	const identifier = translate(error.identifier);
-	const content = t(identifier, error.context as any) as string;
+	const content = t(identifier, getErrorContext(error) as any) as string;
 	return alert(message, content);
+}
+
+/** Gets the error's context, with a prefix that can be shown. The framework's is the raw mention. */
+function getErrorContext(error: UserError) {
+	return { ...(error.context as object), commandContext: { commandPrefix: getDisplayPrefix() } };
 }
 
 function alert(message: Message, content: string) {

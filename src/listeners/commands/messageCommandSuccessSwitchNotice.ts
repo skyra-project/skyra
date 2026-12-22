@@ -47,7 +47,6 @@ const Removed = new Set([
 	'manage-command-channel',
 	'permissionnodes',
 	'setignorechannels',
-	'setprefix',
 	'tictactoe',
 	'trivia',
 	'vote'
@@ -74,8 +73,9 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 	}
 
 	#getContent(command: Command, { t }: SkyraArgs) {
-		// These already do nothing but point to their slash command:
-		if (command.name === 'whois' || command.detailedDescription === Root.SlashOnlyDetailedDescription) return null;
+		// These already do nothing but explain what to use instead:
+		if (command.name === 'whois' || command.name === 'setprefix' || command.detailedDescription === Root.SlashOnlyDetailedDescription)
+			return null;
 
 		const date = getMessageCommandRemovalDate();
 		if (Removed.has(command.name)) return t(Root.SwitchNoticeRemoved, { date });

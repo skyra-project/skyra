@@ -177,7 +177,7 @@ export class UserCommand extends SkyraSubcommand {
 
 	async #show(guild: Guild, t: TFunction, key: string) {
 		const schemaValue = getConfigurableGroups().getPathString(key.toLowerCase());
-		if (schemaValue === null) this.error(Root.ConfGetNoExt, { key });
+		if (schemaValue === null || schemaValue.dashboardOnly) this.error(Root.ConfGetNoExt, { key });
 
 		const settings = await readSettings(guild);
 		const output = schemaValue.display(settings, t);

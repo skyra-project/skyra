@@ -39,7 +39,7 @@ pub fn alert(user: Id<UserMarker>, infractions: &[&Infraction]) -> String {
 
 /// Gives a member the text of a deleted message.
 pub fn returned(guild: &str, text: &str) -> String {
-	let text = shorten(text, 1700).replace("```", "`\u{200B}``");
+	let text = shorten(&text.replace('`', "`\u{200B}"), 1700);
 	format!(
 		"Your message in **{}** was deleted. Here is its text, so you can change it:\n```\n{text}\n```",
 		escape(guild)

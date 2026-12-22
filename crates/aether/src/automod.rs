@@ -181,7 +181,7 @@ impl Invites {
 				self.is_careful.store(false, Ordering::Relaxed);
 				Ok(Some(InviteTarget::Invalid))
 			}
-			// Discord blocks an address with too many of these.
+			// One request a second is enough until one of them works.
 			StatusCode::TOO_MANY_REQUESTS | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
 				self.is_careful.store(true, Ordering::Relaxed);
 				self.pause(retry_after.or_else(|| number("retry-after")).unwrap_or(1.0).max(1.0));

@@ -36,7 +36,7 @@ pub(super) fn refusal(problem: &str, way_out: &str) -> String {
 }
 
 pub fn unexpected() -> String {
-	refusal("Something went wrong on my side, so I couldn't do that.", "Try again in a minute.")
+	refusal("Something went wrong on my side, and I may not have finished that.", "Check what changed, then try again.")
 }
 
 pub fn expired() -> String {

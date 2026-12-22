@@ -2,19 +2,19 @@
 
 Skyra's bot process, written in Rust.
 
-| Variable                                |                                                                                                                                                            |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DISCORD_TOKEN`                         | Required.                                                                                                                                                  |
-| `DATABASE_URL`                          | Required. A PostgreSQL 15 database of its own, see below. Add `?sslmode=verify-full` when it is on another machine: the default also connects without TLS. |
-| `SNAPSHOT_PATH`                         | Where a stopping process leaves its gateway sessions and server data for the next one, to not miss events. It has no members, voice states or messages.    |
-| `API_ADDRESS`                           | The address and port of the API for the website, such as `127.0.0.1:8283`. Without it, there is none. It must not be reachable from outside.               |
-| `API_SECRET`                            | Required with `API_ADDRESS`. At least 32 characters, the same as the website's `SKYRA_API_SECRET`.                                                         |
-| `GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE` | See below.                                                                                                                                                 |
-| `TWITCH_CLIENT_ID`                      | Without it, Skyra doesn't post about streams. The other Twitch variables are required with it.                                                             |
-| `TWITCH_CLIENT_SECRET`                  | See above.                                                                                                                                                 |
-| `TWITCH_EVENT_SUB_SECRET`               | 10 to 100 characters. Twitch signs its messages with it. Use the one that the bot before it had, or make one up for a new callback, see below.             |
-| `TWITCH_EVENT_SUB_CALLBACK`             | The public `https://` address that Twitch sends its messages to. It has to lead to `TWITCH_EVENT_SUB_ADDRESS`, whatever its path is.                       |
-| `TWITCH_EVENT_SUB_ADDRESS`              | The address and port to listen on for them, such as `127.0.0.1:8284`. Nothing else is there, so it can be public.                                          |
+| Variable                                |                                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DISCORD_TOKEN`                         | Required.                                                                                                                                                                                                                                                                                  |
+| `DATABASE_URL`                          | Required. A PostgreSQL 15 database of its own, see below. Add `?sslmode=verify-full` when it is on another machine: the default also connects without TLS. If its certificate comes from an authority of your own, also add `&sslrootcert=` with the path to that authority's certificate. |
+| `SNAPSHOT_PATH`                         | Where a stopping process leaves its gateway sessions and server data for the next one, to not miss events. It has no members, voice states or messages.                                                                                                                                    |
+| `API_ADDRESS`                           | The address and port of the API for the website, such as `127.0.0.1:8283`. Without it, there is none. It must not be reachable from outside.                                                                                                                                               |
+| `API_SECRET`                            | Required with `API_ADDRESS`. At least 32 characters, the same as the website's `SKYRA_API_SECRET`.                                                                                                                                                                                         |
+| `GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE` | See below.                                                                                                                                                                                                                                                                                 |
+| `TWITCH_CLIENT_ID`                      | Without it, Skyra doesn't post about streams. The other Twitch variables are required with it.                                                                                                                                                                                             |
+| `TWITCH_CLIENT_SECRET`                  | See above.                                                                                                                                                                                                                                                                                 |
+| `TWITCH_EVENT_SUB_SECRET`               | 10 to 100 characters. Twitch signs its messages with it. Use the one that the bot before it had, or make one up for a new callback, see below.                                                                                                                                             |
+| `TWITCH_EVENT_SUB_CALLBACK`             | The public `https://` address that Twitch sends its messages to. It has to lead to `TWITCH_EVENT_SUB_ADDRESS`, whatever its path is.                                                                                                                                                       |
+| `TWITCH_EVENT_SUB_ADDRESS`              | The address and port to listen on for them, such as `127.0.0.1:8284`. Nothing else is there, so it can be public.                                                                                                                                                                          |
 
 Run `aether migrate` once before the first start and after an update that changes the database. Aether refuses to start until then.
 
@@ -22,7 +22,7 @@ Run `aether register <application ID>` to tell Discord about the commands, once 
 
 Who can use a command is up to Discord: a server changes it in Server Settings > Integrations. The admin and moderator roles in Skyra's settings only decide who can use the website's dashboard and whom automod leaves alone.
 
-If the secret of an existing callback changes, Twitch goes on signing with the old one and Aether refuses its messages, with a warning in the log. Delete the callback's subscriptions at Twitch then, and Aether asks for new ones.
+If the secret of an existing callback changes, Twitch goes on signing with the old one and Aether refuses its messages, with a warning in the log. Delete the callback's subscriptions at Twitch then and restart Aether, so that it asks for new ones right away. Without the restart, that can take a day.
 
 ## In Docker
 

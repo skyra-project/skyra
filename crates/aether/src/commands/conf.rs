@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use aether_automod::is_same_word;
 use aether_db::settings::{KEYS, Key, Kind};
 use aether_store::Guild;
 use regex::Regex;
@@ -67,7 +68,7 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 		(Some("reset"), _) => Value::Null,
 		(Some("set"), Value::Array(mut entries)) => {
 			let value = parsed()?;
-			if entries.contains(&value) {
+			if entries.contains(&value) || entries.iter().any(|entry| is_same(key, entry, &value)) {
 				return Err(Failure::Told(render::already_set(key, &value, true)));
 			}
 			entries.push(value);
@@ -84,10 +85,11 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 			// What the list has may be about something that was deleted.
 			let value = Value::from(text.trim_matches(|c| "<#@&>".contains(c)));
 			let value = if entries.contains(&value) { value } else { parsed()? };
-			let before = entries.len();
-			entries.retain(|entry| *entry != value);
-			if entries.len() == before {
-				return Err(Failure::Told(render::not_in_list(key, &value)));
+			let is_value = |entry: &Value| *entry == value;
+			let index = entries.iter().position(is_value);
+			match index.or_else(|| entries.iter().position(|entry| is_same(key, entry, &value))) {
+				Some(index) => _ = entries.remove(index),
+				None => return Err(Failure::Told(render::not_in_list(key, &value))),
 			}
 			entries.into()
 		}
@@ -102,6 +104,12 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 		ChangeError::Database(error) => error.into(),
 	})?;
 	invocation.answer(Answer::text(render::changed(key, &settings::json(&settings)[&key.property]))).await
+}
+
+/// Whether two words of a list block the same, as older lists have `KoT` for
+/// `кот`.
+fn is_same(key: &Key, a: &Value, b: &Value) -> bool {
+	key.kind == Kind::Word && a.as_str().zip(b.as_str()).is_some_and(|(a, b)| is_same_word(a, b))
 }
 
 /// Shows one setting, those whose names start the same, or every one that was

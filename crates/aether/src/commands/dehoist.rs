@@ -86,7 +86,10 @@ async fn dehoist(invocation: &mut Invocation) -> Result {
 		let mut name = name.clone();
 		if read_at.elapsed() > FRESH {
 			// They may have another name by now, or be gone.
-			let member = bot.member(guild, *id).await.ok().flatten();
+			let Ok(member) = bot.member(guild, *id).await else {
+				failed += 1;
+				continue;
+			};
 			match member.and_then(|member| names::lower(names::shown(&member))) {
 				Some(current) => name = current,
 				None => continue,
@@ -106,7 +109,10 @@ async fn dehoist(invocation: &mut Invocation) -> Result {
 		}
 		if !is_answered && started.elapsed() >= ANSWER {
 			is_answered = true;
-			invocation.answer(Answer::text(render::still_dehoisting(renamed, hoisting.len()))).await?;
+			let answer = invocation.answer(Answer::text(render::still_dehoisting(renamed, hoisting.len()))).await;
+			if answer.is_err() {
+				tracing::warn!(%guild, "could not say that the members are still being renamed");
+			}
 		}
 	}
 	if is_answered {

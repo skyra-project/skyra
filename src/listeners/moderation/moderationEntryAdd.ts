@@ -1,13 +1,14 @@
 import { writeSettings } from '#lib/database';
 import type { ModerationManager } from '#lib/moderation';
 import { fetchEphemeralEvidence, getEmbed, getUndoTaskName } from '#lib/moderation/common';
-import { resolveOnErrorCodes } from '#utils/common';
+import { isUnknownChannel, resolveOnErrorCodes } from '#utils/common';
 import { getModeration } from '#utils/functions';
-import { canSendAttachments, canSendEmbeds } from '@sapphire/discord.js-utilities';
+import type { EmbedBuilder } from '@discordjs/builders';
+import { canSendAttachments, canSendEmbeds, type GuildTextBasedChannelTypes } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
 import { fetchT } from '@sapphire/plugin-i18next';
 import { isNullishOrZero } from '@sapphire/utilities';
-import { RESTJSONErrorCodes, type Message } from 'discord.js';
+import { RESTJSONErrorCodes, type AttachmentBuilder } from 'discord.js';
 
 export class UserListener extends Listener {
 	public run(entry: ModerationManager.Entry) {
@@ -24,20 +25,30 @@ export class UserListener extends Listener {
 		const evidence = canSendAttachments(channel) ? await fetchEphemeralEvidence(entry) : null;
 		if (evidence) embed.setImage(`attachment://${evidence.name}`);
 
-		let message: Message | null;
 		try {
-			message = await resolveOnErrorCodes(
-				channel.send({ embeds: [embed], files: evidence ? [evidence] : [] }),
-				RESTJSONErrorCodes.MissingAccess,
-				RESTJSONErrorCodes.MissingPermissions
-			);
-		} catch (error) {
-			await writeSettings(entry.guild, { channelsLogsModeration: null });
-			return;
-		}
+			const message = await this.sendEmbed(channel, embed, evidence).catch((error) => {
+				if (!evidence || isUnknownChannel(error)) throw error;
 
-		const imageURL = message?.embeds[0]?.image?.url;
-		if (evidence && imageURL) await this.saveEvidence(entry, imageURL);
+				// The file may be what failed, and the case matters more than its evidence:
+				this.container.logger.error(`Failed to upload the evidence for case ${entry.id} in ${entry.guild.id}:`, error);
+				embed.setImage(entry.imageURL);
+				return this.sendEmbed(channel, embed);
+			});
+
+			const imageURL = message?.embeds[0]?.image?.url;
+			if (evidence && imageURL) await this.saveEvidence(entry, imageURL);
+		} catch (error) {
+			if (isUnknownChannel(error)) await writeSettings(entry.guild, { channelsLogsModeration: null });
+			else this.container.logger.error(`Failed to log case ${entry.id} in ${entry.guild.id}:`, error);
+		}
+	}
+
+	private sendEmbed(channel: GuildTextBasedChannelTypes, embed: EmbedBuilder, evidence: AttachmentBuilder | null = null) {
+		return resolveOnErrorCodes(
+			channel.send({ embeds: [embed], files: evidence ? [evidence] : [] }),
+			RESTJSONErrorCodes.MissingAccess,
+			RESTJSONErrorCodes.MissingPermissions
+		);
 	}
 
 	/** Saves the uploaded image without `edit`, which would edit the log message that was just sent. */

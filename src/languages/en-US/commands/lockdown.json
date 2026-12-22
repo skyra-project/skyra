@@ -36,6 +36,7 @@
 	"guildAlreadyLocked": "The server is already locked for {{role}}.",
 	"guildNotLocked": "I have not locked the server for {{role}}.",
 	"guildNote": "Voice channels stay open, and so do the channels that let {{role}} talk in their own permissions.",
+	"guildOtherRoles": "Members with any of these roles can still talk: {{roles, list(conjunction)}}.",
 	"guildEveryone": "Locking the server for {{role}} would change nothing, because everyone in the server can send messages. Lock `@everyone` instead.",
 	"guildUnmanageable": "I am not allowed to manage {{role}}. I need to have a role above it, and the permission to manage roles.",
 	"guildRoleTooHigh": "You can only lock or unlock the server for roles below your highest one.",

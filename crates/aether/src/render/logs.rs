@@ -19,7 +19,9 @@ use twilight_model::{
 	util::ImageHash,
 };
 
-use super::{Card, Media, Tone, at, duration, escape, moderator, permissions, person, shorten};
+use super::{
+	Card, Media, Tone, at, duration, escape, moderator, permissions, person, roles::roles as mentions, shorten,
+};
 
 /// How much of a text to show when it changed.
 const MAXIMUM_VALUE: usize = 300;
@@ -81,15 +83,23 @@ pub fn joined(user: Person, is_bot: bool, created_at: OffsetDateTime, is_muted: 
 	Card { facts, ..Card::new(if is_muted { Tone::Amber } else { Tone::Green }, format!("**{what}** · {user}")) }
 }
 
-/// Someone who is gone, and what a moderator did if that is why.
-pub fn left(user: Person, joined_at: Option<OffsetDateTime>, action: Option<CaseKind>) -> Card {
+/// Someone who is gone, and what a moderator did if that is why. The roles are
+/// for a moderator who wants to give them back, the highest first.
+pub fn left(
+	user: Person,
+	joined_at: Option<OffsetDateTime>,
+	roles: &[Id<RoleMarker>],
+	action: Option<CaseKind>,
+) -> Card {
 	let what = match action {
 		Some(CaseKind::Kick) => "Kicked",
 		Some(CaseKind::Ban) => "Banned",
 		Some(CaseKind::Softban) => "Softbanned",
 		_ => "Left",
 	};
-	let facts = joined_at.map(|joined_at| format!("Joined {}", at(joined_at, 'R'))).into_iter().collect();
+	let joined = joined_at.map(|joined_at| format!("Joined {}", at(joined_at, 'R')));
+	let roles = (!roles.is_empty()).then(|| format!("Roles: {}", mentions(roles)));
+	let facts = joined.into_iter().chain(roles).collect();
 	Card { facts, ..Card::new(Tone::Red, format!("**{what}** · {user}")) }
 }
 

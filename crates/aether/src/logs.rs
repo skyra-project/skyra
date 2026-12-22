@@ -92,6 +92,7 @@ enum Cause {
 		user: UserId,
 		name: String,
 		joined_at: Option<OffsetDateTime>,
+		roles: Vec<Id<RoleMarker>>,
 	},
 }
 
@@ -328,7 +329,7 @@ impl Bot {
 		let by = match cause {
 			Cause::Known => None,
 			Cause::Audit { kinds, target } => self.who_did(guild, kinds, target, at).map(|(by, _)| by),
-			Cause::Gone { user, name, joined_at } => {
+			Cause::Gone { user, name, joined_at, roles } => {
 				// Her own cases know the moderator who asked her to do it.
 				let case = self.recent_removal(guild, user).await.unwrap_or_else(|error| {
 					tracing::warn!(%guild, %error, "could not look up why a member is gone");
@@ -344,7 +345,7 @@ impl Bot {
 						})
 					}
 				};
-				card = cards::left(Person { id: user, name: &name }, joined_at, removal.map(|(_, kind)| kind));
+				card = cards::left(Person { id: user, name: &name }, joined_at, &roles, removal.map(|(_, kind)| kind));
 				removal.map(|(by, _)| by)
 			}
 		};
@@ -440,11 +441,18 @@ impl Scene<'_> {
 	}
 
 	fn gone(self, event: &MemberRemove, before: &Before) {
-		let joined_at = if let Before::Member { member, .. } = before { member.joined_at } else { None };
+		let (joined_at, mut roles) = match before {
+			Before::Member { member, .. } => (member.joined_at, member.roles.to_vec()),
+			_ => (None, vec![]),
+		};
+		self.read(|guild| {
+			guild.sort_roles(&mut roles);
+			Some(())
+		});
 		let joined_at = joined_at.and_then(|at| OffsetDateTime::from_unix_timestamp(at.into()).ok());
 		let person = Person { id: event.user.id, name: &event.user.name };
-		let cause = Cause::Gone { user: event.user.id, name: event.user.name.clone(), joined_at };
-		self.post(self.settings.channels_logs_member_remove, cause, || cards::left(person, joined_at, None));
+		let cause = Cause::Gone { user: event.user.id, name: event.user.name.clone(), joined_at, roles: roles.clone() };
+		self.post(self.settings.channels_logs_member_remove, cause, || cards::left(person, joined_at, &roles, None));
 	}
 
 	fn member_changed(self, event: &MemberUpdate, before: &aether_store::Member, username: Option<&str>) {

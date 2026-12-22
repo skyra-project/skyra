@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{cmp::Reverse, collections::HashMap};
 
 use serde::{Deserialize, Serialize};
 use twilight_model::{
@@ -128,6 +128,11 @@ impl Guild {
 			.filter_map(|id| self.roles.get_key_value(id))
 			.map(|(id, role)| (*id, role))
 			.max_by_key(|(id, role)| role_order(*id, role))
+	}
+
+	/// Sorts roles from the highest to the lowest.
+	pub fn sort_roles(&self, roles: &mut [Id<RoleMarker>]) {
+		roles.sort_by_key(|id| Reverse(self.roles.get(id).map(|role| role_order(*id, role))));
 	}
 
 	/// Whether a member with `roles` is above one with `others`.

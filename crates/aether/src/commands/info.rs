@@ -1,7 +1,5 @@
 //! The commands that only look something up.
 
-use std::cmp::Reverse;
-
 use aether_store::Guild;
 use anyhow::Context;
 use twilight_model::{
@@ -10,7 +8,6 @@ use twilight_model::{
 		interaction::InteractionContextType,
 	},
 	guild::Permissions,
-	id::{Id, marker::RoleMarker},
 };
 use twilight_util::builder::command::{BooleanBuilder, CommandBuilder, IntegerBuilder, RoleBuilder, UserBuilder};
 
@@ -148,7 +145,7 @@ pub async fn whois(invocation: &mut Invocation, options: &Options) -> Result {
 	let member = options.member(user.id);
 	let mut roles = member.map(|member| member.roles.clone()).unwrap_or_default();
 	let key = read(invocation, |guild| {
-		sort(guild, &mut roles);
+		guild.sort_roles(&mut roles);
 		guild.permissions(user.id, &roles)
 	})?;
 	let key = if key.contains(Permissions::ADMINISTRATOR) { key } else { key & MODERATION };
@@ -171,7 +168,7 @@ pub async fn avatar(invocation: &mut Invocation, options: &Options) -> Result {
 pub async fn guild(invocation: &mut Invocation) -> Result {
 	let card = read(invocation, |guild| {
 		let mut roles = guild.roles.keys().copied().filter(|role| role.cast() != guild.id).collect::<Vec<_>>();
-		sort(guild, &mut roles);
+		guild.sort_roles(&mut roles);
 		render::guild(guild, &roles)
 	})?;
 	invocation.answer(Answer::card(card).public(true)).await
@@ -210,10 +207,4 @@ pub async fn skyra(invocation: &mut Invocation) -> Result {
 
 fn read<T>(invocation: &Invocation, read: impl FnOnce(&Guild) -> T) -> Result<T> {
 	invocation.bot.store.read(invocation.guild()?, read).ok_or_else(|| Failure::Told(not_ready()))
-}
-
-/// The highest first.
-fn sort(guild: &Guild, roles: &mut [Id<RoleMarker>]) {
-	// Of two at the same position, the older one is higher.
-	roles.sort_by_key(|id| (Reverse(guild.roles.get(id).map(|role| role.position)), *id));
 }

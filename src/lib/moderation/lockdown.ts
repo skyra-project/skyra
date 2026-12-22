@@ -1,11 +1,13 @@
 import type { ScheduleEntry } from '#lib/schedule';
 import { PermissionsBits } from '#utils/bits';
+import { seconds } from '#utils/common';
 import { AsyncQueue } from '@sapphire/async-queue';
 import { Prisma } from '@prisma/client';
 import { container } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
 import {
 	ChannelType,
+	DiscordAPIError,
 	PermissionFlagsBits,
 	Role,
 	type AnyThreadChannel,
@@ -94,7 +96,7 @@ export async function runLockdownOperation<T>(
 			await guild.roles.fetch(target.id, { force: true });
 		} else {
 			await guild.members.fetchMe();
-			if (target.viewable) await guild.channels.fetch(target.id, { force: true });
+			if (target.viewable) await refreshChannel(target);
 		}
 
 		return await cb();
@@ -111,7 +113,11 @@ export async function deleteLockdown(entry: LockdownEntry<LockdownData> | null) 
 	try {
 		await entry?.delete();
 	} catch (error) {
-		if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2025') throw error;
+		if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return;
+
+		// Deleting an entry pauses it first, which would stop it from ever ending:
+		entry?.resume();
+		throw error;
 	}
 }
 
@@ -149,22 +155,35 @@ export function getEffectivePermissions(channel: LockdownChannel, role: Role) {
 	return bits;
 }
 
+interface LockdownSteps {
+	apply: () => Promise<unknown>;
+	/** Whether Discord has the lockdown, read again from it. */
+	isApplied: () => Promise<boolean>;
+	/** Undoes what `apply` left behind when it failed. */
+	rollback?: (entry: LockdownEntry<LockdownData>) => Promise<unknown>;
+}
+
 /**
- * Stores a lockdown, then runs `apply`. It is stored first so that a lockdown can always be undone.
+ * Stores a lockdown, then applies it. It is stored first so that a lockdown can always be undone.
  */
-async function startLockdown(
-	data: LockdownData,
-	duration: number | null,
-	previous: LockdownEntry<LockdownData> | null,
-	apply: () => Promise<unknown>
-) {
+async function startLockdown(data: LockdownData, duration: number | null, previous: LockdownEntry<LockdownData> | null, steps: LockdownSteps) {
 	const time = isNullish(duration) ? LockdownNever : Date.now() + duration;
 	const entry = await container.schedule.add('moderationEndLockdown', time, { data });
 	try {
-		await apply();
+		await steps.apply();
 	} catch (error) {
-		await deleteLockdown(entry);
-		throw error;
+		// Without an answer from Discord, the change may have been made. If that can't be known, the lockdown stays stored:
+		const applied = error instanceof DiscordAPIError ? false : await steps.isApplied().catch(() => null);
+		if (applied === false) {
+			await steps.rollback?.(entry);
+			await deleteLockdown(entry);
+			throw error;
+		}
+
+		if (applied === null) {
+			await deleteLockdown(previous);
+			throw error;
+		}
 	}
 	await deleteLockdown(previous);
 }
@@ -180,7 +199,13 @@ export async function lockGuild(role: Role, userId: Snowflake, duration: number 
 		permissionsOriginal: Number((permissions & GuildLockdownPermissions) | BigInt(previous?.data.permissionsOriginal ?? 0))
 	};
 
-	await startLockdown(data, duration, previous, () => role.setPermissions(permissions & ~GuildLockdownPermissions, reason));
+	await startLockdown(data, duration, previous, {
+		apply: () => role.setPermissions(permissions & ~GuildLockdownPermissions, reason),
+		isApplied: async () => {
+			const current = await role.guild.roles.fetch(role.id, { force: true });
+			return current !== null && (current.permissions.bitfield & GuildLockdownPermissions) === 0n;
+		}
+	});
 }
 
 /**
@@ -218,20 +243,40 @@ export async function lockChannel(
 		grantedAccess: grantAccess || (previous?.data.grantedAccess ?? false)
 	};
 
-	await startLockdown(data, duration, previous, async () => {
-		if (grantAccess) await channel.permissionOverwrites.edit(me, { Connect: true }, { reason });
-		try {
+	await startLockdown(data, duration, previous, {
+		apply: async () => {
+			if (grantAccess) await channel.permissionOverwrites.edit(me, { Connect: true }, { reason });
 			await channel.permissionOverwrites.edit(role, toOverwriteOptions(applied, 0n, applied), { reason });
-		} catch (error) {
-			if (grantAccess) await revokeAccess(channel, me, reason).catch(() => null);
-			throw error;
+		},
+		isApplied: async () => {
+			await refreshChannel(channel);
+			return ((channel.permissionOverwrites.cache.get(role.id)?.deny.bitfield ?? 0n) & applied) === applied;
+		},
+		rollback: async (entry) => {
+			if (!grantAccess) return;
+			try {
+				await refreshChannel(channel);
+				await revokeAccess(channel, me, reason);
+			} catch (error) {
+				container.logger.error(error);
+				// Leave it to the earlier lockdown, or try again soon if there is none:
+				if (previous) return previous.update({ data: { ...previous.data, grantedAccess: true } });
+				await entry.reschedule(Date.now() + seconds(30));
+				throw error;
+			}
 		}
 	});
 }
 
 export async function lockThread(channel: LockdownThreadChannel, userId: Snowflake, duration: number | null, reason: string) {
 	const data: LockdownThreadData = { type: LockdownType.Thread, guildId: channel.guild.id, userId, channelId: channel.id };
-	await startLockdown(data, duration, findThreadLockdown(channel), () => setThreadLocked(channel, true, reason));
+	await startLockdown(data, duration, findThreadLockdown(channel), {
+		apply: () => setThreadLocked(channel, true, reason),
+		isApplied: async () => {
+			await refreshChannel(channel);
+			return channel.locked ?? false;
+		}
+	});
 }
 
 /**
@@ -248,7 +293,7 @@ export async function unlockGuild(role: Role, data: LockdownGuildData, reason: s
 
 /**
  * Gives a role the permissions it had before the channel was locked. Permissions changed since then are left as they are.
- * @param data The data of the lockdown, or `null` to only reset Send Messages if Skyra has none.
+ * @param data The data of the lockdown, or `null` to only reset Send Messages, which must be confirmed first.
  * @returns Whether there was anything to give back.
  */
 export async function unlockChannel(channel: LockdownChannel, role: Role, me: GuildMember, data: LockdownChannelData | null, reason: string) {
@@ -265,16 +310,26 @@ export async function unlockChannel(channel: LockdownChannel, role: Role, me: Gu
 		else await channel.permissionOverwrites.edit(role, toOverwriteOptions(changes, allow, 0n), { reason });
 	}
 
-	if (data?.grantedAccess) {
-		const other = findLockdown<LockdownChannelData>(
-			(entry) => entry.type === LockdownType.Channel && entry.channelId === channel.id && entry.roleId !== role.id
-		);
-		// The last lockdown to end takes the access away:
-		if (other) await other.update({ data: { ...other.data, grantedAccess: true } });
-		else await revokeAccess(channel, me, reason);
-	}
-
+	if (data) await releaseAccess(channel, me, data, reason);
 	return changes !== 0n;
+}
+
+/**
+ * Takes away the access Skyra gave itself, once no other lockdown in the channel needs it.
+ */
+async function releaseAccess(channel: LockdownChannel, me: GuildMember, data: LockdownChannelData, reason: string) {
+	if (!data.grantedAccess) return;
+
+	const other = findLockdown<LockdownChannelData>(
+		(entry) =>
+			entry.type === LockdownType.Channel &&
+			entry.channelId === channel.id &&
+			entry.roleId !== data.roleId &&
+			channel.guild.roles.cache.has(entry.roleId)
+	);
+	// The last lockdown to end takes the access away:
+	if (other) await other.update({ data: { ...other.data, grantedAccess: true } });
+	else await revokeAccess(channel, me, reason);
 }
 
 export async function setThreadLocked(channel: LockdownThreadChannel, locked: boolean, reason: string) {
@@ -285,30 +340,42 @@ export async function setThreadLocked(channel: LockdownThreadChannel, locked: bo
 }
 
 /**
- * Undoes a lockdown whose time ran out.
+ * Undoes a lockdown whose time ran out, and deletes it.
  * @param id The ID of the scheduled entry.
  */
-export async function endLockdown(guild: Guild, id: number, data: LockdownData, reason: string) {
-	const role = data.type === LockdownType.Thread ? null : guild.roles.cache.get(data.roleId);
-	if (role === undefined) return;
+export async function endLockdown(guild: Guild, id: number, { type, ...ids }: LockdownData, reason: string) {
+	const find = () => (container.schedule.queue.find((entry) => entry.id === id) ?? null) as LockdownEntry<LockdownData> | null;
 
+	const role = 'roleId' in ids ? (guild.roles.cache.get(ids.roleId) ?? null) : null;
 	// Archived threads are not cached, so this may need a request:
-	const channel = data.type === LockdownType.Guild ? null : await guild.channels.fetch(data.channelId);
-	const target = data.type === LockdownType.Guild ? role : channel;
-	if (isNullish(target)) return;
+	const channel = 'channelId' in ids ? await guild.channels.fetch(ids.channelId) : null;
+	const target = type === LockdownType.Guild ? role : channel;
+	if (isNullish(target)) return deleteLockdown(find());
 
 	await runLockdownOperation(guild, target, async () => {
-		// A moderator may have unlocked it while this was waiting:
-		if (!container.schedule.queue.some((entry) => entry.id === id)) return;
+		// A moderator may have unlocked it while this was waiting, or another lockdown may have changed its data:
+		const entry = find();
+		if (!entry) return;
 
+		const { data } = entry;
 		if (data.type === LockdownType.Guild) {
 			await unlockGuild(role!, data, reason);
 		} else if (data.type === LockdownType.Channel) {
-			await unlockChannel(channel as LockdownChannel, role!, await guild.members.fetchMe(), data, reason);
+			const me = await guild.members.fetchMe();
+			// A deleted role leaves nothing to give back, but Skyra may still have the access it gave itself:
+			if (role) await unlockChannel(channel as LockdownChannel, role, me, data, reason);
+			else await releaseAccess(channel as LockdownChannel, me, data, reason);
 		} else if ((channel as LockdownThreadChannel).locked) {
 			await setThreadLocked(channel as LockdownThreadChannel, false, reason);
 		}
+
+		// Deleted before the next operation runs, as that one looks for other lockdowns in the channel:
+		await deleteLockdown(entry);
 	});
+}
+
+function refreshChannel(channel: LockdownChannel | LockdownThreadChannel) {
+	return channel.guild.channels.fetch(channel.id, { force: true });
 }
 
 function findLockdown<Data extends LockdownData>(predicate: (data: LockdownData) => boolean) {
@@ -330,7 +397,7 @@ function losesAccess(channel: LockdownChannel, role: Role, me: GuildMember, appl
 
 async function revokeAccess(channel: LockdownChannel, me: GuildMember, reason: string) {
 	const overwrite = channel.permissionOverwrites.cache.get(me.id);
-	if (!overwrite) return;
+	if (!overwrite?.allow.has(PermissionFlagsBits.Connect)) return;
 
 	const isEmpty = overwrite.allow.bitfield === PermissionFlagsBits.Connect && overwrite.deny.bitfield === 0n;
 	if (isEmpty) await overwrite.delete(reason);

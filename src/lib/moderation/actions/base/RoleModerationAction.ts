@@ -5,11 +5,11 @@ import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction'
 import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { resolveOnErrorCodes } from '#utils/common';
-import { getCodeStyle, getStickyRoles, promptConfirmation } from '#utils/functions';
-import type { TypeVariation } from '#utils/moderationConstants';
+import { getCodeStyle, getModeration, getStickyRoles, promptConfirmation } from '#utils/functions';
+import { TypeVariation } from '#utils/moderationConstants';
 import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
-import { isNullish } from '@sapphire/utilities';
+import { isNullish, isNullishOrZero } from '@sapphire/utilities';
 import {
 	DiscordAPIError,
 	Guild,
@@ -209,17 +209,19 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			throw new UserError({ identifier: Root.ActionRoleHigherPosition });
 		}
 
+		// Look it up before the edit, as the member may have a newer entry afterwards:
+		const previous = await this.retrieveLastModerationEntryFromUser({ guild, userId: member.id });
 		await getStickyRoles(guild).remove(entry.userId, role.id);
 
 		const reason = await this.getReason(guild, entry.reason, true);
 		if (this.replace) {
-			await this.#handleUndoPreRolesReplace(member, role, reason, position);
+			await this.#handleUndoPreRolesReplace(member, role, previous, reason, position);
 		} else {
 			await this.#handleUndoPreRolesRemove(member, role, reason);
 		}
 
 		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails:
-		await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
+		if (!isNullishOrZero(previous?.duration)) await getModeration(guild).complete(previous!);
 	}
 
 	/**
@@ -270,30 +272,57 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param member - The guild member to handle the undo operation for.
 	 * @param role - The role to remove if there is no previous moderation entry.
+	 * @param entry - The previous moderation entry, if any.
 	 * @param reason - The reason for the undo operation.
 	 * @param position - The position of the role that triggered the moderation action.
 	 */
-	async #handleUndoPreRolesReplace(member: GuildMember, role: Role, reason: string, position: number) {
-		const { guild } = member;
-		const entry = await this.retrieveLastModerationEntryFromUser({ guild, userId: member.id });
+	async #handleUndoPreRolesReplace(member: GuildMember, role: Role, entry: ModerationAction.Entry<Type> | null, reason: string, position: number) {
 		if (isNullish(entry)) {
 			await member.roles.remove(role, reason);
 			return;
 		}
 
+		const endedRoles = await this.#fetchEndedRestrictionRoles(member);
 		const roles = new Set(member.roles.cache.keys());
 		for (const roleId of Array.isArray(entry.extraData) ? entry.extraData : []) {
 			const role = member.guild.roles.cache.get(roleId);
 			// Add the ids that are:
 			// - In the cache.
 			// - Lower than Skyra's hierarchy position.
-			if (!isNullish(role) && !role.managed && role.position < position) roles.add(roleId);
+			// - Not from a restriction that ended in the meantime, as nothing would remove it again.
+			if (!isNullish(role) && !role.managed && role.position < position && !endedRoles.has(roleId)) roles.add(roleId);
 		}
 
 		// Remove the action role from the set:
 		roles.delete(role.id);
 
 		await member.edit({ roles: [...roles], reason });
+	}
+
+	/**
+	 * Fetches the roles of the restrictions that ended. The active ones are sticky roles, and the ones that were given by
+	 * hand have no entry.
+	 */
+	async #fetchEndedRestrictionRoles(member: GuildMember) {
+		const settings = await readSettings(member);
+		const stickyRoles = await getStickyRoles(member).get(member.id);
+		const entries = [...(await getModeration(member).fetch({ userId: member.id })).values()];
+
+		const roles = new Set<Snowflake>();
+		for (const [type, roleId] of [
+			[TypeVariation.RestrictedAttachment, settings.rolesRestrictedAttachment],
+			[TypeVariation.RestrictedEmbed, settings.rolesRestrictedEmbed],
+			[TypeVariation.RestrictedEmoji, settings.rolesRestrictedEmoji],
+			[TypeVariation.RestrictedReaction, settings.rolesRestrictedReaction],
+			[TypeVariation.RestrictedVoice, settings.rolesRestrictedVoice]
+		] as const) {
+			if (isNullish(roleId) || stickyRoles.includes(roleId)) continue;
+
+			const last = entries.find((entry) => entry.type === type && !entry.isArchived());
+			if (last?.isUndo() || last?.isCompleted()) roles.add(roleId);
+		}
+
+		return roles;
 	}
 
 	/**

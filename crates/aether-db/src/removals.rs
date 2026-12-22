@@ -46,6 +46,7 @@ impl Database {
 		let ids = sqlx::query_scalar::<_, String>(
 			r#"SELECT "id" FROM "guilds"
 			UNION SELECT "guild_id" FROM "moderation"
+			UNION SELECT "guild_id" FROM "deleted_case"
 			UNION SELECT "guild_id" FROM "guild_subscription"
 			UNION SELECT "guild_id" FROM "unfinished_action"
 			UNION SELECT COALESCE("data"->>'guildID', "data"->>'guildId') FROM "schedule"

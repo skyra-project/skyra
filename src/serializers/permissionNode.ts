@@ -21,7 +21,7 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 
 		// Check for target validity
 		let target: GuildMember | Role;
-		if (entry.name === 'permissionsRoles') {
+		if (entry.property === 'permissionsRoles') {
 			const role = guild.roles.cache.get(value.id);
 			if (!role) throw t(LanguageKeys.Serializers.PermissionNodeInvalidTarget);
 			target = role;

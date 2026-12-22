@@ -7,7 +7,6 @@ export const kWordReplacer = /.(?=(.)?)/g;
 export const kRegExpSymbols = /[-/\\^$*+?.()|[\]{}]/;
 export const kPatternGroupReplacer = /\[([^\]]+)\](?=(.)?)/g;
 export const kGroupRangeReplacer = /(.)-(.)/g;
-export const kSurrogate = /[\uD800-\uDFFF]/;
 
 export const enum WordBoundary {
 	None,
@@ -53,6 +52,8 @@ export function create(words: readonly string[]) {
 	return patterns.join('|');
 }
 
+// RegExp throws if a range is reversed. Do not swap its ends, as `[а-я]` is saved as `[a-R]`, and `[R-a]` would match most
+// messages in English. The ranges of emoji have the same problem.
 function isValidWord(word: string) {
 	try {
 		new RegExp(processWordPatternsWithGroups(word));
@@ -100,11 +101,8 @@ export function processGroup(group: string) {
 						'\\-'
 					: // else optimize to a-
 						`${processLetter(match[1])}\\-`
-				: // otherwise a-b, as RegExp throws if the range is reversed. An emoji is two characters, so its range can
-					// look reversed as well, but would match many others in order
-					match[1] < match[2] || kSurrogate.test(match[0])
-					? `${processLetter(match[1])}-${processLetter(match[2])}`
-					: `${processLetter(match[2])}-${processLetter(match[1])}`,
+				: // otherwise a-b
+					`${processLetter(match[1])}-${processLetter(match[2])}`,
 		outMatch: (match) => [...match].map(processLetter).join('')
 	});
 

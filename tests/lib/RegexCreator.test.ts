@@ -46,10 +46,6 @@ describe('RegexCreator', () => {
 			expect(processGroup('a-b')).toStrictEqual('[a-b]');
 		});
 
-		test('GIVEN a reversed range THEN returns it in order', () => {
-			expect(processGroup('b-a')).toStrictEqual('[a-b]');
-		});
-
 		test('GIVEN -b THEN returns [\\-b]', () => {
 			expect(processGroup('-b')).toStrictEqual('[\\-b]');
 		});
@@ -148,9 +144,9 @@ describe('RegexCreator', () => {
 	});
 
 	describe('create', () => {
-		test('GIVEN a range of emoji THEN leaves only that word out', () => {
-			expect(create(['a', '[😀-😁]', 'b'])).toStrictEqual(create(['a', 'b']));
-			expect(create(['[😀-😁]'])).toStrictEqual('');
+		test.each(['[z-a]', '*[a-R]*', '[😀-😁]'])('GIVEN the reversed range %s THEN leaves only that word out', (word) => {
+			expect(create(['a', word, 'b'])).toStrictEqual(create(['a', 'b']));
+			expect(create([word])).toStrictEqual('');
 		});
 
 		test("GIVEN ['a'] THEN returns (?<=^|\\W)(?:a+)(?=$|\\W)", () => {

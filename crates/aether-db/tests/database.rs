@@ -114,6 +114,54 @@ async fn edits_at_the_same_time_do_not_undo_each_other(pool: PgPool) {
 	assert_eq!(store.get(GUILD).await.unwrap().roles_public.len(), 20);
 }
 
+#[sqlx::test]
+async fn a_save_that_nobody_waits_for_still_finishes(pool: PgPool) {
+	let store = SettingsStore::new(Database::new(pool.clone()));
+	for role in 1..=50 {
+		let mut edit = store.edit(GUILD).await.unwrap();
+		edit.roles_public.add(Id::new(role));
+		_ = tokio::time::timeout(std::time::Duration::from_micros(role * 40), edit.save()).await;
+	}
+	let settings = store.get(GUILD).await.unwrap();
+	assert_eq!(settings.roles_public.len(), 50);
+	assert_eq!(SettingsStore::new(Database::new(pool)).get(GUILD).await.unwrap(), settings);
+}
+
+#[sqlx::test]
+async fn changes_of_a_case_at_the_same_time_all_count(pool: PgPool) {
+	let database = Database::new(pool.clone());
+	for id in 1..=40 {
+		database.create_case(case(5, CaseKind::Ban)).await.unwrap();
+		let edit = database.edit_case_duration(GUILD, id, Some(Duration::HOUR));
+		if id % 2 == 0 {
+			_ = tokio::join!(edit, database.close_case(GUILD, id, CaseFlags::COMPLETED));
+			assert!(database.case(GUILD, id).await.unwrap().unwrap().flags.contains(CaseFlags::COMPLETED));
+		} else {
+			_ = tokio::join!(edit, database.delete_case(GUILD, id));
+		}
+		assert!(scheduled(&pool).await.is_empty());
+		// Keeps the number of a deleted case from being used again.
+		if id % 2 == 1 {
+			sqlx::query(r#"INSERT INTO "moderation" ("case_id", "guild_id", "moderator_id", "type", "metadata") VALUES ($1, $2, '1', 99, 0)"#)
+				.bind(id)
+				.bind(GUILD.to_string())
+				.execute(&pool)
+				.await
+				.unwrap();
+		}
+	}
+	let unknown = database.cases(GUILD, None, 100, 0).await.unwrap().iter().filter(|case| case.kind.is_none()).count();
+	assert_eq!(unknown, 20);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_untouched_database_is_not_migrated(pool: PgPool) {
+	let database = Database::new(pool);
+	assert!(!database.is_migrated().await.unwrap());
+	database.migrate().await.unwrap();
+	assert!(database.is_migrated().await.unwrap());
+}
+
 #[test]
 fn refused_values_name_the_key_and_the_value() {
 	let mut settings = aether_db::GuildSettings::default();
@@ -128,6 +176,10 @@ fn refused_values_name_the_key_and_the_value() {
 		"noMentionSpamMentionsAllowed: 1001 is not between 0 and 1000"
 	);
 	assert_eq!(set("stickyRoles", json!([])).unwrap_err(), "stickyRoles: this setting cannot be changed here");
+	assert_eq!(
+		set("selfmodFilterRaw", json!(vec!["a"; 501])).unwrap_err(),
+		"selfmodFilterRaw: 501 entries are more than 500"
+	);
 	set("rolesAdmin", json!(["1", "2", "1"])).unwrap();
 	set("selfmodLinksThresholdMaximum", json!(5)).unwrap();
 	set("selfmodLinksThresholdMaximum", Value::Null).unwrap();

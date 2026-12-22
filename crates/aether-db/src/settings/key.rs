@@ -31,6 +31,11 @@ pub enum Kind {
 }
 
 impl Kind {
+	/// How many entries a list may have. Matching takes longer with each one.
+	fn maximum_entries(self) -> Option<usize> {
+		matches!(self, Self::Hostname | Self::Word).then_some(500)
+	}
+
 	/// The longest text the column holds.
 	fn maximum_length(self) -> Option<usize> {
 		match self {
@@ -53,6 +58,7 @@ pub struct Key {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
+	Entries { count: usize, maximum: usize },
 	Length { value: String, maximum: usize },
 	Range { value: i64, minimum: i64, maximum: i64 },
 	Structured,
@@ -70,6 +76,7 @@ pub struct InvalidValue {
 impl Display for Problem {
 	fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
 		match self {
+			Self::Entries { count, maximum } => write!(f, "{count} entries are more than {maximum}"),
 			Self::Length { value, maximum } => write!(f, "{value} is longer than {maximum} characters"),
 			Self::Range { value, minimum, maximum } => write!(f, "{value} is not between {minimum} and {maximum}"),
 			Self::Structured => f.write_str("this setting cannot be changed here"),
@@ -85,9 +92,12 @@ impl Key {
 		if self.kind == Kind::Structured {
 			return Err(Problem::Structured);
 		}
-		match value {
-			Value::Array(entries) => entries.iter().try_for_each(|entry| self.check_entry(entry)),
-			value => self.check_entry(value),
+		match (value, self.kind.maximum_entries()) {
+			(Value::Array(entries), Some(maximum)) if entries.len() > maximum => {
+				Err(Problem::Entries { count: entries.len(), maximum })
+			}
+			(Value::Array(entries), _) => entries.iter().try_for_each(|entry| self.check_entry(entry)),
+			(value, _) => self.check_entry(value),
 		}
 	}
 

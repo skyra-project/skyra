@@ -99,7 +99,8 @@ pub struct Case {
 	pub user_id: Option<Id<UserMarker>>,
 	pub reason: Option<String>,
 	pub image_url: Option<String>,
-	pub kind: CaseKind,
+	/// `None` for a type that Aether does not know.
+	pub kind: Option<CaseKind>,
 	pub flags: CaseFlags,
 }
 
@@ -264,7 +265,9 @@ impl Database {
 			.await?;
 		let mut case = read(&row.ok_or(CaseError::NotFound)?)?;
 
-		if case.flags.contains(CaseFlags::UNDO) || case.kind == CaseKind::Timeout || case.kind.end_task().is_none() {
+		if case.flags.contains(CaseFlags::UNDO)
+			|| case.kind.is_none_or(|kind| kind == CaseKind::Timeout || kind.end_task().is_none())
+		{
 			return Err(CaseError::DurationNotEditable);
 		}
 		if case.flags.intersects(CaseFlags::ARCHIVED | CaseFlags::COMPLETED) {
@@ -294,6 +297,7 @@ impl Database {
 	/// Archives or completes a case. Either way Skyra no longer ends the action.
 	pub async fn close_case(&self, guild: Id<GuildMarker>, id: i32, flag: CaseFlags) -> Result<Case, CaseError> {
 		let mut transaction = self.pool.begin().await?;
+		lock_guild(&mut transaction, guild).await?;
 		let query = format!(
 			r#"UPDATE "moderation" SET "metadata" = "metadata" | $3
 			WHERE "guild_id" = $1 AND "case_id" = $2 RETURNING {COLUMNS}"#
@@ -312,6 +316,7 @@ impl Database {
 
 	pub async fn delete_case(&self, guild: Id<GuildMarker>, id: i32) -> Result<(), CaseError> {
 		let mut transaction = self.pool.begin().await?;
+		lock_guild(&mut transaction, guild).await?;
 		let deleted = sqlx::query(r#"DELETE FROM "moderation" WHERE "guild_id" = $1 AND "case_id" = $2"#)
 			.bind(ids::text(guild))
 			.bind(id)
@@ -326,8 +331,9 @@ impl Database {
 	}
 }
 
-/// Serialises case numbering. It is a separate statement on purpose: the next
-/// one has to see what the previous holder committed.
+/// Makes the changes of a guild's cases wait for each other. It is a separate
+/// statement on purpose: the next one has to see what the previous holder
+/// committed.
 async fn lock_guild(connection: &mut PgConnection, guild: Id<GuildMarker>) -> Result<()> {
 	sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(ids::lock_key(guild)).execute(connection).await.map(drop)
 }
@@ -360,7 +366,7 @@ async fn complete_open(
 
 async fn schedule_end(connection: &mut PgConnection, case: &Case) -> Result<()> {
 	let (Some(task), Some(end), Some(duration), Some(user_id)) =
-		(case.kind.end_task(), case.expires_at(), case.duration, case.user_id)
+		(case.kind.and_then(CaseKind::end_task), case.expires_at(), case.duration, case.user_id)
 	else {
 		return Ok(());
 	};
@@ -368,7 +374,7 @@ async fn schedule_end(connection: &mut PgConnection, case: &Case) -> Result<()> 
 		case_id: case.id,
 		user_id,
 		guild_id: case.guild_id,
-		kind: Some(case.kind as i16),
+		kind: case.kind.map(|kind| kind as i16),
 		duration: milliseconds(duration),
 		extra_data: case.extra_data.clone(),
 		retry_count: None,
@@ -398,7 +404,6 @@ async fn unschedule(connection: &mut PgConnection, guild: Id<GuildMarker>, cases
 }
 
 fn read(row: &PgRow) -> Result<Case> {
-	let kind = row.try_get::<i16, _>("type")?;
 	Ok(Case {
 		id: row.try_get("case_id")?,
 		guild_id: ids::required("guild_id", row.try_get("guild_id")?)?,
@@ -412,10 +417,7 @@ fn read(row: &PgRow) -> Result<Case> {
 		user_id: row.try_get::<Option<&str>, _>("user_id")?.and_then(ids::parse),
 		reason: row.try_get("reason")?,
 		image_url: row.try_get("image_url")?,
-		kind: CaseKind::from_i16(kind).ok_or_else(|| sqlx::Error::ColumnDecode {
-			index: "type".into(),
-			source: format!("{kind} is not a case type").into(),
-		})?,
+		kind: CaseKind::from_i16(row.try_get("type")?),
 		flags: CaseFlags::from_bits_retain(row.try_get("metadata")?),
 	})
 }

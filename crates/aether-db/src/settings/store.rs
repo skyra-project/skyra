@@ -9,7 +9,7 @@ use sqlx::{AssertSqlSafe, Postgres, QueryBuilder};
 use tokio::sync::OwnedMutexGuard;
 use twilight_model::id::{Id, marker::GuildMarker};
 
-use super::table::{COLUMNS, GuildSettings};
+use super::table::{COLUMNS, Change, GuildSettings};
 use crate::{Database, Result, ids};
 
 type GuildId = Id<GuildMarker>;
@@ -21,14 +21,14 @@ static DEFAULTS: LazyLock<Arc<GuildSettings>> = LazyLock::new(Arc::default);
 #[derive(Debug)]
 pub struct SettingsStore {
 	database: Database,
-	cache: RwLock<HashMap<GuildId, Arc<GuildSettings>>>,
+	cache: Arc<RwLock<HashMap<GuildId, Arc<GuildSettings>>>>,
 	/// Edits of the same guild wait for each other.
 	locks: Mutex<HashMap<GuildId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl SettingsStore {
 	pub fn new(database: Database) -> Self {
-		Self { database, cache: RwLock::default(), locks: Mutex::default() }
+		Self { database, cache: Arc::default(), locks: Mutex::default() }
 	}
 
 	/// A guild without a row has the defaults, and gets a row when it changes
@@ -92,33 +92,45 @@ pub struct Edit<'a> {
 }
 
 impl Edit<'_> {
-	/// Writes only the columns that changed.
+	/// Writes only the columns that changed. A caller that stops waiting does not
+	/// stop it, so the cache cannot miss a change.
 	pub async fn save(self) -> Result<Arc<GuildSettings>> {
 		let changes = self.settings.changes(&self.previous);
 		if changes.is_empty() {
 			return Ok(self.previous);
 		}
 
-		let mut query = QueryBuilder::<Postgres>::new(r#"INSERT INTO "guilds" ("id""#);
-		for (column, _) in &changes {
-			query.push(", \"").push(column).push('"');
-		}
-		query.push(") VALUES (").push_bind(ids::text(self.guild));
-		for (_, bind) in &changes {
-			query.push(", ");
-			bind(&self.settings, &mut query);
-		}
-		query.push(r#") ON CONFLICT ("id") DO UPDATE SET "#);
-		for (index, (column, _)) in changes.iter().enumerate() {
-			query.push(if index == 0 { "\"" } else { ", \"" });
-			query.push(column).push("\" = EXCLUDED.\"").push(column).push('"');
-		}
-		query.build().execute(&self.store.database.pool).await?;
-
-		let settings = Arc::new(self.settings);
-		self.store.cache.write().insert(self.guild, Arc::clone(&settings));
-		Ok(settings)
+		let Self { store, guild, settings, previous: _, _lock: lock } = self;
+		let (pool, cache) = (store.database.pool.clone(), Arc::clone(&store.cache));
+		let save = async move {
+			let _lock = lock;
+			// It may be written even if this fails, so it has to be read again.
+			cache.write().remove(&guild);
+			upsert(guild, &settings, &changes).build().execute(&pool).await?;
+			let settings = Arc::new(settings);
+			cache.write().insert(guild, Arc::clone(&settings));
+			Ok(settings)
+		};
+		tokio::spawn(save).await.expect("saving does not panic")
 	}
+}
+
+fn upsert(guild: GuildId, settings: &GuildSettings, changes: &[Change]) -> QueryBuilder<Postgres> {
+	let mut query = QueryBuilder::<Postgres>::new(r#"INSERT INTO "guilds" ("id""#);
+	for (column, _) in changes {
+		query.push(", \"").push(column).push('"');
+	}
+	query.push(") VALUES (").push_bind(ids::text(guild));
+	for (_, bind) in changes {
+		query.push(", ");
+		bind(settings, &mut query);
+	}
+	query.push(r#") ON CONFLICT ("id") DO UPDATE SET "#);
+	for (index, (column, _)) in changes.iter().enumerate() {
+		query.push(if index == 0 { "\"" } else { ", \"" });
+		query.push(column).push("\" = EXCLUDED.\"").push(column).push('"');
+	}
+	query
 }
 
 impl Deref for Edit<'_> {

@@ -33,7 +33,21 @@ impl Database {
 		Self { pool }
 	}
 
+	/// Changes the tables to what this version needs.
 	pub async fn migrate(&self) -> Result<(), MigrateError> {
 		MIGRATOR.run(&self.pool).await
+	}
+
+	/// Whether [`migrate`](Self::migrate) has nothing to do. A database that it
+	/// never ran on belongs to another bot.
+	pub async fn is_migrated(&self) -> Result<bool> {
+		if sqlx::query_scalar::<_, bool>("SELECT to_regclass('_sqlx_migrations') IS NULL").fetch_one(&self.pool).await?
+		{
+			return Ok(false);
+		}
+		let applied = sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations WHERE success")
+			.fetch_all(&self.pool)
+			.await?;
+		Ok(MIGRATOR.iter().all(|migration| applied.contains(&migration.version)))
 	}
 }

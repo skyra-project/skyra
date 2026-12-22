@@ -1,9 +1,9 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import type { ModerationCommand } from '#lib/moderation/structures/ModerationCommand';
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
 import { T, type GuildMessage } from '#lib/types';
 import { seconds } from '#utils/common';
-import { assertMemberPermissions } from '#utils/moderation-utilities';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type ChatInputCommand } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
@@ -52,7 +52,7 @@ export abstract class ModerationGroupCommand extends SkyraCommand {
 		const entry = this.#entries.get(interaction.options.getSubcommand(true))!;
 		const command = this.#getCommand(entry) as ModerationCommand<any, any> & ChatInputCommand;
 
-		if (entry.requiredMemberPermissions) assertMemberPermissions(interaction, entry.requiredMemberPermissions);
+		this.#assertServerPermissions(interaction, entry);
 
 		// The framework only checks this command's preconditions. Each subcommand may be disabled in the server or the
 		// channel, which is a global precondition, and has its own (e.g. client permissions):
@@ -62,6 +62,17 @@ export abstract class ModerationGroupCommand extends SkyraCommand {
 		}
 
 		return command.chatInputRun(interaction);
+	}
+
+	/**
+	 * Discord also accepts permissions the member only has in the channel, but the subcommands act on the whole server.
+	 * Members without them in the channel were allowed to use the command in the server's settings, so they may.
+	 */
+	#assertServerPermissions(interaction: SkyraCommand.ChatInputInteraction, entry: ModerationGroupCommand.Entry) {
+		if (!interaction.memberPermissions.has(this.#defaultMemberPermissions)) return;
+
+		const missing = interaction.member.permissions.missing(this.#defaultMemberPermissions | (entry.requiredMemberPermissions ?? 0n));
+		if (missing.length > 0) throw getSupportedUserLanguageT(interaction)(LanguageKeys.Preconditions.UserPermissionsServer, { missing });
 	}
 
 	#getCommand(entry: ModerationGroupCommand.Entry) {
@@ -79,7 +90,7 @@ export namespace ModerationGroupCommand {
 		key: string;
 		/** The name of the {@link ModerationCommand} to run. */
 		command: string;
-		/** The permissions the member needs on top of the group's, checked in the server. */
+		/** The permissions the member needs on top of the group's, unless the server's settings let them use the command. */
 		requiredMemberPermissions?: bigint;
 	}
 

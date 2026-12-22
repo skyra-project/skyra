@@ -13,6 +13,10 @@ SELECT guild_id, case_id, user_id, created_at, type, metadata FROM public.modera
 WHERE created_at IS NULL OR created_at < '2024-04-06 15:00';
 ALTER TABLE moderation_repair.backup ADD PRIMARY KEY (guild_id, case_id);
 
+-- Only for the lookups below, which are very slow without them. Dropped at the end.
+CREATE INDEX moderation_repair_case ON public.moderation (guild_id, case_id);
+CREATE INDEX moderation_repair_user ON public.moderation (guild_id, user_id, case_id);
+
 -- 1. Before v8 (2019-11-03), reverting a mute or warning set the "undo" bit on the original case.
 --    Restore only cases that are certainly originals: they saved roles or a duration, or they are the user's first case
 --    of that type, were followed by its undo case, and no case was deleted from the server before them.
@@ -31,13 +35,13 @@ FROM old
 WHERE m.guild_id = old.guild_id AND m.case_id = old.case_id AND old.metadata = 1
 	AND (old.duration IS NOT NULL OR coalesce(old.extra_data::text NOT IN ('null', '[]'), false)
 		OR (old.position = 1 AND old.next_metadata = 1 AND (
-			SELECT count(*) = old.case_id - min(p.case_id) + 1 FROM public.moderation p
+			SELECT min(p.case_id) <= 1 AND count(*) = old.case_id - min(p.case_id) + 1 FROM public.moderation p
 			WHERE p.guild_id = old.guild_id AND p.case_id <= old.case_id
 		)));
 
 -- 2. From May 2020 to April 2024 finished timed cases were never marked as finished. 16 = Completed.
---    Cases that still have a scheduled task are left alone, and so are mutes with no unmute after them: the user may
---    still be muted, and "/unmute" only gives back the roles saved in an unfinished mute.
+--    Cases that still have a scheduled task are left alone, and so are mutes that saved roles and have no unmute after
+--    them: the user may still be muted, and "/unmute" only gives back the roles saved in an unfinished mute.
 UPDATE public.moderation m
 SET metadata = m.metadata | 16
 WHERE m.duration > 0 AND m.metadata & 25 = 0
@@ -47,7 +51,7 @@ WHERE m.duration > 0 AND m.metadata & 25 = 0
 		SELECT 1 FROM public.schedule s
 		WHERE s.data->>'guildID' = m.guild_id AND s.data->>'caseID' = m.case_id::text
 	)
-	AND (m.type <> 2 OR EXISTS (
+	AND (m.type <> 2 OR coalesce(m.extra_data::text IN ('null', '[]'), true) OR EXISTS (
 		SELECT 1 FROM public.moderation u
 		WHERE u.guild_id = m.guild_id AND u.user_id = m.user_id AND u.type = 2 AND u.metadata & 1 = 1 AND u.case_id > m.case_id
 	));
@@ -56,6 +60,8 @@ WHERE m.duration > 0 AND m.metadata & 25 = 0
 --    but existing rows kept the old numbers. The last old-style case is from 13:14 and the first new one from 16:06.
 UPDATE public.moderation SET type = type - 1
 WHERE type >= 4 AND (created_at IS NULL OR created_at < '2024-04-06 15:00');
+
+DROP INDEX public.moderation_repair_case, public.moderation_repair_user;
 
 -- Keep only the rows that changed.
 DELETE FROM moderation_repair.backup b USING public.moderation m

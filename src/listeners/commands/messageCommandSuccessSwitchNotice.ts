@@ -20,6 +20,7 @@ const Replacements = new Map([
 	['restrictemoji', 'restrict emoji'],
 	['restrictreaction', 'restrict reaction'],
 	['restrictvoice', 'restrict voice'],
+	['setignorechannels', 'conf set'],
 	['setimagelogs', 'conf set'],
 	['setmemberaddlogs', 'conf set'],
 	['setmemberremovelogs', 'conf set'],
@@ -46,7 +47,6 @@ const Removed = new Set([
 	'manage-command-auto-delete',
 	'manage-command-channel',
 	'permissionnodes',
-	'setignorechannels',
 	'tictactoe',
 	'trivia',
 	'vote'

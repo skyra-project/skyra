@@ -10,7 +10,9 @@ export class UserSerializer extends Serializer<string> {
 	public isValid(value: string, { t, entry, entity }: Serializer.UpdateContext): Awaitable<boolean> {
 		// The saved commands may have been removed, they must not prevent others from being changed:
 		const saved = (entity[entry.property] as readonly string[]).includes(value);
-		if (!saved && !CommandMatcher.resolve(value)) throw t(LanguageKeys.Serializers.InvalidCommand, { name: entry.name });
+		// They are matched as they are saved, so names with a different case would do nothing:
+		const valid = saved || (CommandMatcher.resolve(value) !== null && CommandMatcher.matchesAnyCommand(value));
+		if (!valid) throw t(LanguageKeys.Serializers.InvalidCommand, { name: entry.name });
 		return true;
 	}
 

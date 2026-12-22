@@ -9,8 +9,8 @@ const Root = LanguageKeys.Commands.Moderation;
 	key: Root.ChatInputVoice,
 	defaultMemberPermissions: PermissionFlagsBits.MuteMembers,
 	entries: [
-		{ name: 'mute', key: Root.ChatInputVoiceMute, command: 'vmute', requiredMemberPermissions: PermissionFlagsBits.MuteMembers },
-		{ name: 'unmute', key: Root.ChatInputVoiceUnmute, command: 'vunmute', requiredMemberPermissions: PermissionFlagsBits.MuteMembers },
+		{ name: 'mute', key: Root.ChatInputVoiceMute, command: 'vmute' },
+		{ name: 'unmute', key: Root.ChatInputVoiceUnmute, command: 'vunmute' },
 		{ name: 'kick', key: Root.ChatInputVoiceKick, command: 'voicekick', requiredMemberPermissions: PermissionFlagsBits.MoveMembers }
 	]
 })

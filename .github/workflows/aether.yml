@@ -50,6 +50,7 @@ jobs:
 
   image:
     name: Build the image
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -578,9 +578,9 @@ impl Scene<'_> {
 			&settings.channels_ignore_all,
 		];
 		let Some(log) = settings.channels_logs_prune else { return };
-		if self.origin(event.channel_id, kept.first().map(|(_, message)| message), &lists).is_none() {
+		let Some(origin) = self.origin(event.channel_id, kept.first().map(|(_, message)| message), &lists) else {
 			return;
-		}
+		};
 		let mut ids = event.ids.clone();
 		ids.sort_unstable();
 		let messages = ids.iter().map(|id| {
@@ -595,8 +595,17 @@ impl Scene<'_> {
 		let text = cards::transcript(&name, &messages.collect::<Vec<_>>());
 
 		let mut card = cards::messages_deleted(event.channel_id, ids.len());
+		// What they said does not belong in a log that everyone may see.
+		let (log, file) = match settings.channels_logs_message_delete_nsfw {
+			Some(log) if origin.nsfw => (log, self.attach(log, &mut card, "messages.txt", text)),
+			None if origin.nsfw => {
+				card.facts.push(cards::AGE_RESTRICTED.to_owned());
+				(log, None)
+			}
+			_ => (log, self.attach(log, &mut card, "messages.txt", text)),
+		};
 		let entry = Entry {
-			files: self.attach(log, &mut card, "messages.txt", text).into_iter().collect(),
+			files: file.into_iter().collect(),
 			card,
 			cause: audit(&[AuditLogEventType::MessageBulkDelete], event.channel_id.get()),
 			at: OffsetDateTime::now_utc(),

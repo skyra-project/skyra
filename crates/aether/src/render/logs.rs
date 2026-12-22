@@ -26,6 +26,8 @@ use super::{
 
 /// How much of a text to show when it changed.
 const MAXIMUM_VALUE: usize = 300;
+/// Instead of the messages of an age-restricted channel.
+pub const AGE_RESTRICTED: &str = "The channel is age-restricted. I only show what was in it in the log for deleted messages of such channels, which isn't set.";
 /// Instead of a file with all of a long text.
 pub const NO_FILE: &str = "This doesn't show all of it. I attach the rest as a file if I have the **Attach Files** permission in this channel.";
 /// How long a difference can be before what stayed the same is left out.

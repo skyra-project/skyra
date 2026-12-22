@@ -1,4 +1,5 @@
 import { Events, Schedules } from '#lib/types';
+import { isMainClient } from '#utils/functions';
 import { ApplyOptions } from '@sapphire/decorators';
 import { Listener, Piece, Store } from '@sapphire/framework';
 import type { TFunction } from '@sapphire/plugin-i18next';
@@ -35,7 +36,7 @@ export class UserListener extends Listener {
 
 	private async initGuildCleanupTask() {
 		const { schedule } = this.container;
-		if (!schedule.queue.some((task) => task.taskId === Schedules.GuildCleanup)) {
+		if (isMainClient() && !schedule.queue.some((task) => task.taskId === Schedules.GuildCleanup)) {
 			await schedule.add(Schedules.GuildCleanup, '0 5 * * *', { data: null });
 		}
 	}

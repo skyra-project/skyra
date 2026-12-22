@@ -1,4 +1,5 @@
 import { deleteSettingsCached } from '#lib/database';
+import { isMainClient } from '#utils/functions';
 import { ApplyOptions } from '@sapphire/decorators';
 import { Listener } from '@sapphire/framework';
 import { GatewayDispatchEvents, type GatewayGuildDeleteDispatchData } from 'discord.js';
@@ -9,6 +10,8 @@ export class UserListener extends Listener {
 		if (data.unavailable) return;
 
 		deleteSettingsCached(data.id);
+
+		if (!isMainClient()) return;
 
 		// The data is deleted 30 days later, see the `guildCleanup` task:
 		const removedAt = new Date();

@@ -1,11 +1,15 @@
 import { deleteSettingsCached } from '#lib/database';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { days, minutes } from '#utils/common';
-import { envParseString } from '@skyra/env-utilities';
-import { removeEventSubscription } from '@skyra/twitch-helpers';
+import { isMainClient } from '#utils/functions';
+import { chunk, isNullishOrEmpty } from '@sapphire/utilities';
+import { envIsDefined, envParseString } from '@skyra/env-utilities';
+import { BaseUrlHelix, fetchBearer } from '@skyra/twitch-helpers';
 import { Status, type Snowflake } from 'discord.js';
 
 const RetentionTime = days(30);
+
+const ConfirmationKey = 'GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE';
 
 /**
  * How many guilds can be due without a confirmation. More than these may mean that something is wrong.
@@ -25,8 +29,8 @@ const DailyLimit = 2000;
  */
 export class UserTask extends Task {
 	public async run(): Promise<PartialResponseValue | null> {
-		// A development bot is in other guilds, so it would delete the data of all the others:
-		if (this.container.client.dev) return { type: ResponseType.Finished };
+		// Wait for the next day instead of removing the task, as it may be the main bot's:
+		if (!isMainClient()) return null;
 
 		// The cache is incomplete until all shards are ready:
 		if (!this.#isReady()) return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
@@ -38,26 +42,28 @@ export class UserTask extends Task {
 		// 1. Forget the removals of the guilds Skyra is in:
 		const removals = await prisma.guildRemoval.findMany({ orderBy: { removedAt: 'asc' } });
 		const returned = removals.filter((removal) => isPresent(removal.guildId)).map((removal) => removal.guildId);
-		if (returned.length) await prisma.guildRemoval.deleteMany({ where: { guildId: { in: returned } } });
+		// PostgreSQL supports up to 32,767 values per query:
+		for (const ids of chunk(returned, 10_000)) await prisma.guildRemoval.deleteMany({ where: { guildId: { in: ids } } });
 
 		// 2. Record the removals that were missed, for example because Skyra was offline:
 		const known = new Set(removals.map((removal) => removal.guildId));
 		const missed = (await this.#fetchStoredGuildIds()).filter((guildId) => !known.has(guildId) && !isPresent(guildId));
 		if (missed.length) {
 			const removedAt = new Date();
-			await prisma.guildRemoval.createMany({ data: missed.map((guildId) => ({ guildId, removedAt })), skipDuplicates: true });
+			for (const ids of chunk(missed, 10_000)) {
+				await prisma.guildRemoval.createMany({ data: ids.map((guildId) => ({ guildId, removedAt })), skipDuplicates: true });
+			}
 			logger.info(`[GUILD CLEANUP] Recorded ${missed.length} guilds, their data will be deleted in 30 days.`);
 		}
 
 		// 3. Delete the data of the guilds that were removed long ago:
 		const before = new Date(Date.now() - RetentionTime);
 		const due = removals.filter((removal) => removal.removedAt < before && !isPresent(removal.guildId));
-		const confirmedUntil = new Date(envParseString('GUILD_CLEANUP_CONFIRMED_UNTIL', ''));
-		// An invalid or missing date confirms nothing:
-		const unconfirmed = due.filter((removal) => !(removal.removedAt < confirmedUntil));
+		const confirmedBefore = this.#getConfirmedDate();
+		const unconfirmed = due.filter((removal) => removal.removedAt >= confirmedBefore);
 		if (unconfirmed.length > UnconfirmedLimit) {
 			throw new Error(
-				`Did not delete any guild, as ${unconfirmed.length} are due. If this is expected, set GUILD_CLEANUP_CONFIRMED_UNTIL to a date after they were recorded.`
+				`Did not delete any guild, as ${unconfirmed.length} are due. If this is expected, set ${ConfirmationKey} to a date after they were recorded.`
 			);
 		}
 
@@ -70,7 +76,23 @@ export class UserTask extends Task {
 		}
 
 		if (count) logger.info(`[GUILD CLEANUP] Deleted the data of ${count} guilds.`);
+
+		// 4. Remove the Twitch subscriptions that no guild uses anymore:
+		await this.#deleteUnusedTwitchSubscriptions();
 		return null;
+	}
+
+	/**
+	 * Gets the date before which all recorded removals are confirmed. It cannot be in the future, otherwise it would also
+	 * confirm the ones that are yet to be recorded.
+	 */
+	#getConfirmedDate() {
+		const value = process.env[ConfirmationKey];
+		if (isNullishOrEmpty(value)) return new Date(0);
+
+		const date = new Date(value);
+		if (date.getTime() <= Date.now()) return date;
+		throw new Error(`Did not delete any guild, as ${ConfirmationKey} is not a valid date in the past: ${value}`);
 	}
 
 	#isReady() {
@@ -85,7 +107,8 @@ export class UserTask extends Task {
 		while (true) {
 			const guilds = await this.container.client.guilds.fetch({ limit, after });
 			for (const guildId of guilds.keys()) guildIds.add(guildId);
-			if (guilds.size < limit) return guildIds;
+			// A page can be incomplete, so only an empty one is the last:
+			if (guilds.size === 0) return guildIds;
 
 			after = guilds.lastKey();
 		}
@@ -103,8 +126,6 @@ export class UserTask extends Task {
 
 	async #deleteGuild(guildId: Snowflake, before: Date) {
 		const { prisma, schedule } = this.container;
-		const subscriptions = await prisma.guildSubscription.findMany({ where: { guildId }, select: { subscriptionId: true } });
-
 		const deleted = await prisma.$transaction(
 			async (trx) => {
 				// If Skyra was invited back in the meantime, the removal no longer exists:
@@ -123,21 +144,40 @@ export class UserTask extends Task {
 
 		deleteSettingsCached(guildId);
 		schedule.forgetGuild(guildId);
-		for (const { subscriptionId } of subscriptions) await this.#deleteUnusedTwitchSubscription(subscriptionId);
 		return true;
 	}
 
-	async #deleteUnusedTwitchSubscription(id: number) {
-		const { logger, prisma } = this.container;
-		const subscription = await prisma.twitchSubscription.findFirst({ where: { id, guildSubscription: { none: {} } } });
-		if (!subscription) return;
+	async #deleteUnusedTwitchSubscriptions() {
+		if (!envIsDefined('TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'TWITCH_EVENT_SUB_SECRET')) return;
 
-		try {
-			await removeEventSubscription(subscription.subscriptionId);
-			await prisma.twitchSubscription.delete({ where: { id } });
-		} catch (error) {
-			// It has no data from the guild, so do not stop the cleanup:
-			logger.error(error);
+		const { logger, prisma } = this.container;
+		const where = { guildSubscription: { none: {} } };
+		for (const { id, subscriptionId } of await prisma.twitchSubscription.findMany({ where })) {
+			try {
+				await prisma.$transaction(
+					async (trx) => {
+						// If a guild started using it in the meantime, keep it. If Twitch fails, this is undone:
+						const { count } = await trx.twitchSubscription.deleteMany({ where: { id, ...where } });
+						if (count) await this.#deleteTwitchSubscription(subscriptionId);
+					},
+					{ timeout: minutes(1) }
+				);
+			} catch (error) {
+				logger.error(error);
+			}
 		}
+	}
+
+	/**
+	 * Deletes a subscription at Twitch. Unlike `removeEventSubscription`, this throws if the request fails.
+	 */
+	async #deleteTwitchSubscription(subscriptionId: string) {
+		const url = new URL(`${BaseUrlHelix}/eventsub/subscriptions`);
+		url.searchParams.append('id', subscriptionId);
+
+		const headers = { 'Client-ID': envParseString('TWITCH_CLIENT_ID'), Authorization: `Bearer ${await fetchBearer()}` };
+		const response = await fetch(url, { method: 'DELETE', headers });
+		// A 404 means that it was already deleted:
+		if (!response.ok && response.status !== 404) throw new Error(`Failed to delete a Twitch subscription: ${response.status}`);
 	}
 }

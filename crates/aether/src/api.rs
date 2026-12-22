@@ -237,7 +237,8 @@ struct AccessBody {
 	guild_ids: Vec<GuildId>,
 }
 
-/// Which of the guilds have Skyra, and whether the user may manage them.
+/// Which of the guilds have Skyra, and whether the user may manage them. `null`
+/// is that nobody knows it now: she is starting, or Discord does not answer.
 async fn get_access(
 	State(api): Shared,
 	Extension(user): Extension<UserId>,
@@ -254,14 +255,17 @@ async fn get_access(
 		}
 		let api = Arc::clone(&api);
 		access.spawn(async move {
-			// Discord is down for it, or she is still starting.
-			let is_known = api.bot.store.read(guild, |_| ()).is_some();
-			let can_manage = is_known
-				&& api.is_manager(guild, user).await.unwrap_or_else(|error| {
-					// The other servers still work.
-					tracing::warn!(%guild, error = format!("{error:#}"), "could not look up who manages a server");
-					false
-				});
+			let can_manage = if api.bot.store.read(guild, |_| ()).is_some() {
+				// The other servers still work.
+				api.is_manager(guild, user)
+					.await
+					.inspect_err(|error| {
+						tracing::warn!(%guild, error = format!("{error:#}"), "could not look up who manages a server");
+					})
+					.ok()
+			} else {
+				None
+			};
 			json!({ "id": guild, "canManage": can_manage })
 		});
 	}

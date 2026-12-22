@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
 	let application = http.current_user_application().await?.model().await?;
 	check_owner(&database, &application).await?;
 
-	let bot = Bot::new(me.id, http, database, config.twitch.take());
+	let bot = Bot::new(me.id, http, database, config.twitch.take(), config.api_proxy.as_deref());
 	if let Some(config) = &config.api {
 		let listener = TcpListener::bind(config.address).await.context("could not listen on API_ADDRESS")?;
 		let router = api::router(Arc::clone(&bot), config.secret.clone());

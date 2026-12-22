@@ -16,11 +16,17 @@ mod roles;
 mod slowmode;
 mod twitch;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use options::Options;
+use reqwest::{
+	StatusCode,
+	header::{CONTENT_TYPE, RETRY_AFTER, USER_AGENT},
+};
+use serde_json::Value;
 use time::OffsetDateTime;
+use tokio::time::{sleep, timeout};
 use twilight_model::{
 	application::{
 		command::{Command, CommandOptionChoice, CommandOptionChoiceValue, CommandType},
@@ -41,6 +47,10 @@ use crate::{
 	bot::Bot,
 	render::{commands as render, plain_card, shorten},
 };
+
+/// How long the first answer can take. Discord waits three seconds.
+const ANSWER: Duration = Duration::from_secs(5);
+const AGENT: &str = concat!("DiscordBot (https://github.com/skyra-project/skyra, ", env!("CARGO_PKG_VERSION"), ")");
 
 /// How long the buttons of a message work.
 const BUTTONS: time::Duration = time::Duration::minutes(15);
@@ -254,14 +264,41 @@ impl Invocation {
 	/// Changes the message that a button is on.
 	async fn update(&mut self, components: Vec<Component>) -> Result {
 		self.reply = Reply::Done;
-		let data = InteractionResponseData { components: Some(components), ..InteractionResponseData::default() };
+		let data = InteractionResponseData {
+			allowed_mentions: Some(AllowedMentions::default()),
+			components: Some(components),
+			..InteractionResponseData::default()
+		};
 		self.respond(InteractionResponseType::UpdateMessage, Some(data)).await
 	}
 
+	/// The first answer. The library would send them one at a time, although
+	/// Discord neither counts them nor waits for long.
 	async fn respond(&self, kind: InteractionResponseType, data: Option<InteractionResponseData>) -> Result {
-		let response = InteractionResponse { kind, data };
-		self.bot.http.interaction(self.application).create_response(self.id, &self.token, &response).await?;
-		Ok(())
+		let url = format!("{}/{}/{}/callback", self.bot.answers, self.id, self.token);
+		let body = serde_json::to_vec(&InteractionResponse { kind, data }).context("could not write an answer")?;
+		let respond = async {
+			loop {
+				let request =
+					self.bot.web.post(&url).header(USER_AGENT, AGENT).header(CONTENT_TYPE, "application/json");
+				// The address has the token.
+				let response = request.body(body.clone()).send().await.map_err(reqwest::Error::without_url)?;
+				let status = response.status();
+				if status == StatusCode::TOO_MANY_REQUESTS {
+					let wait =
+						response.headers().get(RETRY_AFTER).and_then(|wait| wait.to_str().ok()?.parse::<u64>().ok());
+					sleep(Duration::from_secs(wait.unwrap_or(1).max(1))).await;
+					continue;
+				}
+				if !status.is_success() {
+					let error = response.bytes().await.map_err(reqwest::Error::without_url)?;
+					let code = serde_json::from_slice::<Value>(&error).ok().and_then(|error| error["code"].as_u64());
+					bail!("Discord refused it: {status}, code {}", code.unwrap_or_default());
+				}
+				return Ok(());
+			}
+		};
+		Ok(timeout(ANSWER, respond).await.context("Discord did not take an answer in time")??)
 	}
 }
 

@@ -67,8 +67,11 @@ pub struct Bot {
 	pub started_at: OffsetDateTime,
 	pub me: Id<UserMarker>,
 	pub http: Client,
-	/// For everything that is not Discord's API.
+	/// For everything that is not Discord's API, and for the first answers to
+	/// commands.
 	pub web: reqwest::Client,
+	/// Where to send those answers.
+	pub answers: String,
 	/// `None` when Skyra is not connected to it.
 	pub twitch: Option<Twitch>,
 	pub database: Database,
@@ -97,7 +100,14 @@ pub struct Bot {
 }
 
 impl Bot {
-	pub fn new(me: Id<UserMarker>, http: Client, database: Database, twitch: Option<TwitchConfig>) -> Arc<Self> {
+	pub fn new(
+		me: Id<UserMarker>,
+		http: Client,
+		database: Database,
+		twitch: Option<TwitchConfig>,
+		api_proxy: Option<&str>,
+	) -> Arc<Self> {
+		let api = api_proxy.map_or_else(|| "https://discord.com".to_owned(), |proxy| format!("http://{proxy}"));
 		let web = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("TLS is set up");
 		let twitch = twitch.map(|config| Twitch::new(config, web.clone()));
 		Arc::new_cyclic(|bot: &Weak<Self>| {
@@ -113,6 +123,7 @@ impl Bot {
 				me,
 				http,
 				web,
+				answers: format!("{api}/api/v10/interactions"),
 				twitch,
 				database,
 				settings,

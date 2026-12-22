@@ -63,6 +63,7 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 	};
 	// Rounded up, so that something short does not turn it off.
 	let seconds = u16::try_from((length.whole_milliseconds() + 999) / 1000)?;
+	invocation.defer(false).await?;
 	bot.on_behalf(guild, AuditLogEventType::ChannelUpdate, channel.get(), invocation.user.id);
 	let reason = render::reason("Slowmode set", &invocation.user);
 	let request = bot.http.update_channel(channel).rate_limit_per_user(seconds).reason(&reason);

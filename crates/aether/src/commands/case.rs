@@ -57,6 +57,7 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 		Some("view") => {
 			let case = invocation.case(id()?).await?;
 			let show = show && case.kind != Some(CaseKind::Note);
+			invocation.defer(show).await?;
 			Answer::card(invocation.view(&case).await).public(show)
 		}
 		Some("list") => {
@@ -92,7 +93,9 @@ pub async fn press(invocation: &mut Invocation, id: &str, values: &[String]) -> 
 	match kind {
 		"open" => {
 			let id = values.first().context("a menu has no choice")?.parse()?;
-			let card = invocation.view(&invocation.case(id).await?).await;
+			let case = invocation.case(id).await?;
+			invocation.defer(false).await?;
+			let card = invocation.view(&case).await;
 			invocation.answer(Answer::card(card)).await
 		}
 		"list" => {
@@ -103,12 +106,13 @@ pub async fn press(invocation: &mut Invocation, id: &str, values: &[String]) -> 
 				is_pending: next()? == "1",
 				without_notes: next()? == "1",
 			};
+			invocation.defer_update().await?;
 			let name = match filter.user {
 				Some(user) => Some(invocation.bot.username(Some(user)).await),
 				None => None,
 			};
 			let card = invocation.list(filter, name, Some(page)).await?;
-			invocation.update(card).await
+			invocation.answer(Answer::card(card)).await
 		}
 		_ => Err(Failure::Told(render::expired())),
 	}

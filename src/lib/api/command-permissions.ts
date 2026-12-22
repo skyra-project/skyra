@@ -5,6 +5,7 @@ import type { SkyraCommand } from '#lib/structures';
 import { PermissionLevels } from '#lib/types';
 import { resolveOnErrorCodes } from '#utils/common';
 import { getChatInputCommandName } from '#utils/slash-commands';
+import { AsyncQueue } from '@sapphire/async-queue';
 import { container } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
 import {
@@ -47,8 +48,8 @@ export interface CommandPermissionProposal extends Omit<CommandPermissionChange,
 	 * differently: Discord always lets them use the command. When allowing, they're the denied roles whose members would get
 	 * in. When denying, they're the roles that Discord already allows.
 	 *
-	 * Users are here too when allowing, if they have the role and are only denied some subcommands, as Discord can't hold that
-	 * and they would get all of them.
+	 * Users are here too when allowing, if they have the role and are denied the command or some of its subcommands. Giving them
+	 * their own permission solves it, as it wins over their roles', but the changes can be made without it.
 	 *
 	 * Both include those who are denied all of Skyra in Discord, as a command's own permissions win over that.
 	 */
@@ -82,6 +83,7 @@ export interface CommandPermissionsResult {
 interface RegisteredCommand {
 	id: Snowflake;
 	name: string;
+	command: SkyraCommand;
 	/** The commands it runs, one for each subcommand in {@link ModerationGroupCommand}s. */
 	parts: { name: string; command: SkyraCommand }[];
 }
@@ -115,12 +117,12 @@ export function getRegisteredCommands(guildId: Snowflake): RegisteredCommand[] {
 
 		const name = getChatInputCommandName(command);
 		for (const id of [...registry.globalChatInputCommandIds, ...(registry.guildIdToChatInputCommandIds.get(guildId) ?? [])]) {
-			entries.push({ id, name: `/${name}`, parts });
+			entries.push({ id, name: `/${name}`, command, parts });
 		}
 
 		const contextMenuName = [...registry.contextMenuCommands].find((nameOrId) => !/^\d+$/.test(nameOrId));
 		for (const id of [...registry.globalContextMenuCommandIds, ...(registry.guildIdToContextMenuCommandIds.get(guildId) ?? [])]) {
-			entries.push({ id, name: contextMenuName!, parts });
+			entries.push({ id, name: contextMenuName!, command, parts });
 		}
 	}
 
@@ -208,7 +210,10 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 		proposals,
 		unchanged,
 		disabled: commands
-			.filter(({ parts }) => parts.some((part) => matchAny(settings.disabledCommands, part.command)))
+			// The command that holds the subcommands can be disabled too, apart from them:
+			.filter(({ command, parts }) =>
+				[command, ...parts.map((part) => part.command)].some((entry) => matchAny(settings.disabledCommands, entry))
+			)
 			.map((command) => command.name),
 		hasAdministratorRoles: settings.rolesAdmin.length > 0,
 		hasModeratorRoles: settings.rolesModerator.length > 0,
@@ -234,7 +239,7 @@ export async function applyCommandPermissions(guild: Guild, token: string, chang
 		}
 
 		try {
-			results.push({ command, status: await applyToCommand(guild, token, command, entries) });
+			results.push({ command, status: await runInQueue(`${guild.id}.${command}`, () => applyToCommand(guild, token, command, entries)) });
 		} catch (error) {
 			container.logger.error(`[COMMAND-PERMISSIONS] Failed to change ${command} in ${guild.id}:`, error);
 			results.push({ command, status: 'failed' });
@@ -243,6 +248,24 @@ export async function applyCommandPermissions(guild: Guild, token: string, chang
 	}
 
 	return results;
+}
+
+const queues = new Map<string, AsyncQueue>();
+
+/**
+ * Changes a command's permissions one request at a time, so none of them replaces the list another just wrote.
+ */
+async function runInQueue<T>(key: string, cb: () => Promise<T>): Promise<T> {
+	let queue = queues.get(key);
+	if (!queue) queues.set(key, (queue = new AsyncQueue()));
+
+	await queue.wait();
+	try {
+		return await cb();
+	} finally {
+		queue.shift();
+		if (queue.remaining === 0) queues.delete(key);
+	}
 }
 
 async function applyToCommand(
@@ -445,13 +468,13 @@ function getOverlaps(
 	if (!permission) return roles;
 
 	const users = targets.filter(
-		({ id, type, roles }) =>
-			type === ApplicationCommandPermissionType.User &&
-			roles.includes(target.id) &&
-			(isDeniedInSkyra(id) || isDeniedInApplication(id)) &&
-			// If the whole command is denied to them, they get their own permission, which wins over their roles':
-			getPermission(verdicts.get(id)) !== false &&
-			!permissions.some((entry) => entry.id === id)
+		(user) =>
+			user.type === ApplicationCommandPermissionType.User &&
+			user.roles.includes(target.id) &&
+			(isDeniedInSkyra(user.id) || isDeniedInApplication(user.id)) &&
+			// Their own permission wins over their roles', and if another role already lets them in, this one changes nothing:
+			!permissions.some((entry) => entry.id === user.id) &&
+			resolvePermission(guildId, user, permissions) !== true
 	);
 	return [...roles, ...users.map((user) => user.id)];
 }

@@ -1,3 +1,4 @@
+import { readSettings } from '#lib/database/settings/functions';
 import type { PermissionsNode, ReadonlyGuildData } from '#lib/database/settings/types';
 import { matchAny } from '#lib/database/utils/matchers/Command';
 import { ModerationGroupCommand } from '#lib/moderation/structures/ModerationGroupCommand';
@@ -23,6 +24,15 @@ import { createHash } from 'node:crypto';
 /** The most permissions Discord allows on a command, channels included. */
 export const MaximumCommandPermissions = 100;
 
+/**
+ * The commands that took the place of others, as `/mute` only points to `/timeout`. Permission nodes for the old ones say
+ * nothing about the new ones, so whether or not they apply to them is for the user to decide.
+ */
+const ReplacedCommands: ReadonlyMap<string, string> = new Map([
+	['timeout', 'mute'],
+	['untimeout', 'unmute']
+]);
+
 type RoleOrUser = ApplicationCommandPermissionType.Role | ApplicationCommandPermissionType.User;
 
 export interface CommandPermissionChange {
@@ -41,6 +51,8 @@ export interface CommandPermissionProposal extends Omit<CommandPermissionChange,
 	permission: boolean | null;
 	/** What Skyra's settings say about each subcommand, if they differ. */
 	subcommands: { name: string; permission: boolean | null }[] | null;
+	/** The command that the settings are for, if they say nothing about this one but do about the one it replaces. */
+	replaces: string | null;
 	/** What in Discord disagrees with the proposal: the command's own permissions, or the ones for all of Skyra. */
 	conflict: 'command' | 'application' | null;
 	/**
@@ -136,7 +148,8 @@ export function getRegisteredCommands(guildId: Snowflake): RegisteredCommand[] {
 export async function previewCommandPermissions(guild: Guild, settings: ReadonlyGuildData, viewer: GuildMember): Promise<CommandPermissionsPreview> {
 	const commands = getRegisteredCommands(guild.id);
 	const existing = await guild.commands.permissions.fetch({});
-	const application = existing.get(guild.client.application.id) ?? [];
+	const allApplication = existing.get(guild.client.application.id) ?? [];
+	const application = withoutChannels(allApplication);
 
 	// The users who can't use any of Skyra's commands matter too, as allowing one to a role of theirs would let them in:
 	const deniedUsers = application.filter((entry) => entry.type === ApplicationCommandPermissionType.User && !entry.permission);
@@ -160,23 +173,29 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 	const proposals: CommandPermissionProposal[] = [];
 	let unchanged = 0;
 	for (const command of commands) {
-		const permissions = existing.get(command.id) ?? [];
-		const version = getVersion(permissions, application);
+		const allPermissions = existing.get(command.id) ?? [];
+		const permissions = withoutChannels(allPermissions);
+		const version = getVersion(allPermissions, allApplication, settings, skyra);
+		const replaced = container.stores.get('commands').get(ReplacedCommands.get(command.command.name) ?? '') as SkyraCommand | undefined;
 		const verdicts = new Map<Snowflake, (Verdict | null)[]>();
+		// The same, but with what the settings say about the replaced command when they say nothing about this one:
+		const suggestions = new Map<Snowflake, (Verdict | null)[]>();
 		for (const target of targets) {
 			const member = members.find((member) => member.id === target.id);
-			verdicts.set(
-				target.id,
-				command.parts.map((part) => (member ? skyra.runUser(member, part.command) : skyra.runRole(target.id, part.command)))
-			);
+			const run = (command: SkyraCommand) => (member ? skyra.runUser(member, command) : skyra.runRole(target.id, command));
+			const verdict = command.parts.map((part) => run(part.command));
+			verdicts.set(target.id, verdict);
+			suggestions.set(target.id, replaced && verdict.every((part) => part === null) ? [run(replaced)] : verdict);
 		}
 
 		// What Discord has for a reason other than Skyra's settings, so an earlier run doesn't conflict with this one:
-		const foreign = permissions.filter((entry) => getPermission(verdicts.get(entry.id)) !== entry.permission);
+		const foreign = permissions.filter((entry) => getPermission(suggestions.get(entry.id)) !== entry.permission);
 
 		for (const target of targets) {
-			const parts = verdicts.get(target.id)!;
+			const parts = suggestions.get(target.id)!;
 			if (parts.every((part) => part === null)) continue;
+
+			const isReplacement = parts !== verdicts.get(target.id);
 
 			const permission = getPermission(parts);
 			const current = permissions.find((entry) => entry.id === target.id)?.permission ?? null;
@@ -197,8 +216,9 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 					permission === null
 						? command.parts.map((part, index) => ({ name: part.name, permission: parts[index]?.permission ?? null }))
 						: null,
+				replaces: isReplacement ? replaced!.name : null,
 				conflict: permission === null ? null : getConflict(guild.id, target, permission, foreign, application),
-				...getOverlaps(guild.id, skyra, target, targets, permissions, application, verdicts)
+				...getOverlaps(guild.id, skyra, target, targets, permissions, application, isReplacement ? suggestions : verdicts)
 			});
 		}
 	}
@@ -278,12 +298,15 @@ async function applyToCommand(
 	const existing = await guild.commands.permissions.fetch({});
 	const current = existing.get(command) ?? [];
 
-	// Somebody changed the permissions after the preview, so what the user agreed to may no longer be right:
-	const version = getVersion(current, existing.get(guild.client.application.id) ?? []);
+	// Somebody changed the permissions or Skyra's settings after the preview, so what the user agreed to may no longer be right:
+	const settings = await readSettings(guild);
+	const version = getVersion(current, existing.get(guild.client.application.id) ?? [], settings, new SkyraPermissions(guild, settings));
 	if (changes.some((change) => change.version !== version)) return 'outdated';
 
-	const permissions = new Map(current.map((entry) => [entry.id, entry]));
-	for (const { id, type, permission } of changes) permissions.set(id, { id, type, permission });
+	// A channel can have the same ID as everyone's role, see `withoutChannels`:
+	const getKey = ({ id, type }: Pick<ApplicationCommandPermissions, 'id' | 'type'>) => `${type}:${id}`;
+	const permissions = new Map(current.map((entry) => [getKey(entry), entry]));
+	for (const { id, type, permission } of changes) permissions.set(getKey({ id, type }), { id, type, permission });
 	if (permissions.size > MaximumCommandPermissions) return 'full';
 
 	try {
@@ -297,13 +320,30 @@ async function applyToCommand(
 }
 
 /**
- * Identifies everything in Discord that decides who can use a command: its own permissions and the ones for all of Skyra.
+ * Leaves out the permissions for channels, which aren't about who can use a command. In servers from before August 2017,
+ * the first channel has the same ID as the server, and so as everyone's role.
  */
-function getVersion(command: readonly ApplicationCommandPermissions[], application: readonly ApplicationCommandPermissions[]) {
+function withoutChannels(permissions: readonly ApplicationCommandPermissions[]) {
+	return permissions.filter((entry) => entry.type !== ApplicationCommandPermissionType.Channel);
+}
+
+/**
+ * Identifies everything that decides who can use a command: its own permissions in Discord, the ones for all of Skyra, and
+ * the settings the proposals are made from.
+ */
+function getVersion(
+	command: readonly ApplicationCommandPermissions[],
+	application: readonly ApplicationCommandPermissions[],
+	settings: ReadonlyGuildData,
+	skyra: SkyraPermissions
+) {
+	const { rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers } = settings;
 	const serialize = (permissions: readonly ApplicationCommandPermissions[]) =>
 		permissions.map(({ id, type, permission }) => `${type}:${id}:${permission}`).sort();
 	return createHash('sha256')
-		.update(JSON.stringify([serialize(command), serialize(application)]))
+		.update(
+			JSON.stringify([serialize(command), serialize(application), rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers, skyra.roles])
+		)
 		.digest('base64url');
 }
 

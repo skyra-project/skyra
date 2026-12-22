@@ -15,12 +15,13 @@ mod moderation;
 mod names;
 mod render;
 mod roles;
+mod server;
 mod settings;
 mod snapshot;
 mod timed;
 mod twitch;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use aether_db::{Database, Owner};
 use anyhow::{Context, Result, bail, ensure};
@@ -34,6 +35,11 @@ use twilight_model::{
 	id::{Id, marker::ApplicationMarker},
 	oauth::Application,
 };
+
+/// How long a request of the website can take. Skyra may have to wait for Discord.
+const API_LIMIT: Duration = Duration::from_secs(60);
+/// How long a message of Twitch can take. She answers before she does anything.
+const TWITCH_LIMIT: Duration = Duration::from_secs(10);
 
 /// Runs the bot, changes the database with `aether migrate`, gives its data to
 /// an application with `aether adopt <application ID>`, or tells Discord about
@@ -69,12 +75,12 @@ async fn main() -> Result<()> {
 	if let Some(config) = &config.api {
 		let listener = TcpListener::bind(config.address).await.context("could not listen on API_ADDRESS")?;
 		let router = api::router(Arc::clone(&bot), config.secret.clone());
-		tokio::spawn(async move { axum::serve(listener, router).await });
+		tokio::spawn(server::serve(listener, router, API_LIMIT));
 	}
 	if let Some(address) = config.twitch_address {
 		let listener = TcpListener::bind(address).await.context("could not listen on TWITCH_EVENT_SUB_ADDRESS")?;
 		let router = twitch::router(Arc::clone(&bot));
-		tokio::spawn(async move { axum::serve(listener, router).await });
+		tokio::spawn(server::serve(listener, router, TWITCH_LIMIT));
 	}
 	gateway::run(bot, &config, shutdown()).await
 }

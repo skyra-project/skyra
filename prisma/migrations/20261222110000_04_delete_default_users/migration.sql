@@ -1,17 +1,23 @@
 -- Deletes the users that only have the default setting, as Skyra treats a missing user the same way.
--- This cannot be undone: take a backup first.
-BEGIN;
-LOCK TABLE public."user" IN SHARE ROW EXCLUSIVE MODE;
-
+-- This cannot be undone: take a backup first, stop the bot, and set how many users you expect to delete:
+-- ALTER DATABASE skyra SET skyra.expected_default_users = '<number>';
+-- The deleted data stays in the files on disk until `VACUUM FULL ANALYZE` runs afterwards.
 DO $$
 DECLARE
+	expected bigint := nullif(current_setting('skyra.expected_default_users', true), '')::bigint;
 	needed bigint;
 	unneeded bigint;
 	deleted bigint;
 	remaining bigint;
 BEGIN
+	LOCK TABLE public."user" IN SHARE ROW EXCLUSIVE MODE;
 	SELECT count(*) FILTER (WHERE NOT moderation_dm), count(*) FILTER (WHERE moderation_dm) INTO needed, unneeded FROM public."user";
 	RAISE NOTICE 'Users: % to keep, % to delete', needed, unneeded;
+
+	-- A database without them needs no setting. The margin allows for changes since they were counted.
+	IF unneeded NOT BETWEEN coalesce(expected, 0) * 0.95 AND coalesce(expected, 0) * 1.05 THEN
+		RAISE EXCEPTION 'Found % default users to delete, but skyra.expected_default_users is %', unneeded, coalesce(expected::text, 'not set');
+	END IF;
 
 	DELETE FROM public."user" WHERE moderation_dm;
 	GET DIAGNOSTICS deleted = ROW_COUNT;
@@ -21,4 +27,3 @@ BEGIN
 		RAISE EXCEPTION 'Expected to delete % and keep %, but deleted % and kept %', unneeded, needed, deleted, remaining;
 	END IF;
 END $$;
-COMMIT;

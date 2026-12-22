@@ -4,14 +4,14 @@ import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { Urls } from '#utils/constants';
 import { getSnipedMessage } from '#utils/functions';
-import { CommandRemovalDate } from '#utils/slash-commands';
+import { getMessageCommandRemovalDate } from '#utils/slash-commands';
 import { getColor, getContent, getFullEmbedAuthor, getImages, setMultipleEmbedImages } from '#utils/util';
 import { EmbedBuilder, chatInputApplicationCommandMention } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { ApplicationCommandRegistry, CommandOptionsRunTypeEnum } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
-import { InteractionContextType, MessageFlags, PermissionFlagsBits, TimestampStyles, time, type GuildTextBasedChannel } from 'discord.js';
+import { InteractionContextType, MessageFlags, PermissionFlagsBits, type GuildTextBasedChannel } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Snipe;
 
@@ -70,7 +70,8 @@ export class UserCommand extends SkyraCommand {
 		return interaction.reply({ content: notice, embeds, flags: MessageFlags.Ephemeral });
 	}
 
+	/** `/snipe` goes away on the same day as message commands. */
 	#getRemovalNotice(t: TFunction) {
-		return t(Root.RemovalNotice, { date: time(CommandRemovalDate, TimestampStyles.LongDate) });
+		return t(Root.RemovalNotice, { date: getMessageCommandRemovalDate() });
 	}
 }

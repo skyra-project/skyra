@@ -607,7 +607,7 @@ impl Bot {
 			return Ok(if lift { ban.is_none() } else { ban == Some(Banned::BySkyra) });
 		}
 		let Some(member) = self.member(guild, user).await? else {
-			return Ok(lift || *action == Action::Kick || self.is_logged(request, roles, since).await?);
+			return Ok(lift || *action == Action::Kick || self.is_still_logged(request, roles, since).await?);
 		};
 		let holds = || roles.iter().any(|role| member.roles.contains(role));
 		Ok(match action {
@@ -648,6 +648,22 @@ impl Bot {
 
 	/// Whether the audit log says that Skyra did it.
 	async fn is_logged(&self, request: &Request, roles: &[RoleId], since: OffsetDateTime) -> Result<bool> {
+		self.look_up(request, roles, since, false).await
+	}
+
+	/// Whether the audit log says that Skyra did it, and that nobody undid it
+	/// since.
+	async fn is_still_logged(&self, request: &Request, roles: &[RoleId], since: OffsetDateTime) -> Result<bool> {
+		self.look_up(request, roles, since, true).await
+	}
+
+	async fn look_up(
+		&self,
+		request: &Request,
+		roles: &[RoleId],
+		since: OffsetDateTime,
+		must_last: bool,
+	) -> Result<bool> {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		let role = roles.first().copied();
 		let update = AuditLogEventType::MemberUpdate;
@@ -663,6 +679,7 @@ impl Bot {
 			}
 		};
 		let is_given = matches!(action, Action::RoleRemove(_)) == lift;
+		let mut is_undone = None;
 		// The clocks may differ a little.
 		let is_logged = self.is_in_audit_log(guild, user, kind, since - Duration::MINUTE, |entry| {
 			let is_same = match &change {
@@ -673,10 +690,25 @@ impl Bot {
 				}
 				None => true,
 			};
+			// The newest entry about it comes first, and says how it is now.
+			if must_last && is_undone.is_none() {
+				let is_opposite = match &change {
+					Some((key, Some(_))) => entry.has(key) && !is_same,
+					Some((key, None)) => entry.has_new(key, &Value::Null),
+					None => role.is_some_and(|role| entry.has_role(role, !is_given)),
+				};
+				if is_opposite {
+					is_undone = Some(true);
+					return true;
+				}
+				if is_same {
+					is_undone = Some(false);
+				}
+			}
 			entry.user_id == Some(self.me) && is_same
 		});
 		// Without the audit log, it more likely did not happen.
-		Ok(is_logged.await?.unwrap_or(false))
+		Ok(is_logged.await?.unwrap_or(false) && is_undone != Some(true))
 	}
 
 	/// `None` when the user is not in the guild.

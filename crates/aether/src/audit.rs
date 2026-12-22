@@ -84,7 +84,7 @@ impl Bot {
 		user: Id<UserMarker>,
 		kind: AuditLogEventType,
 		since: OffsetDateTime,
-		is_wanted: impl Fn(&Entry) -> bool,
+		mut is_wanted: impl FnMut(&Entry) -> bool,
 	) -> Result<Option<bool>, ModerationError> {
 		if !self.has_permission(guild, Permissions::VIEW_AUDIT_LOG) {
 			return Ok(None);

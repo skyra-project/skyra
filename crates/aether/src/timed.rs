@@ -92,6 +92,8 @@ async fn run_due<T, K, R, F>(
 	let mut tick = interval(TICK);
 	tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 	let (mut tasks, mut running) = (JoinSet::new(), HashSet::new());
+	// What the last rounds started. If it is due again, that did not work.
+	let mut seen = HashSet::new();
 	loop {
 		tick.tick().await;
 		while let Some(done) = tasks.try_join_next() {
@@ -104,10 +106,13 @@ async fn run_due<T, K, R, F>(
 		let limit = BATCH + i64::try_from(running.len()).unwrap_or(0);
 		match read(Arc::clone(&bot), limit).await {
 			Ok(due) => {
-				let known = running.len();
+				let mut started = HashSet::new();
+				let mut has_new = false;
 				for item in due {
 					let key = key(&item);
 					if running.insert(key.clone()) {
+						has_new |= !seen.contains(&key);
+						started.insert(key.clone());
 						let task = run(Arc::clone(&bot), item);
 						tasks.spawn(async move {
 							task.await;
@@ -116,8 +121,11 @@ async fn run_due<T, K, R, F>(
 					}
 				}
 				// There may be more, such as those of guilds that Skyra left.
-				if running.len() - known >= BATCH as usize {
+				if has_new && started.len() >= BATCH as usize {
 					tick.reset_after(StdDuration::from_millis(100));
+					seen.extend(started);
+				} else {
+					seen = started;
 				}
 			}
 			Err(error) => tracing::error!(%error, "{problem}"),

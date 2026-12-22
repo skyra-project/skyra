@@ -207,7 +207,8 @@ impl Bot {
 			}
 			return self.unlock_inherited(place, channel, category.as_ref(), index, &mut saved.others, order).await;
 		}
-		let locked = match (&target, saved.current.as_ref().map(|saved| saved.lockdown.locked)) {
+		let current = saved.current.map(|saved| saved.lockdown);
+		let locked = match (&target, current.as_ref().map(|lockdown| lockdown.locked)) {
 			(Target::Channel(channel), Some(_)) if !channel.kind.is_thread() && unknown == Unknown::Unlock => {
 				return Err(LockdownError::Changed);
 			}
@@ -232,8 +233,7 @@ impl Bot {
 			}
 		};
 		self.credit(place, order.by);
-		let mut lockdown = Lockdown::new(place.guild, order.by, locked);
-		lockdown.synced_channel_ids = saved.current.and_then(|saved| saved.lockdown.synced_channel_ids);
+		let lockdown = current.unwrap_or_else(|| Lockdown::new(place.guild, order.by, locked));
 		let undone = self.undo(place.guild, &target, &lockdown, &mut saved.others, order.reason).await?;
 		for row in saved.rows {
 			self.database.delete_task(row).await?;
@@ -729,12 +729,64 @@ impl Bot {
 				Err(LockdownError::Gone) => {}
 				Err(error @ (LockdownError::Forbidden | LockdownError::Discord(_))) if !error.is_unclear() => {
 					tracing::debug!(%guild, channel = %child.channel.id, %error, "could not unlock a channel of a category");
-					undone.failed.push(child.channel.id);
+					// Discord unlocked the others with the category, so only locking them
+					// again failed.
+					if !child.is_synced {
+						undone.failed.push(child.channel.id);
+					}
 				}
 				Err(error) => return Err(error),
 			}
 		}
+		if has_role {
+			for channel in &undone.failed {
+				self.keep_locked(*channel, lockdown, others).await?;
+			}
+		}
 		Ok(undone)
+	}
+
+	/// Leaves what is left of a category's lockdown to one of the channel, for a
+	/// moderator to end. Discord would most likely refuse it again.
+	async fn keep_locked(
+		&self,
+		channel: ChannelId,
+		category: &Lockdown,
+		others: &mut [SavedLockdown],
+	) -> Result<(), aether_db::Error> {
+		let mut kept = category.clone();
+		kept.synced_channel_ids = None;
+		let Locked::Channel {
+			channel_id,
+			role_id,
+			permissions_applied: applied,
+			permissions_original_allow: original_allow,
+			permissions_original_deny: original_deny,
+			granted_access: access,
+		} = &mut kept.locked
+		else {
+			return Ok(());
+		};
+		*channel_id = channel;
+		let Some(own) = lockdown_of(others, channel, *role_id) else {
+			return self.database.save_lockdown(&kept, None, &[]).await.map(drop);
+		};
+		let SavedLockdown { id, lockdown, .. } = &mut others[own];
+		if let Locked::Channel {
+			permissions_applied,
+			permissions_original_allow,
+			permissions_original_deny,
+			granted_access,
+			..
+		} = &mut lockdown.locked
+		{
+			let missing = *applied - *permissions_applied;
+			*permissions_applied |= missing;
+			*permissions_original_allow |= missing & *original_allow;
+			*permissions_original_deny |= missing & *original_deny;
+			*granted_access |= *access;
+		}
+		self.database.update_lockdown(*id, lockdown).await
 	}
 
 	/// Leaves a channel to its own lockdown, which is `others[own]`, when the one

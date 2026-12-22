@@ -11,7 +11,7 @@ use twilight_model::{
 
 use super::{
 	at,
-	commands::{TICK, button, lacks, not_ready, refusal, row},
+	commands::{CROSS, TICK, button, lacks, not_ready, refusal, row},
 	permissions::names,
 	text,
 };
@@ -61,7 +61,9 @@ pub fn unlocked(place: Place, failed: &[Id<ChannelMarker>]) -> String {
 	let channels =
 		failed.iter().take(MOST_CHANNELS).map(|channel| format!("<#{channel}>")).collect::<Vec<_>>().join(", ");
 	let more = if failed.len() > MOST_CHANNELS { ", …" } else { "" };
-	format!("{unlocked}\n-# Discord didn't let me unlock these channels, so check their permissions: {channels}{more}")
+	format!(
+		"{unlocked}\n{CROSS} Discord didn't let me unlock these channels, so they're still locked: {channels}{more}\n-# Check my permissions there, then unlock each of them."
+	)
 }
 
 pub fn role_not_below_yours() -> String {

@@ -24,6 +24,9 @@ export class UserTask extends Task {
 			if (error instanceof DiscordAPIError && UnknownErrors.includes(error.code)) return { type: ResponseType.Finished };
 
 			this.container.logger.error(getLogPrefix(this), error);
+			// Run it again on the next check. Rescheduling writes to the database, which may be what failed:
+			if (!(error instanceof DiscordAPIError)) return { type: ResponseType.Ignore };
+
 			// Keep the data, so that a moderator can still unlock it once the permissions are fixed:
 			return { type: ResponseType.Update, value: LockdownNever };
 		}

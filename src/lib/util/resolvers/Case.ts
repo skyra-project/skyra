@@ -10,7 +10,9 @@ export async function resolveCaseId(parameter: string, t: TFunction, guild: Guil
 	const moderation = getModeration(guild);
 	const maximum = await moderation.getCurrentId();
 	// The entries imported in September 2018 start at 0, so 0 is also the latest ID in servers with a single one:
-	if (maximum === 0 && (await moderation.fetch(0)) === null) return err(new UserError({ identifier: LanguageKeys.Arguments.CaseNoEntries }));
+	if (maximum === 0 && (await moderation.fetch(0)) === null) {
+		return err(new UserError({ identifier: LanguageKeys.Arguments.CaseNoEntries, context: { parameter } }));
+	}
 
 	if (t(LanguageKeys.Arguments.CaseLatestOptions).includes(parameter)) return ok(maximum);
 	return Resolvers.resolveInteger(parameter, { minimum: 0, maximum }) //

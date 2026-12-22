@@ -18,7 +18,7 @@ use twilight_model::{
 	guild::Permissions,
 	id::{
 		Id,
-		marker::{GuildMarker, RoleMarker, UserMarker},
+		marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
 	},
 };
 
@@ -82,6 +82,8 @@ pub struct Bot {
 	pub lockdowns: Locks<Id<GuildMarker>>,
 	/// The guilds whose members are being renamed.
 	pub dehoisting: Mutex<HashSet<Id<GuildMarker>>>,
+	/// The channels that have a notice about reaction roles right now.
+	pub notices: Mutex<HashSet<Id<ChannelMarker>>>,
 	/// What a stopping process waits for.
 	pub tasks: TaskTracker,
 	/// By shard number. Empty until the shards start.
@@ -121,6 +123,7 @@ impl Bot {
 				targets: Targets::default(),
 				lockdowns: Locks::default(),
 				dehoisting: Mutex::default(),
+				notices: Mutex::default(),
 				tasks: TaskTracker::new(),
 				shards: OnceLock::new(),
 				arriving: Mutex::default(),

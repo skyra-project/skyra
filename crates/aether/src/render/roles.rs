@@ -32,6 +32,13 @@ pub fn setup_reason(user: &User) -> String {
 	format!("Restriction role set up by {} ({})", user.name, user.id)
 }
 
+pub fn cannot_react(user: Id<UserMarker>) -> String {
+	refusal(
+		&format!("<@{user}>, I'm not allowed to give you the role of that reaction."),
+		"A moderator can fix this: I need the **Manage Roles** permission, and my highest role has to be above it.",
+	)
+}
+
 pub(super) fn roles(roles: &[Id<RoleMarker>]) -> String {
 	let mut shown = String::new();
 	for (index, role) in roles.iter().enumerate() {

@@ -331,14 +331,17 @@ impl Bot {
 		let (bot, channel, user) = (Arc::clone(self), scene.channel, scene.user);
 		let lifetime = StdDuration::from_secs(if scene.reaction.is_some() { 15 } else { 60 });
 		// A stopping process does not wait for this one.
-		tokio::spawn(async move {
-			let mentions = AllowedMentions { users: vec![user], ..AllowedMentions::default() };
-			let request = bot.http.create_message(channel).content(&text).allowed_mentions(Some(&mentions));
-			let Ok(response) = request.await else { return };
-			let Ok(message) = response.model().await else { return };
-			tokio::time::sleep(lifetime).await;
-			_ = bot.http.delete_message(channel, message.id).await;
-		});
+		tokio::spawn(async move { bot.post_for(channel, &text, user, lifetime).await });
+	}
+
+	/// Tells someone something in a channel, and deletes it after a while.
+	pub async fn post_for(&self, channel: Id<ChannelMarker>, text: &str, user: Id<UserMarker>, lifetime: StdDuration) {
+		let mentions = AllowedMentions { users: vec![user], ..AllowedMentions::default() };
+		let request = self.http.create_message(channel).content(text).allowed_mentions(Some(&mentions));
+		let Ok(response) = request.await else { return };
+		let Ok(message) = response.model().await else { return };
+		tokio::time::sleep(lifetime).await;
+		_ = self.http.delete_message(channel, message.id).await;
 	}
 
 	async fn log_infractions(

@@ -1,7 +1,7 @@
 //! Roles that Skyra gives when members react to a message, and the roles of the
 //! restrictions.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use aether_db::GuildSettings;
 use aether_store::Guild;
@@ -34,6 +34,8 @@ type UserId = Id<UserMarker>;
 
 /// The most roles that a guild can have.
 const MAXIMUM_ROLES: usize = 250;
+/// How long the notice about a role that Skyra may not give stays.
+const NOTICE_LIFETIME: Duration = Duration::from_secs(30);
 
 impl Bot {
 	/// Gives or takes the role of a reaction on another task. Called on the
@@ -52,8 +54,24 @@ impl Bot {
 			match bot.set_reaction_role(guild, &reaction, is_added).await {
 				// Someone who leaves loses their reactions' roles anyway.
 				Ok(()) | Err(ModerationError::NotMember) => {}
+				Err(ModerationError::Forbidden) if is_added => bot.explain_reaction(&reaction),
 				Err(error) => tracing::warn!(%guild, %error, "could not change the role of a reaction"),
 			}
+		});
+	}
+
+	/// Tells the member that Skyra may not give the role, for a moment.
+	fn explain_reaction(self: &Arc<Self>, reaction: &GatewayReaction) {
+		let (channel, user) = (reaction.channel_id, reaction.user_id);
+		// One is enough when many react.
+		if !self.notices.lock().insert(channel) {
+			return;
+		}
+		let bot = Arc::clone(self);
+		// A stopping process does not wait for this one.
+		tokio::spawn(async move {
+			bot.post_for(channel, &render::cannot_react(user), user, NOTICE_LIFETIME).await;
+			bot.notices.lock().remove(&channel);
 		});
 	}
 

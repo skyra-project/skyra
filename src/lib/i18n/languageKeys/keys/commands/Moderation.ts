@@ -269,4 +269,5 @@ export const PruneFilterLinks = T('commands/moderation:pruneFilterLinks');
 export const PruneFilterSkyra = T('commands/moderation:pruneFilterSkyra');
 export const PruneBeforeAndAfter = T('commands/moderation:pruneBeforeAndAfter');
 export const PruneInvalidMessage = T('commands/moderation:pruneInvalidMessage');
+export const PruneMessageNotFound = T('commands/moderation:pruneMessageNotFound');
 export const PruneOtherChannel = T('commands/moderation:pruneOtherChannel');

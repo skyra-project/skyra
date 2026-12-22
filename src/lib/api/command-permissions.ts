@@ -20,6 +20,7 @@ import {
 	type Snowflake
 } from 'discord.js';
 import { createHash } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 
 /** The most permissions Discord allows on a command, channels included. */
 export const MaximumCommandPermissions = 100;
@@ -74,14 +75,16 @@ export interface CommandPermissionProposal extends Omit<CommandPermissionChange,
 }
 
 export interface CommandPermissionsPreview {
-	/** The registered commands, with how many permissions each has in Discord, and the command each took the place of. */
-	commands: { id: Snowflake; name: string; size: number; replaces: string | null }[];
+	/** The registered commands, with the command each took the place of. */
+	commands: { id: Snowflake; name: string; replaces: string | null }[];
 	users: { id: Snowflake; name: string }[];
 	/** The names of the users who have permission nodes but aren't in the server, so they have no proposals. */
 	absentUsers: string[];
 	proposals: CommandPermissionProposal[];
 	/** The amount of permissions that Discord already has as Skyra's settings say. */
 	unchanged: number;
+	/** The names of the commands that were left out, as they'd have more permissions than Discord allows. */
+	oversized: string[];
 	/** The names of the commands that are disabled in the server's settings. */
 	disabled: string[];
 	/** Whether or not there are administrator roles, as Skyra uses Manage Server when there are none. */
@@ -166,6 +169,8 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 	);
 
 	const skyra = new SkyraPermissions(guild, settings);
+	const settingsVersion = getSettingsVersion(settings, skyra);
+	const membersById = new Map(members.map((member) => [member.id, member]));
 	const targets: Target[] = [
 		...skyra.roles.map((id) => ({ id, type: ApplicationCommandPermissionType.Role as const, roles: [] })),
 		...members.map((member) => ({
@@ -176,36 +181,48 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 	];
 
 	const proposals: CommandPermissionProposal[] = [];
+	const oversized: string[] = [];
 	let unchanged = 0;
 	for (const command of commands) {
+		// Some servers have a lot of roles, so the bot gets to do something else between commands:
+		await setImmediate();
+
 		const allPermissions = existing.get(command.id) ?? [];
 		const permissions = withoutChannels(allPermissions);
-		const version = getVersion(allPermissions, allApplication, settings, skyra);
+		const version = getVersion(allPermissions, allApplication, settingsVersion);
 		const replaced = container.stores.get('commands').get(ReplacedCommands.get(command.command.name) ?? '') as SkyraCommand | undefined;
 		const verdicts = new Map<Snowflake, (Verdict | null)[]>();
 		const replacements = new Set<Snowflake>();
 		for (const target of targets) {
-			const member = members.find((member) => member.id === target.id);
+			const member = membersById.get(target.id);
 			const run = (command: SkyraCommand) => (member ? skyra.runUser(member, command) : skyra.runRole(target.id, command));
 			const parts = command.parts.map((part) => run(part.command));
 			// If a node for this one already applies to them, from everyone or from one of their roles, there's nothing to suggest:
-			const isCovered = [guild.id, ...target.roles].some((id) => skyra.runRole(id, command.command)?.source === Source.Node);
-			const replacement = replaced && !isCovered ? getReplacement(parts[0], run(replaced)) : null;
+			const isCovered = () => [guild.id, ...target.roles].some((id) => skyra.runRole(id, command.command)?.source === Source.Node);
+			const replacement = replaced && !isCovered() ? getReplacement(parts[0], run(replaced)) : null;
 			if (replacement) replacements.add(target.id);
 			verdicts.set(target.id, replacement ? [replacement] : parts);
+		}
+
+		const current = new Map(permissions.map((entry) => [entry.id, entry.permission]));
+		const added = targets.filter(({ id }) => !current.has(id) && verdicts.get(id)!.some((verdict) => verdict !== null));
+		if (allPermissions.length + added.length > MaximumCommandPermissions) {
+			oversized.push(command.name);
+			continue;
 		}
 
 		// What Discord has for a reason other than Skyra's settings, so an earlier run doesn't conflict with this one:
 		const foreign = permissions.filter((entry) => getPermission(verdicts.get(entry.id)) !== entry.permission);
 
+		const getOverlaps = createOverlapResolver(guild.id, skyra, targets, permissions, application, verdicts, replacements);
 		for (const target of targets) {
 			const parts = verdicts.get(target.id)!;
 			if (parts.every((part) => part === null)) continue;
 
 			const permission = getPermission(parts);
-			const current = permissions.find((entry) => entry.id === target.id)?.permission ?? null;
+			const existingPermission = current.get(target.id) ?? null;
 			// If the subcommands differ, whatever Discord has was already chosen by somebody:
-			if (current !== null && (permission === null || permission === current)) {
+			if (existingPermission !== null && (permission === null || permission === existingPermission)) {
 				++unchanged;
 				continue;
 			}
@@ -215,7 +232,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 				id: target.id,
 				type: target.type,
 				version,
-				current,
+				current: existingPermission,
 				permission,
 				subcommands:
 					permission === null
@@ -223,22 +240,18 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 						: null,
 				replaces: replacements.has(target.id) ? replaced!.name : null,
 				conflict: permission === null ? null : getConflict(guild.id, target, permission, foreign, application),
-				...getOverlaps(guild.id, skyra, target, targets, permissions, application, verdicts, replacements)
+				...getOverlaps(target)
 			});
 		}
 	}
 
 	return {
-		commands: commands.map(({ id, name, command }) => ({
-			id,
-			name,
-			size: existing.get(id)?.length ?? 0,
-			replaces: ReplacedCommands.get(command.name) ?? null
-		})),
+		commands: commands.map(({ id, name, command }) => ({ id, name, replaces: ReplacedCommands.get(command.name) ?? null })),
 		users: members.map((member) => ({ id: member.id, name: member.displayName })),
 		absentUsers,
 		proposals,
 		unchanged,
+		oversized,
 		disabled: commands
 			// The command that holds the subcommands can be disabled too, apart from them:
 			.filter(({ command, parts }) =>
@@ -310,7 +323,11 @@ async function applyToCommand(
 
 	// Somebody changed the permissions or Skyra's settings after the preview, so what the user agreed to may no longer be right:
 	const settings = await readSettings(guild);
-	const version = getVersion(current, existing.get(guild.client.application.id) ?? [], settings, new SkyraPermissions(guild, settings));
+	const version = getVersion(
+		current,
+		existing.get(guild.client.application.id) ?? [],
+		getSettingsVersion(settings, new SkyraPermissions(guild, settings))
+	);
 	if (changes.some((change) => change.version !== version)) return 'outdated';
 
 	// A channel can have the same ID as everyone's role, see `withoutChannels`:
@@ -339,22 +356,20 @@ function withoutChannels(permissions: readonly ApplicationCommandPermissions[]) 
 
 /**
  * Identifies everything that decides who can use a command: its own permissions in Discord, the ones for all of Skyra, and
- * the settings the proposals are made from.
+ * the settings the proposals are made from, from {@link getSettingsVersion}.
  */
-function getVersion(
-	command: readonly ApplicationCommandPermissions[],
-	application: readonly ApplicationCommandPermissions[],
-	settings: ReadonlyGuildData,
-	skyra: SkyraPermissions
-) {
-	const { rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers } = settings;
+function getVersion(command: readonly ApplicationCommandPermissions[], application: readonly ApplicationCommandPermissions[], settings: string) {
 	const serialize = (permissions: readonly ApplicationCommandPermissions[]) =>
 		permissions.map(({ id, type, permission }) => `${type}:${id}:${permission}`).sort();
-	return createHash('sha256')
-		.update(
-			JSON.stringify([serialize(command), serialize(application), rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers, skyra.roles])
-		)
-		.digest('base64url');
+	return hash([serialize(command), serialize(application), settings]);
+}
+
+function getSettingsVersion({ rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers }: ReadonlyGuildData, skyra: SkyraPermissions) {
+	return hash([rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers, skyra.roles]);
+}
+
+function hash(value: unknown) {
+	return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 }
 
 async function fetchUserName(guild: Guild, id: Snowflake) {
@@ -375,6 +390,8 @@ class SkyraPermissions {
 	readonly #guildId: Snowflake;
 	readonly #settings: ReadonlyGuildData;
 	readonly #nodes: ReadonlyMap<Snowflake, PermissionsNode>;
+	readonly #positions: ReadonlyMap<Snowflake, number>;
+	readonly #deniedToRoles = new Map<SkyraCommand, boolean>();
 
 	public constructor(guild: Guild, settings: ReadonlyGuildData) {
 		this.#guildId = guild.id;
@@ -387,6 +404,7 @@ class SkyraPermissions {
 			.filter((role) => !isNullish(role))
 			.sort((a, b) => b.comparePositionTo(a))
 			.map((role) => role.id);
+		this.#positions = new Map(this.roles.map((id, index) => [id, index]));
 	}
 
 	public runRole(id: Snowflake, command: SkyraCommand): Verdict | null {
@@ -400,7 +418,7 @@ class SkyraPermissions {
 			// Nodes do not apply to administrators, so they need to be let in if another role of theirs is denied:
 			const needed =
 				permissionLevel === PermissionLevels.Everyone
-					? this.#settings.permissionsRoles.some((node) => this.#runNode(node.id, command) === false)
+					? this.#isDeniedToAnyRole(command)
 					: permissionLevel === PermissionLevels.Moderator || permissionLevel === PermissionLevels.Administrator;
 			return needed ? { permission: true, source: Source.Administrator } : null;
 		}
@@ -426,7 +444,21 @@ class SkyraPermissions {
 	public isAllowedOver(allowed: Snowflake, verdict: Verdict | null, denied: Snowflake) {
 		if (!verdict?.permission) return false;
 		if (verdict.source === Source.Administrator) return true;
-		return verdict.source === Source.Node && this.roles.indexOf(allowed) < this.roles.indexOf(denied);
+		return verdict.source === Source.Node && this.#getPosition(allowed) < this.#getPosition(denied);
+	}
+
+	#getPosition(id: Snowflake) {
+		return this.#positions.get(id) ?? -1;
+	}
+
+	#isDeniedToAnyRole(command: SkyraCommand) {
+		let denied = this.#deniedToRoles.get(command);
+		if (denied === undefined) {
+			denied = this.#settings.permissionsRoles.some((node) => this.#runNode(node.id, command) === false);
+			this.#deniedToRoles.set(command, denied);
+		}
+
+		return denied;
 	}
 
 	#runNode(id: Snowflake, command: SkyraCommand): boolean | null {
@@ -491,18 +523,20 @@ function getConflict(
 	return permission && resolvePermission(guildId, target, application) === false ? 'application' : null;
 }
 
-function getOverlaps(
+/**
+ * Prepares what is the same for all of a command's roles, and gets a function to find the ones each of them overlaps with.
+ */
+function createOverlapResolver(
 	guildId: Snowflake,
 	skyra: SkyraPermissions,
-	target: Target,
 	targets: readonly Target[],
 	permissions: readonly ApplicationCommandPermissions[],
 	application: readonly ApplicationCommandPermissions[],
 	verdicts: ReadonlyMap<Snowflake, readonly (Verdict | null)[]>,
 	replacements: ReadonlySet<Snowflake>
-): Pick<CommandPermissionProposal, 'denied' | 'allowed' | 'dependents'> {
-	// A user's own permission always decides, whatever their roles have:
-	if (target.type === ApplicationCommandPermissionType.User) return { denied: [], allowed: [], dependents: [] };
+): (target: Target) => Pick<CommandPermissionProposal, 'denied' | 'allowed' | 'dependents'> {
+	const current = new Map(permissions.map((entry) => [entry.id, entry.permission]));
+	const hasVerdict = (id: Snowflake, permission: boolean) => verdicts.get(id)?.some((verdict) => verdict?.permission === permission) ?? false;
 
 	// What comes from the replaced command says nothing against a node for this one, whichever role is higher:
 	const isAllowedOver = (allowed: Snowflake, denied: Snowflake, every = true) => {
@@ -512,50 +546,56 @@ function getOverlaps(
 		return every ? parts.length > 0 && parts.every(check) : parts.some(check);
 	};
 
-	const dependents = targets
-		.filter(({ id, type, roles }) => {
-			if (id === target.id || permissions.some((entry) => entry.id === id)) return false;
-
-			const isAllowed = verdicts.get(id)!.some((verdict) => verdict?.permission);
-			if (type === ApplicationCommandPermissionType.User && target.id !== guildId) return roles.includes(target.id) && isAllowed;
-			// Everyone's permission goes after the rest, and being denied the replaced command never took this one from anyone:
-			if (target.id === guildId || (replacements.has(target.id) && !replacements.has(id))) return isAllowed;
-			return isAllowedOver(id, target.id, false);
-		})
-		.map(({ id }) => id);
-	if (target.id === guildId) return { denied: [], allowed: [], dependents };
-
-	const current = new Map(
-		permissions.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => [entry.id, entry.permission])
-	);
-	const isDeniedInSkyra = (id: Snowflake) => verdicts.get(id)?.some((verdict) => verdict?.permission === false) ?? false;
-
 	// Being denied all of Skyra keeps nobody out of a command that is allowed to everyone, nor the members of a role that is
 	// allowed all of Skyra, as one allowed role is enough there too:
-	const isOpen = permissions.some((entry) => entry.id === guildId && entry.permission);
-	const isTargetAllowed = application.some((entry) => entry.id === target.id && entry.permission);
-	const isDeniedInApplication = (id: Snowflake) => !isOpen && application.some((entry) => entry.id === id && !entry.permission);
+	const isOpen = current.get(guildId) === true;
+	const applicationAllowed = new Set(application.filter((entry) => entry.permission).map((entry) => entry.id));
+	const applicationDenied = new Set(isOpen ? [] : application.filter((entry) => !entry.permission).map((entry) => entry.id));
 
-	const applicationRoles = application.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => entry.id);
-	const others = [...new Set([...skyra.roles, ...current.keys(), ...applicationRoles])].filter((id) => id !== target.id && id !== guildId);
-	const roles = others.filter((id) => {
-		if (isDeniedInApplication(id) && !isTargetAllowed && current.get(id) !== true) return true;
-		return isDeniedInSkyra(id) ? !isAllowedOver(target.id, id) : current.get(id) === false;
-	});
+	const getRoles = (entries: readonly ApplicationCommandPermissions[]) =>
+		entries.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => entry.id);
+	const roles = [...new Set([...skyra.roles, ...getRoles(permissions), ...getRoles(application)])].filter((id) => id !== guildId);
+	const allowedRoles = roles.filter((id) => current.get(id) === true);
+	const applicationDeniedRoles = new Set(roles.filter((id) => applicationDenied.has(id) && current.get(id) !== true));
+	const deniedRoles = roles.filter((id) => applicationDeniedRoles.has(id) || hasVerdict(id, false) || current.get(id) === false);
 
-	const users = targets.filter(
+	const deniedUsers = targets.filter(
 		(user) =>
 			user.type === ApplicationCommandPermissionType.User &&
-			user.roles.includes(target.id) &&
-			(isDeniedInSkyra(user.id) || isDeniedInApplication(user.id)) &&
+			(hasVerdict(user.id, false) || applicationDenied.has(user.id)) &&
 			// Their own permission wins over their roles', and if another role already lets them in, this one changes nothing:
-			!permissions.some((entry) => entry.id === user.id) &&
+			!current.has(user.id) &&
 			resolvePermission(guildId, user, permissions) !== true
 	);
 
-	return {
-		denied: [...roles, ...users.map((user) => user.id)],
-		allowed: others.filter((id) => current.get(id) === true && !isAllowedOver(id, target.id)),
-		dependents
+	const allowedTargets = targets.filter(({ id }) => !current.has(id) && hasVerdict(id, true));
+
+	return (target) => {
+		// A user's own permission always decides, whatever their roles have:
+		if (target.type === ApplicationCommandPermissionType.User) return { denied: [], allowed: [], dependents: [] };
+
+		// Everyone's permission goes after the rest, so anyone who is allowed anything depends on it:
+		if (target.id === guildId) return { denied: [], allowed: [], dependents: allowedTargets.map(({ id }) => id) };
+
+		const dependents = allowedTargets.filter(({ id, type, roles }) => {
+			if (id === target.id || id === guildId) return false;
+			if (type === ApplicationCommandPermissionType.User) return roles.includes(target.id);
+			// Being denied the replaced command never took this one from anyone:
+			if (replacements.has(target.id) && !replacements.has(id)) return true;
+			return isAllowedOver(id, target.id, false);
+		});
+
+		const isTargetAllowed = applicationAllowed.has(target.id);
+		const denied = deniedRoles.filter((id) => {
+			if (id === target.id) return false;
+			if (applicationDeniedRoles.has(id) && !isTargetAllowed) return true;
+			return hasVerdict(id, false) ? !isAllowedOver(target.id, id) : current.get(id) === false;
+		});
+
+		return {
+			denied: [...denied, ...deniedUsers.filter((user) => user.roles.includes(target.id)).map((user) => user.id)],
+			allowed: allowedRoles.filter((id) => id !== target.id && !isAllowedOver(id, target.id)),
+			dependents: dependents.map(({ id }) => id)
+		};
 	};
 }

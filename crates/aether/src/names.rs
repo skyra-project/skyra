@@ -38,7 +38,12 @@ pub fn clean(name: &str, username: &str) -> Option<String> {
 	let mut cleaned = String::with_capacity(name.len());
 	let mut previous = None;
 	let mut marks = 0;
+	let mut is_replaced = false;
 	for c in name.chars().filter(|c| !is_invisible(*c)) {
+		// It asks for the emoji of a letter that is gone.
+		if c == '\u{FE0F}' && is_replaced {
+			continue;
+		}
 		if is_mark(c) {
 			marks += 1;
 			// One is an accent. A keycap is an emoji.
@@ -55,7 +60,9 @@ pub fn clean(name: &str, username: &str) -> Option<String> {
 			marks = 0;
 		}
 		previous = Some(c);
-		cleaned.push(plain(c).filter(|_| is_fancy).unwrap_or(c));
+		let letter = plain(c).filter(|_| is_fancy);
+		is_replaced = letter.is_some();
+		cleaned.push(letter.unwrap_or(c));
 	}
 	let cleaned = cleaned.split(' ').map(one_script).collect::<Vec<_>>().join(" ");
 	let cleaned = if cleaned.trim().is_empty() { username } else { cleaned.trim() };
@@ -78,21 +85,29 @@ fn plain(c: char) -> Option<char> {
 	parts.next().filter(|part| part.is_ascii_alphanumeric() && parts.next().is_none())
 }
 
-/// A word with letters of other scripts that look like Latin ones between those.
+/// A Latin word without the few letters of other alphabets that look the same.
+/// When in doubt, it stays as it is.
 fn one_script(word: &str) -> String {
-	let is_other = |c: char| c.is_alphabetic() && !c.is_ascii() && !is_latin(c);
-	if !word.contains(|c: char| c.is_ascii_alphabetic()) || !word.contains(is_other) {
+	let letters = word.chars().filter(|c| c.is_alphabetic());
+	let (latin, others) = letters.partition::<Vec<_>, _>(|c| c.is_ascii() || is_latin(*c));
+	if others.is_empty() || latin.len() <= others.len() || !others.iter().all(|c| has_twins(*c)) {
 		return word.to_owned();
 	}
 	let folded =
-		word.chars().map(|c| if is_other(c) { fold_confusables(c.encode_utf8(&mut [0; 4])) } else { c.into() });
+		word.chars().map(|c| if has_twins(c) { fold_confusables(c.encode_utf8(&mut [0; 4])) } else { c.into() });
 	let folded = folded.collect::<String>();
-	// It is a mix of scripts, not a word that looks like Latin.
-	if folded.contains(is_other) { word.to_owned() } else { folded }
+	// Some letters look like none.
+	if folded.contains(has_twins) { word.to_owned() } else { folded }
 }
 
 fn is_latin(c: char) -> bool {
 	matches!(c, '\u{AA}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}')
+}
+
+/// Whether many letters of its alphabet look like Latin ones: Greek, Cyrillic,
+/// Armenian and Cherokee.
+fn has_twins(c: char) -> bool {
+	matches!(c, '\u{370}'..='\u{3FF}' | '\u{400}'..='\u{52F}' | '\u{531}'..='\u{586}' | '\u{13A0}'..='\u{13FF}' | '\u{AB70}'..='\u{ABBF}')
 }
 
 /// The marks that go on any letter, not those that a script needs.
@@ -132,6 +147,7 @@ fn cleans_names() {
 		("🅼🅾🆂🆂 🅜🅞🅢🅢", "MOSS MOSS"),
 		("Ｍｏｓｓ", "Moss"),
 		("Аdmіn", "Admin"),
+		("🅰️🅱️", "AB"),
 		("M̶o̶s̶s̶", "Moss"),
 		("M̷̧̛ͯo̵̍͝s̸͊s", "Moss"),
 		("Mo\u{200B}ss", "Moss"),
@@ -159,6 +175,10 @@ fn cleans_names() {
 		"👨‍👩‍👧 1️⃣",
 		"🌸",
 		"Moss-Яна",
+		"Sаша",
+		"Kimㅇㅇ",
+		"Mаша",
+		"Dж",
 		"e\u{301}",
 		"Nguye\u{302}\u{303}n",
 	] {

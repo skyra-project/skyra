@@ -1,5 +1,6 @@
 //! The commands of the automod filters.
 
+use aether_automod::is_same_word;
 use aether_db::settings::{Key, Problem};
 use serde_json::Value;
 use time::Duration;
@@ -199,9 +200,14 @@ fn changes(filter: &Filter, options: &Options, current: &Value) -> Result<Vec<(&
 			}
 		}
 		Some(action @ ("add" | "remove")) => {
-			let word = options.string("word").unwrap_or_default().trim().to_lowercase();
+			let typed = options.string("word").unwrap_or_default().trim();
+			let word = typed.to_lowercase();
 			let mut words = of("raw").as_array().cloned().unwrap_or_default();
-			let index = words.iter().position(|other| *other == *word);
+			let find = |is_it: &dyn Fn(&str) -> bool| words.iter().position(|other| other.as_str().is_some_and(is_it));
+			// Older lists have words such as `KoT`, for `кот`.
+			let index = find(&|other| other == typed)
+				.or_else(|| find(&|other| other == word))
+				.or_else(|| find(&|other| is_same_word(other, &word)));
 			match (action, index) {
 				("add", None) => words.push(word.into()),
 				("add", Some(_)) => return Err(Failure::Told(render::word_exists(&word))),

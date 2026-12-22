@@ -11,13 +11,12 @@ use twilight_model::id::{
 	Id,
 	marker::{ChannelMarker, GuildMarker, MessageMarker, UserMarker},
 };
-use word_match::WordSet;
 
 use crate::{
 	Filter, HardAction, Infraction, Invite, Mentions, Message, Punishment, Report, SoftAction, Source, Threshold,
 	filters, invites, links,
 	rule::{MESSAGE_FILTERS, Rule},
-	words,
+	words::Words,
 };
 
 type GuildId = Id<GuildMarker>;
@@ -42,7 +41,7 @@ struct Guild {
 	/// The hashes of each channel's latest messages, newest first.
 	latest: HashMap<Id<ChannelMarker>, VecDeque<(Id<MessageMarker>, u64)>>,
 	flagged: BTreeSet<(Id<MessageMarker>, u8)>,
-	words: Option<(List<Box<str>>, Arc<WordSet>)>,
+	words: Option<(List<Box<str>>, Arc<Words>)>,
 }
 
 /// The points of a filter, oldest first, with when each one expires.
@@ -236,12 +235,11 @@ impl Automod {
 		};
 		let set = compiled.unwrap_or_else(|| {
 			// It takes a while, so the other guilds must not wait for it.
-			let set = Arc::new(words::compile(list.iter().map(|word| &**word)));
+			let set = Arc::new(Words::compile(list.iter().map(|word| &**word)));
 			self.guilds.lock().entry(guild).or_default().words = Some((list.clone(), Arc::clone(&set)));
 			set
 		});
-		let found = set.find_all(text, 25).ok()?;
-		Some(found.into_iter().map(|found| found.start as usize..found.end as usize).collect())
+		set.find(text).ok()
 	}
 
 	/// `None` when the filter already flagged the message before an edit.

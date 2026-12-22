@@ -20,7 +20,7 @@ use twilight_model::id::{
 	Id,
 	marker::{ChannelMarker, MessageMarker, RoleMarker, UserMarker},
 };
-pub use words::{WordProblem, check_word};
+pub use words::{WordProblem, check_word, is_same_word};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]

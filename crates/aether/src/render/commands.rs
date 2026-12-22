@@ -25,7 +25,7 @@ use super::{
 use crate::moderation::ModerationError;
 
 pub(super) const TICK: &str = "<:greenTick:637706251253317669>";
-const CROSS: &str = "<:redCross:637706251257511973>";
+pub(super) const CROSS: &str = "<:redCross:637706251257511973>";
 
 /// What someone is told who tries something that they or Skyra cannot do.
 pub(super) fn refusal(problem: &str, way_out: &str) -> String {
@@ -347,12 +347,8 @@ pub fn case_list(list: &CaseList<'_>) -> Vec<Component> {
 			required: None,
 		})]));
 	}
-	if list.pages > 1 && !list.cases.is_empty() {
-		components.push(row(vec![
-			button("Previous", (list.page > 0).then(|| page_id(list, list.page - 1))),
-			button(&format!("{} of {}", list.page + 1, list.pages), None),
-			button("Next", (list.page + 1 < list.pages).then(|| page_id(list, list.page + 1))),
-		]));
+	if !list.cases.is_empty() {
+		components.extend(pages(list.page, list.pages, |page| page_id(list, page)));
 	}
 	card(Tone::Blue, components)
 }
@@ -406,6 +402,17 @@ fn one_line(text: Option<&str>) -> Option<String> {
 
 fn row(components: Vec<Component>) -> Component {
 	Component::ActionRow(ActionRow { components, id: None })
+}
+
+/// The buttons to turn the page, counted from zero, if there are more.
+pub(super) fn pages(page: i64, count: i64, id: impl Fn(i64) -> String) -> Option<Component> {
+	(count > 1).then(|| {
+		row(vec![
+			button("Previous", (page > 0).then(|| id(page - 1))),
+			button(&format!("{} of {count}", page + 1), None),
+			button("Next", (page + 1 < count).then(|| id(page + 1))),
+		])
+	})
 }
 
 /// Without an ID, it cannot be pressed.

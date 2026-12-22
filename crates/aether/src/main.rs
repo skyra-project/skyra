@@ -7,6 +7,7 @@ mod config;
 mod gateway;
 mod moderation;
 mod render;
+mod roles;
 mod settings;
 mod snapshot;
 mod timed;

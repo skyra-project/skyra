@@ -1,6 +1,10 @@
-use serde_json::Value;
+use serde_json::{Value, json};
+use twilight_model::id::{
+	Id,
+	marker::{RoleMarker, UserMarker},
+};
 
-use super::{GuildSettings, InvalidValue, Key, Problem};
+use super::{GuildSettings, InvalidValue, KEYS, Key, Kind, List, Problem, StickyRoles};
 
 /// The automod punishments that are timeouts, whose duration has to be chosen.
 const MUTE: i16 = 3;
@@ -43,5 +47,47 @@ impl GuildSettings {
 			}
 		}
 		if errors.is_empty() { Ok(()) } else { Err(errors) }
+	}
+
+	/// Changes whether a user gets a role when they join again. Returns `false`
+	/// when it was already so.
+	pub fn set_sticky(&mut self, user: Id<UserMarker>, role: Id<RoleMarker>, is_sticky: bool) -> bool {
+		let entry = self.sticky_roles.iter().find(|entry| entry.user == user).cloned();
+		let mut entry = entry.unwrap_or_else(|| StickyRoles { user, roles: List::default() });
+		let is_changed = if is_sticky { entry.roles.add(role) } else { entry.roles.retain(|other| *other != role) };
+		if is_changed {
+			self.sticky_roles.retain(|other| other.user != user);
+			if !entry.roles.is_empty() {
+				self.sticky_roles.add(entry);
+			}
+		}
+		is_changed
+	}
+
+	/// Removes a role that no longer exists from every setting.
+	pub fn forget_role(&mut self, role: Id<RoleMarker>) {
+		let id = json!(role);
+		let mut values = serde_json::to_value(&*self).expect("settings are JSON");
+		for key in KEYS.iter().filter(|key| key.kind == Kind::Role) {
+			let value = match &mut values[&key.property] {
+				Value::Array(roles) if roles.contains(&id) => {
+					roles.retain(|other| *other != id);
+					Value::Array(std::mem::take(roles))
+				}
+				value if *value == id => Value::Null,
+				_ => continue,
+			};
+			self.set(key, value).expect("it was valid with the role");
+		}
+		self.reaction_roles.retain(|entry| entry.role != role);
+		let users = self.sticky_roles.iter().filter(|entry| entry.roles.contains(&role)).map(|entry| entry.user);
+		for user in users.collect::<Vec<_>>() {
+			self.set_sticky(user, role, false);
+		}
+		let sets = self.roles_unique_role_sets.iter().cloned().map(|mut set| {
+			set.roles.retain(|other| *other != role);
+			set
+		});
+		self.roles_unique_role_sets = sets.filter(|set| !set.roles.is_empty()).collect();
 	}
 }

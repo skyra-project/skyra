@@ -39,11 +39,12 @@ pub fn plain(guild: &Guild, kind: Kind, value: &str) -> String {
 			role.map_or_else(deleted, |role| format!("@{}", role.name))
 		}
 		Kind::Emoji => {
-			let emoji = value.get(1..).and_then(|id| id.parse().ok()).and_then(|id| guild.emojis.get(&id));
-			emoji.map_or_else(
-				|| percent_decode_str(value).decode_utf8_lossy().into(),
-				|emoji| format!(":{}:", emoji.name),
-			)
+			let custom = value.get(1..).and_then(|id| id.parse().ok());
+			match (custom.and_then(|id| guild.emojis.get(&id)), custom) {
+				(Some(emoji), _) => format!(":{}:", emoji.name),
+				(None, Some(id)) => format!("custom emoji {id}"),
+				(None, None) => percent_decode_str(value).decode_utf8_lossy().into(),
+			}
 		}
 		_ => value.to_owned(),
 	}

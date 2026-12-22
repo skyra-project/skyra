@@ -7,10 +7,7 @@ use std::{
 	time::Duration as StdDuration,
 };
 
-use aether_db::{
-	Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, GuildSettings, MAXIMUM_TIMEOUT, NewCase,
-	settings::StickyRoles,
-};
+use aether_db::{Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, GuildSettings, MAXIMUM_TIMEOUT, NewCase};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
@@ -85,15 +82,48 @@ pub enum Restriction {
 }
 
 impl Restriction {
-	const ALL: [Self; 5] = [Self::Attachment, Self::Embed, Self::Emoji, Self::Reaction, Self::Voice];
+	pub const ALL: [Self; 5] = [Self::Attachment, Self::Embed, Self::Emoji, Self::Reaction, Self::Voice];
 
-	fn role(self, settings: &GuildSettings) -> Option<RoleId> {
+	pub fn role(self, settings: &GuildSettings) -> Option<RoleId> {
 		match self {
 			Self::Attachment => settings.roles_restricted_attachment,
 			Self::Embed => settings.roles_restricted_embed,
 			Self::Emoji => settings.roles_restricted_emoji,
 			Self::Reaction => settings.roles_restricted_reaction,
 			Self::Voice => settings.roles_restricted_voice,
+		}
+	}
+
+	pub fn role_mut(self, settings: &mut GuildSettings) -> &mut Option<RoleId> {
+		match self {
+			Self::Attachment => &mut settings.roles_restricted_attachment,
+			Self::Embed => &mut settings.roles_restricted_embed,
+			Self::Emoji => &mut settings.roles_restricted_emoji,
+			Self::Reaction => &mut settings.roles_restricted_reaction,
+			Self::Voice => &mut settings.roles_restricted_voice,
+		}
+	}
+
+	pub fn role_name(self) -> &'static str {
+		match self {
+			Self::Attachment => "Attachment Restricted",
+			Self::Embed => "Embed Restricted",
+			Self::Emoji => "Emoji Restricted",
+			Self::Reaction => "Reaction Restricted",
+			Self::Voice => "Voice Restricted",
+		}
+	}
+
+	/// What its role may not do in channels with messages, and in those with
+	/// voice.
+	pub fn denies(self) -> (Permissions, Permissions) {
+		let none = Permissions::empty();
+		match self {
+			Self::Attachment => (Permissions::ATTACH_FILES, none),
+			Self::Embed => (Permissions::EMBED_LINKS, none),
+			Self::Emoji => (Permissions::USE_EXTERNAL_EMOJIS | Permissions::USE_EXTERNAL_STICKERS, none),
+			Self::Reaction => (Permissions::ADD_REACTIONS, none),
+			Self::Voice => (none, Permissions::CONNECT),
 		}
 	}
 }
@@ -274,7 +304,7 @@ pub struct Targets(Mutex<HashMap<(GuildId, UserId), Lock>>);
 type Lock = Arc<tokio::sync::Mutex<()>>;
 
 impl Targets {
-	async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
+	pub async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
 		let lock = {
 			let mut locks = self.0.lock();
 			locks.retain(|_, lock| Arc::strong_count(lock) > 1);
@@ -530,7 +560,7 @@ impl Bot {
 		Ok(None)
 	}
 
-	async fn set_role(&self, guild: GuildId, user: UserId, role: RoleId, give: bool, reason: &str) -> Result<()> {
+	pub async fn set_role(&self, guild: GuildId, user: UserId, role: RoleId, give: bool, reason: &str) -> Result<()> {
 		if give {
 			self.http.add_guild_member_role(guild, user, role).reason(reason).await?;
 		} else {
@@ -648,17 +678,7 @@ impl Bot {
 	async fn set_sticky(&self, guild: GuildId, user: UserId, role: RoleId, sticky: bool) {
 		let result = async {
 			let mut settings = self.settings.edit(guild).await?;
-			let mut entry = settings.sticky_roles.iter().find(|entry| entry.user == user).cloned();
-			if sticky {
-				let entry = entry.get_or_insert_with(|| StickyRoles { user, roles: [].into_iter().collect() });
-				entry.roles.add(role);
-			} else if let Some(entry) = &mut entry {
-				entry.roles.retain(|other| *other != role);
-			}
-			settings.sticky_roles.retain(|entry| entry.user != user);
-			if let Some(entry) = entry.filter(|entry| !entry.roles.is_empty()) {
-				settings.sticky_roles.add(entry);
-			}
+			settings.set_sticky(user, role, sticky);
 			settings.save().await
 		};
 		if let Err(error) = result.await {

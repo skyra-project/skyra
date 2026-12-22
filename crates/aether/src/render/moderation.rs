@@ -11,7 +11,7 @@ use super::{Card, Tone, at, duration, escape, moderator, person, quoted, shorten
 const MAXIMUM_REASON: usize = 512;
 
 /// In Discord's audit log, for a role given to someone who came back.
-pub const CAME_BACK: &str = "Came back while a punishment still applies";
+pub const CAME_BACK: &str = "Came back, and gets this role again";
 
 /// The message about a case in the moderation log. `image` is the name of the
 /// attached one.

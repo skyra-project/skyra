@@ -5,6 +5,7 @@ mod case;
 mod conf;
 mod moderation;
 mod options;
+mod roles;
 
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use twilight_model::{
 	http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
 	id::{
 		Id,
-		marker::{ApplicationMarker, GuildMarker, InteractionMarker, RoleMarker},
+		marker::{ApplicationMarker, ChannelMarker, GuildMarker, InteractionMarker, RoleMarker},
 	},
 	user::User,
 };
@@ -62,6 +63,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	let mut commands = moderation::definitions().into_iter().map(|command| ("Moderation", command)).collect::<Vec<_>>();
 	commands.push(("Moderation", case::definition()));
 	commands.push(("Management", conf::definition()));
+	commands.extend(roles::definitions().into_iter().map(|command| ("Management", command)));
 	commands.push((
 		"Moderation",
 		CommandBuilder::new(
@@ -100,6 +102,7 @@ pub struct Invocation {
 	id: Id<InteractionMarker>,
 	token: String,
 	guild: Option<Id<GuildMarker>>,
+	channel: Option<Id<ChannelMarker>>,
 	user: User,
 	/// The roles in the guild.
 	roles: Vec<Id<RoleMarker>>,
@@ -234,6 +237,7 @@ impl Bot {
 				id: interaction.id,
 				token: interaction.token.clone(),
 				guild: interaction.guild_id,
+				channel: interaction.channel.as_ref().map(|channel| channel.id),
 				user,
 				roles: interaction.member.as_ref().map(|member| member.roles.clone()).unwrap_or_default(),
 				permissions: interaction
@@ -278,6 +282,10 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			match &*name {
 				"case" => case::run(invocation, &options).await,
 				"conf" => conf::run(invocation, &options).await,
+				"reaction-roles" => roles::reaction_roles(invocation, &options).await,
+				"role-sets" => roles::role_sets(invocation, &options).await,
+				"setup" => roles::setup(invocation, &options).await,
+				"sticky-roles" => roles::sticky_roles(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
 				_ => moderation::run(invocation, &name, &options).await,
 			}
@@ -289,6 +297,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			let options = Options::new(*data);
 			let choices = match &*name {
 				"conf" => conf::complete(invocation, &options).await?,
+				"reaction-roles" | "role-sets" => roles::complete(invocation, &name, &options).await?,
 				_ => Vec::new(),
 			};
 			invocation.suggest(choices).await
@@ -301,6 +310,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			}
 			match data.custom_id.split_once(':') {
 				Some(("case", id)) => case::press(invocation, id, &data.values).await,
+				Some(("reaction-roles", id)) => roles::press(invocation, id).await,
 				_ => Err(Failure::Told(render::expired())),
 			}
 		}

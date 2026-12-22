@@ -7,6 +7,7 @@
 pub mod automod;
 pub mod commands;
 pub mod moderation;
+pub mod roles;
 pub mod settings;
 
 use time::{Duration, OffsetDateTime};

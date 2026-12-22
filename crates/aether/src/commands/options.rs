@@ -7,7 +7,7 @@ use twilight_model::{
 	channel::Attachment,
 	id::{
 		Id,
-		marker::{RoleMarker, UserMarker},
+		marker::{ChannelMarker, RoleMarker, UserMarker},
 	},
 	user::User,
 };
@@ -68,6 +68,13 @@ impl Options {
 	pub fn role(&self, name: &str) -> Option<Id<RoleMarker>> {
 		match self.get(name)? {
 			CommandOptionValue::Role(id) => Some(*id),
+			_ => None,
+		}
+	}
+
+	pub fn channel(&self, name: &str) -> Option<Id<ChannelMarker>> {
+		match self.get(name)? {
+			CommandOptionValue::Channel(id) => Some(*id),
 			_ => None,
 		}
 	}

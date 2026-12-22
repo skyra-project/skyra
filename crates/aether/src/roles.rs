@@ -1,0 +1,309 @@
+//! Roles that Skyra gives when members react to a message, and the roles of the
+//! restrictions.
+
+use std::{collections::HashSet, sync::Arc};
+
+use aether_db::GuildSettings;
+use aether_store::Guild;
+use twilight_http::request::AuditLogReason;
+use twilight_model::{
+	channel::{
+		ChannelType,
+		message::EmojiReactionType,
+		permission_overwrite::{PermissionOverwrite as Overwrite, PermissionOverwriteType as OverwriteType},
+	},
+	gateway::GatewayReaction,
+	guild::Permissions,
+	http::permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
+	id::{
+		Id,
+		marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
+	},
+};
+
+use crate::{
+	bot::Bot,
+	moderation::{ModerationError, Restriction},
+	render::roles as render,
+	settings::{encode_emoji, is_same_emoji},
+};
+
+type GuildId = Id<GuildMarker>;
+type RoleId = Id<RoleMarker>;
+type UserId = Id<UserMarker>;
+
+/// The most roles that a guild can have.
+const MAXIMUM_ROLES: usize = 250;
+
+impl Bot {
+	/// Gives or takes the role of a reaction on another task. Called on the
+	/// shard's task.
+	pub fn react(self: &Arc<Self>, reaction: &GatewayReaction, is_added: bool) {
+		let Some(guild) = reaction.guild_id else { return };
+		let is_bot = reaction.user_id == self.me || reaction.member.as_ref().is_some_and(|member| member.user.bot);
+		if is_bot || self.settings.cached(guild).is_some_and(|settings| settings.reaction_roles.is_empty()) {
+			return;
+		}
+		let (bot, reaction) = (Arc::clone(self), reaction.clone());
+		self.tasks.spawn(async move {
+			match bot.set_reaction_role(guild, &reaction, is_added).await {
+				// Someone who leaves loses their reactions' roles anyway.
+				Ok(()) | Err(ModerationError::NotMember) => {}
+				Err(error) => tracing::warn!(%guild, %error, "could not change the role of a reaction"),
+			}
+		});
+	}
+
+	async fn set_reaction_role(
+		&self,
+		guild: GuildId,
+		reaction: &GatewayReaction,
+		is_added: bool,
+	) -> Result<(), ModerationError> {
+		let settings = self.settings.get(guild).await?;
+		let emoji = match &reaction.emoji {
+			EmojiReactionType::Custom { id, .. } => format!("s{id}"),
+			EmojiReactionType::Unicode { name } => encode_emoji(name),
+		};
+		let entry = settings.reaction_roles.iter().find(|entry| {
+			entry.channel == reaction.channel_id
+				&& entry.message.is_none_or(|message| message == reaction.message_id)
+				&& is_same_emoji(&entry.emoji, &emoji)
+		});
+		let Some(role) = entry.map(|entry| entry.role) else { return Ok(()) };
+
+		let user = reaction.user_id;
+		let _lock = self.targets.lock(guild, user).await;
+		if !is_added {
+			return self.set_role(guild, user, role, false, render::REACTION).await;
+		}
+		let sets = settings.roles_unique_role_sets.iter().filter(|set| set.roles.contains(&role));
+		let others = sets.flat_map(|set| set.roles.iter().copied()).filter(|other| *other != role);
+		let mut others = others.collect::<HashSet<_>>();
+		if !others.is_empty() {
+			// The event may be older than another reaction's change.
+			let member = self.http.guild_member(guild, user).await?.model().await?;
+			others.retain(|other| member.roles.contains(other));
+		}
+		self.set_role(guild, user, role, true, render::REACTION).await?;
+		for other in others {
+			self.set_role(guild, user, other, false, render::REACTION).await?;
+		}
+		Ok(())
+	}
+
+	/// Removes a deleted role from the settings.
+	pub fn forget_role(self: &Arc<Self>, guild: GuildId, role: RoleId) {
+		let bot = Arc::clone(self);
+		self.tasks.spawn(async move {
+			let result = async {
+				let mut settings = bot.settings.edit(guild).await?;
+				settings.forget_role(role);
+				settings.save().await
+			};
+			if let Err(error) = result.await {
+				tracing::error!(%guild, %error, "could not remove a deleted role from the settings");
+			}
+		});
+	}
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SetupError {
+	/// Nobody knows which of the actions gave it to the members who have it.
+	#[error("the current role belongs to another action too")]
+	Shared,
+	#[error("the guild cannot have more roles")]
+	TooManyRoles,
+	#[error(transparent)]
+	Other(#[from] ModerationError),
+}
+
+impl From<aether_db::Error> for SetupError {
+	fn from(error: aether_db::Error) -> Self {
+		Self::Other(error.into())
+	}
+}
+
+impl From<twilight_http::Error> for SetupError {
+	fn from(error: twilight_http::Error) -> Self {
+		Self::Other(error.into())
+	}
+}
+
+impl From<twilight_http::response::DeserializeBodyError> for SetupError {
+	fn from(error: twilight_http::response::DeserializeBodyError) -> Self {
+		Self::Other(error.into())
+	}
+}
+
+/// The role of a restriction, and what could not be changed for it.
+pub struct Setup {
+	pub role: RoleId,
+	pub failed_channels: usize,
+	/// Those who still have the previous role.
+	pub failed_members: Vec<UserId>,
+}
+
+impl Bot {
+	/// Makes the role of a restriction work in every channel. Without
+	/// `selected`, it is the current one, or a new one.
+	pub async fn set_up_restriction(
+		&self,
+		guild: GuildId,
+		restriction: Restriction,
+		selected: Option<RoleId>,
+		reason: &str,
+	) -> Result<Setup, SetupError> {
+		let settings = self.settings.get(guild).await?;
+		let current = restriction.role(&settings);
+		if let Some(role) = selected {
+			restricted(&settings, restriction, role)?;
+		}
+		let existing =
+			current.filter(|role| self.store.read(guild, |guild| guild.roles.contains_key(role)) == Some(true));
+		let role = match selected.or(existing) {
+			Some(role) => role,
+			None => self.create_role(guild, restriction, reason).await?,
+		};
+
+		let changes = self.store.read(guild, |guild| overwrites(guild, self.me, restriction, role)).unwrap_or_default();
+		let mut failed_channels = 0;
+		for (channel, overwrite) in changes {
+			let result = match &overwrite {
+				Some(overwrite) => self.http.update_channel_permission(channel, overwrite).reason(reason).await,
+				None => {
+					failed_channels += 1;
+					continue;
+				}
+			};
+			if let Err(error) = result {
+				tracing::debug!(%guild, %channel, %error, "could not set up a channel");
+				failed_channels += 1;
+			}
+		}
+
+		// The channels are ready before anyone gets the new role.
+		let failed_members = match selected {
+			Some(role) => self.replace_role(guild, restriction, role, reason).await?,
+			None => Vec::new(),
+		};
+		Ok(Setup { role, failed_channels, failed_members })
+	}
+
+	async fn create_role(&self, guild: GuildId, restriction: Restriction, reason: &str) -> Result<RoleId, SetupError> {
+		if self.store.read(guild, |guild| guild.roles.len() >= MAXIMUM_ROLES) == Some(true) {
+			return Err(SetupError::TooManyRoles);
+		}
+		let request = self.http.create_role(guild).name(restriction.role_name()).permissions(Permissions::empty());
+		let role = request.reason(reason).await?.model().await?.id;
+		let mut settings = self.settings.edit(guild).await?;
+		*restriction.role_mut(&mut settings) = Some(role);
+		settings.save().await?;
+		Ok(role)
+	}
+
+	/// Changes the role, and gives it to those who are restricted. Lifting the
+	/// restriction would not find the previous one.
+	async fn replace_role(
+		&self,
+		guild: GuildId,
+		restriction: Restriction,
+		role: RoleId,
+		reason: &str,
+	) -> Result<Vec<UserId>, SetupError> {
+		let mut settings = self.settings.edit(guild).await?;
+		let users = restricted(&settings, restriction, role)?;
+		let Some(previous) = restriction.role_mut(&mut settings).replace(role) else {
+			settings.save().await?;
+			return Ok(Vec::new());
+		};
+		for user in &users {
+			settings.set_sticky(*user, previous, false);
+			settings.set_sticky(*user, role, true);
+		}
+		settings.save().await?;
+
+		let mut failed = Vec::new();
+		for user in users {
+			let _lock = self.targets.lock(guild, user).await;
+			match self.move_member(guild, user, previous, role, reason).await {
+				// They get the new role if they come back.
+				Ok(()) | Err(ModerationError::NotMember) => {}
+				Err(error) => {
+					tracing::warn!(%guild, %error, "could not replace the role of a restricted member");
+					failed.push(user);
+				}
+			}
+		}
+		Ok(failed)
+	}
+
+	async fn move_member(
+		&self,
+		guild: GuildId,
+		user: UserId,
+		previous: RoleId,
+		role: RoleId,
+		reason: &str,
+	) -> Result<(), ModerationError> {
+		let mut roles = self.http.guild_member(guild, user).await?.model().await?.roles;
+		if !roles.contains(&previous) {
+			return Ok(());
+		}
+		roles.retain(|other| *other != previous && *other != role);
+		// A moderator may have lifted it meanwhile.
+		let settings = self.settings.get(guild).await?;
+		if settings.sticky_roles.iter().any(|sticky| sticky.user == user && sticky.roles.contains(&role)) {
+			roles.push(role);
+		}
+		self.http.update_guild_member(guild, user).roles(&roles).reason(reason).await?;
+		Ok(())
+	}
+}
+
+/// Who has to get another role when it replaces the restriction's.
+fn restricted(settings: &GuildSettings, restriction: Restriction, role: RoleId) -> Result<Vec<UserId>, SetupError> {
+	let Some(current) = restriction.role(settings).filter(|current| *current != role) else { return Ok(Vec::new()) };
+	let sticky = settings.sticky_roles.iter().filter(|sticky| sticky.roles.contains(&current));
+	let users = sticky.map(|sticky| sticky.user).collect::<Vec<_>>();
+	let mut others = Restriction::ALL.into_iter().filter(|other| *other != restriction);
+	let is_shared = settings.roles_muted == Some(current) || others.any(|other| other.role(settings) == Some(current));
+	if is_shared && !users.is_empty() { Err(SetupError::Shared) } else { Ok(users) }
+}
+
+/// What the role needs in each channel that does not have it yet, or `None`
+/// where Skyra may not change it.
+fn overwrites(
+	guild: &Guild,
+	me: UserId,
+	restriction: Restriction,
+	role: RoleId,
+) -> Vec<(Id<ChannelMarker>, Option<PermissionOverwrite>)> {
+	let (text, voice) = restriction.denies();
+	let changes = guild.channels.iter().filter_map(|(id, channel)| {
+		let has_voice =
+			matches!(channel.kind, ChannelType::GuildVoice | ChannelType::GuildStageVoice | ChannelType::GuildCategory);
+		let denied = if has_voice { text | voice } else { text };
+		let is_role = |overwrite: &&Overwrite| overwrite.kind == OverwriteType::Role && overwrite.id == role.cast();
+		let (allow, deny) = channel
+			.permission_overwrites
+			.iter()
+			.find(is_role)
+			.map_or((Permissions::empty(), Permissions::empty()), |overwrite| (overwrite.allow, overwrite.deny));
+		if channel.kind.is_thread() || channel.kind == ChannelType::GuildDirectory || deny.contains(denied) {
+			return None;
+		}
+		let mut needed = Permissions::VIEW_CHANNEL | Permissions::MANAGE_ROLES;
+		needed.set(Permissions::CONNECT, has_voice && channel.kind != ChannelType::GuildCategory);
+		let permissions = guild.me.as_ref().and_then(|member| guild.permissions_in(me, &member.roles, *id));
+		let overwrite = PermissionOverwrite {
+			allow: Some(allow - denied),
+			deny: Some(deny | denied),
+			id: role.cast(),
+			kind: PermissionOverwriteType::Role,
+		};
+		Some((*id, permissions.is_none_or(|permissions| permissions.contains(needed)).then_some(overwrite)))
+	});
+	changes.collect()
+}

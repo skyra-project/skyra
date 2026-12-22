@@ -53,6 +53,7 @@ pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
 	.union(EventTypeFlags::MESSAGE_DELETE)
 	.union(EventTypeFlags::MESSAGE_DELETE_BULK)
 	.union(EventTypeFlags::REACTION_ADD)
+	.union(EventTypeFlags::REACTION_REMOVE)
 	.union(EventTypeFlags::INTERACTION_CREATE);
 
 /// What every feature shares.
@@ -172,7 +173,12 @@ impl Bot {
 			Event::ThreadDelete(event) => self.automod.evict_channel(event.guild_id, event.id),
 			Event::MessageCreate(event) => self.check_message(event, false),
 			Event::MessageUpdate(event) => self.check_message(event, true),
-			Event::ReactionAdd(event) => self.check_reaction(event),
+			Event::ReactionAdd(event) => {
+				self.check_reaction(event);
+				self.react(event, true);
+			}
+			Event::ReactionRemove(event) => self.react(event, false),
+			Event::RoleDelete(event) => self.forget_role(event.guild_id, event.role_id),
 			Event::InteractionCreate(event) => self.interact(event),
 			Event::MemberAdd(event) => {
 				let (bot, guild, user) = (Arc::clone(self), event.guild_id, event.member.user.id);

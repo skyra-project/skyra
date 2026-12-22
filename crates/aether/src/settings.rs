@@ -104,6 +104,17 @@ pub fn encode_emoji(emoji: &str) -> String {
 	utf8_percent_encode(emoji, EMOJI).to_string()
 }
 
+/// Whether two emojis of the settings are the same to Discord, which does not
+/// always keep the variation selector.
+pub fn is_same_emoji(left: &str, right: &str) -> bool {
+	let is_custom = |emoji: &str| !emoji.contains('%');
+	if is_custom(left) || is_custom(right) {
+		return is_custom(left) && is_custom(right) && left.get(1..) == right.get(1..);
+	}
+	let bare = |emoji: &str| emoji.replace("%EF%B8%8F", "");
+	bare(left) == bare(right)
+}
+
 pub fn is_channel_of(kind: Kind, channel: ChannelType) -> bool {
 	match kind {
 		Kind::TextChannel => matches!(channel, ChannelType::GuildText | ChannelType::GuildAnnouncement),
@@ -179,7 +190,7 @@ fn is_hostname(text: &str) -> bool {
 	url.is_ok_and(|url| url.host_str() == Some(domain)) && domain.contains('.') && !domain.contains('*')
 }
 
-fn is_emoji(text: &str) -> bool {
+pub fn is_emoji(text: &str) -> bool {
 	static CUSTOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[as]\d{17,20}$").expect("it is valid"));
 	static UNICODE: LazyLock<Regex> = LazyLock::new(|| {
 		let one = r"\p{Extended_Pictographic}[\x{FE0F}\p{Emoji_Modifier}]*";

@@ -314,9 +314,9 @@ pub fn error_code(error: &twilight_http::Error) -> Option<u64> {
 #[derive(Debug, Default)]
 pub struct Targets {
 	locks: Mutex<HashMap<(GuildId, UserId), Lock>>,
-	/// Those whose unfinished action is known to have happened, because only its
-	/// case could not be saved.
-	done: Mutex<HashSet<(GuildId, UserId)>>,
+	/// The unfinished actions, by their start, that are known to have happened,
+	/// because only their case could not be saved.
+	done: Mutex<HashSet<(GuildId, UserId, OffsetDateTime)>>,
 }
 
 type Lock = Arc<tokio::sync::Mutex<()>>;
@@ -355,20 +355,17 @@ impl Bot {
 
 	async fn run(self: Arc<Self>, mut request: Request) -> Result<Outcome> {
 		let lock = self.targets.lock(request.guild, request.user).await;
-		match self.finish_interrupted(request.guild, request.user).await {
-			// It stays for later, in case Skyra is allowed to look again.
-			Err(error) if !error.is_outage() => {
-				tracing::warn!(guild = %request.guild, %error, "could not look into an interrupted action");
-			}
-			result => result?,
-		}
-		let created_at = OffsetDateTime::now_utc();
+		self.finish_all_interrupted(request.guild, request.user).await?;
+		let now = OffsetDateTime::now_utc();
+		// The database keeps no more than that, and it identifies the action.
+		let created_at = now.replace_microsecond(now.microsecond()).expect("it is the current one");
 		let context = self.prepare_action(&request).await?;
 		let mut extra_data = remembered(&request, &context);
 
 		// Saving a case is all that happens for the others.
 		let is_away = matches!(request.action, Action::Timeout | Action::VoiceMute) && context.member.is_none();
 		let is_remembered = request.action != Action::Warning && !is_away;
+		let mut unfinished = None;
 		if is_remembered {
 			let data = UnfinishedCase {
 				moderator_id: request.moderator.unwrap_or(self.me),
@@ -381,7 +378,7 @@ impl Bot {
 			};
 			let action = UnfinishedAction { guild_id: request.guild, user_id: request.user, created_at, data };
 			self.database.begin_action(&action).await?;
-			self.targets.done.lock().remove(&(request.guild, request.user));
+			unfinished = Some(action);
 		}
 
 		let mut notified = None;
@@ -395,9 +392,9 @@ impl Bot {
 				_ = self.http.delete_message(channel, message).await;
 			}
 			// After an unclear answer it may still happen, so it is looked up again.
-			if is_remembered
+			if let Some(action) = &unfinished
 				&& !error.is_outage()
-				&& let Err(error) = self.database.forget_action(request.guild, request.user).await
+				&& let Err(error) = self.database.forget_action(action).await
 			{
 				tracing::warn!(guild = %request.guild, %error, "could not forget an action that did not happen");
 			}
@@ -405,12 +402,12 @@ impl Bot {
 		}
 
 		let case = self.finish(&request, &context.roles, extra_data, created_at).await.map_err(|error| {
-			if !is_remembered {
+			if unfinished.is_none() {
 				return error.into();
 			}
 			// A softban only lifts the ban if there still is one of hers.
 			if !matches!(request.action, Action::Softban { .. }) {
-				self.targets.done.lock().insert((request.guild, request.user));
+				self.targets.done.lock().insert((request.guild, request.user, created_at));
 			}
 			ModerationError::NotRecorded(error)
 		})?;
@@ -432,19 +429,43 @@ impl Bot {
 		Ok(Outcome { case, notified, is_image_lost })
 	}
 
-	/// Completes or drops what a crash or an outage interrupted. The caller
-	/// holds the lock of the user.
-	pub async fn finish_interrupted(self: &Arc<Self>, guild: GuildId, user: UserId) -> Result<()> {
-		let unfinished = self.database.unfinished_action(guild, user).await?;
-		let Some(UnfinishedAction { created_at, data, .. }) = unfinished else {
-			self.targets.done.lock().remove(&(guild, user));
-			return Ok(());
-		};
+	/// Completes or drops what a crash or an outage interrupted, starting with the
+	/// oldest. The caller holds the lock of the user.
+	async fn finish_all_interrupted(self: &Arc<Self>, guild: GuildId, user: UserId) -> Result<()> {
+		for action in self.database.unfinished_actions(guild, user).await? {
+			match self.finish_interrupted(&action).await {
+				// It stays for later, in case Skyra is allowed to look again.
+				Err(error) if !error.is_outage() => {
+					tracing::warn!(%guild, %error, "could not look into an interrupted action");
+				}
+				result => result?,
+			}
+		}
+		Ok(())
+	}
+
+	/// Completes or drops one of them. It must still exist, and the caller holds
+	/// the lock of the user.
+	pub async fn finish_interrupted(self: &Arc<Self>, unfinished: &UnfinishedAction) -> Result<()> {
+		let UnfinishedAction { guild_id: guild, user_id: user, created_at, data } = unfinished.clone();
 		let action =
 			CaseKind::from_i16(data.kind).and_then(|kind| Action::of(kind, data.undo, data.extra_data.as_ref()));
 		let Some(action) = action else {
-			return Ok(self.database.forget_action(guild, user).await?);
+			return Ok(self.database.forget_action(unfinished).await?);
 		};
+		// Someone did the same later, so what is in effect now is that.
+		let (kinds, role) = match action {
+			Action::Ban { .. } | Action::Softban { .. } => (vec![CaseKind::Ban, CaseKind::Softban], None),
+			Action::RoleAdd(role) | Action::RoleRemove(role) => (vec![action.kind()], Some(role)),
+			_ => (vec![action.kind()], None),
+		};
+		for kind in kinds {
+			let latest = self.database.latest_case(guild, user, kind, role).await?;
+			if latest.and_then(|case| case.created_at).is_some_and(|at| at > created_at) {
+				self.targets.done.lock().remove(&(guild, user, created_at));
+				return Ok(self.database.forget_action(unfinished).await?);
+			}
+		}
 		let request = Request {
 			guild,
 			user,
@@ -460,15 +481,15 @@ impl Bot {
 		};
 		// The setting may have changed since.
 		let roles = self.roles(&request, data.extra_data.as_ref().and_then(role_of)).await?;
-		let is_done = self.targets.done.lock().contains(&(guild, user))
+		let is_done = self.targets.done.lock().contains(&(guild, user, created_at))
 			|| self.has_happened(&request, &roles, data.extra_data.as_ref()).await?
 			|| (request.ends.is_some() && self.was_ended(&request, &roles, created_at).await?);
 		if !is_done {
-			return Ok(self.database.forget_action(guild, user).await?);
+			return Ok(self.database.forget_action(unfinished).await?);
 		}
 		tracing::info!(%guild, "completed an interrupted action");
 		let case = self.finish(&request, &roles, data.extra_data, created_at).await?;
-		self.targets.done.lock().remove(&(guild, user));
+		self.targets.done.lock().remove(&(guild, user, created_at));
 		let bot = Arc::clone(self);
 		self.tasks.spawn(async move { bot.announce(case, None, None).await });
 		Ok(())
@@ -506,24 +527,32 @@ impl Bot {
 	/// Whether Skyra ended an action that is active again, because someone else
 	/// did the same since. Ending it a second time would lift that.
 	async fn was_ended(&self, request: &Request, roles: &[RoleId], since: OffsetDateTime) -> Result<bool> {
-		let Request { guild, user, ref action, .. } = *request;
+		let Request { guild, user, ref action, ends, .. } = *request;
 		let role = roles.first().copied();
-		let (kind, key, given) = match action {
+		let (kind, change, given) = match action {
 			Action::Ban { .. } => {
 				// Hers always have a reason that she wrote.
 				let ban = self.http.ban(guild, user).await?.model().await?;
 				return Ok(!ban.reason.is_some_and(|reason| render::is_audit_reason(&reason)));
 			}
-			Action::VoiceMute => (AuditLogEventType::MemberUpdate, "mute", false),
-			Action::Nickname(_) => (AuditLogEventType::MemberUpdate, "nick", false),
-			Action::RoleRemove(_) => (AuditLogEventType::MemberRoleUpdate, "", true),
-			_ => (AuditLogEventType::MemberRoleUpdate, "", false),
+			Action::VoiceMute => (AuditLogEventType::MemberUpdate, Some(("mute", json!(false))), false),
+			Action::Nickname(nickname) => (AuditLogEventType::MemberUpdate, Some(("nick", json!(nickname))), false),
+			Action::RoleRemove(_) => (AuditLogEventType::MemberRoleUpdate, None, true),
+			_ => (AuditLogEventType::MemberRoleUpdate, None, false),
 		};
 		// The clocks may differ a little.
-		let since = since - Duration::MINUTE;
+		let mut since = since - Duration::MINUTE;
+		if let Some(id) = ends
+			&& let Some(start) = self.database.case(guild, id).await?.and_then(|case| case.created_at)
+		{
+			// What came before that ended an earlier case.
+			since = since.max(start);
+		}
 		let was_ended = self.is_in_audit_log(guild, user, kind, since, |entry| {
-			let is_same =
-				if key.is_empty() { role.is_some_and(|role| entry.has_role(role, given)) } else { entry.has(key) };
+			let is_same = match &change {
+				Some((key, value)) => entry.has_new(key, value),
+				None => role.is_some_and(|role| entry.has_role(role, given)),
+			};
 			entry.user_id == Some(self.me) && is_same
 		});
 		// Without the audit log, it more likely did not happen.

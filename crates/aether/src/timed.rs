@@ -30,7 +30,8 @@ const STARTING: StdDuration = StdDuration::from_secs(600);
 /// How long to wait for a moderator to change what keeps an action from ending.
 /// The case stays open until then.
 const LONGEST_WAIT: Duration = Duration::HOUR;
-/// How long to try to find out whether something happened.
+/// How long to try often to find out whether something happened. After that,
+/// Skyra only keeps asking about what she has to end.
 const LONGEST_DOUBT: Duration = Duration::WEEK;
 
 /// Runs until it is dropped.
@@ -220,14 +221,25 @@ impl Bot {
 	async fn look_into(self: &Arc<Self>, action: &UnfinishedAction) {
 		let UnfinishedAction { guild_id: guild, user_id: user, created_at, .. } = *action;
 		let _lock = self.targets.lock(guild, user).await;
-		let Err(error) = self.finish_interrupted(guild, user).await else { return };
+		// Another action may have completed it before the lock.
+		let error = match self.database.unfinished_actions(guild, user).await {
+			Ok(actions) if !actions.contains(action) => return,
+			Ok(_) => match self.finish_interrupted(action).await {
+				Ok(()) => return,
+				Err(error) => error,
+			},
+			Err(error) => error.into(),
+		};
 		tracing::warn!(%guild, %error, "could not complete an interrupted action");
 		let now = OffsetDateTime::now_utc();
-		let result = if now - created_at > LONGEST_DOUBT {
-			self.database.forget_action(guild, user).await
+		let age = now - created_at;
+		let result = if age <= LONGEST_DOUBT {
+			let wait = age.clamp(Duration::MINUTE, LONGEST_WAIT);
+			self.database.postpone_action(action, now + wait).await
+		} else if action.data.has_end() {
+			self.database.postpone_action(action, now + Duration::DAY).await
 		} else {
-			let wait = (now - created_at).clamp(Duration::MINUTE, LONGEST_WAIT);
-			self.database.postpone_action(guild, user, now + wait).await
+			self.database.forget_action(action).await
 		};
 		if let Err(error) = result {
 			tracing::error!(%guild, %error, "could not update an interrupted action");

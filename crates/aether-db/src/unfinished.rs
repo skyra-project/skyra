@@ -7,7 +7,7 @@ use twilight_model::id::{
 	marker::{GuildMarker, UserMarker},
 };
 
-use crate::{Database, Result, cases, ids};
+use crate::{CaseKind, Database, Result, cases, ids};
 
 /// How long an action may take before it counts as interrupted.
 const PATIENCE: Duration = Duration::MINUTE;
@@ -36,15 +36,19 @@ pub struct UnfinishedCase {
 	pub extra_data: Option<Value>,
 }
 
+impl UnfinishedCase {
+	/// Whether someone would stay punished if Skyra forgot it.
+	pub fn has_end(&self) -> bool {
+		self.duration.is_some() || self.ends.is_some() || (self.kind == CaseKind::Softban as i16 && !self.undo)
+	}
+}
+
 impl Database {
-	/// Remembers an action before it happens. A user has at most one, so this
-	/// replaces an earlier one that nobody could look into.
+	/// Remembers an action before it happens.
 	pub async fn begin_action(&self, action: &UnfinishedAction) -> Result<()> {
 		sqlx::query(
 			r#"INSERT INTO "unfinished_action" ("guild_id", "user_id", "created_at", "check_at", "data")
-			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT ("guild_id", "user_id") DO UPDATE
-			SET "created_at" = EXCLUDED."created_at", "check_at" = EXCLUDED."check_at", "data" = EXCLUDED."data""#,
+			VALUES ($1, $2, $3, $4, $5)"#,
 		)
 		.bind(ids::text(action.guild_id))
 		.bind(ids::text(action.user_id))
@@ -56,17 +60,20 @@ impl Database {
 		.map(drop)
 	}
 
-	pub async fn unfinished_action(
+	/// The actions on a user, oldest first.
+	pub async fn unfinished_actions(
 		&self,
 		guild: Id<GuildMarker>,
 		user: Id<UserMarker>,
-	) -> Result<Option<UnfinishedAction>> {
-		let row = sqlx::query(r#"SELECT * FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2"#)
-			.bind(ids::text(guild))
-			.bind(ids::text(user))
-			.fetch_optional(&self.pool)
-			.await?;
-		Ok(row.as_ref().and_then(readable))
+	) -> Result<Vec<UnfinishedAction>> {
+		let rows = sqlx::query(
+			r#"SELECT * FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2 ORDER BY "created_at""#,
+		)
+		.bind(ids::text(guild))
+		.bind(ids::text(user))
+		.fetch_all(&self.pool)
+		.await?;
+		Ok(rows.iter().filter_map(readable).collect())
 	}
 
 	/// The actions to look into at `now`, oldest first. Those that cannot be read
@@ -84,10 +91,12 @@ impl Database {
 				Some(action) => actions.push(action),
 				None => {
 					sqlx::query(
-						r#"UPDATE "unfinished_action" SET "check_at" = $3 WHERE "guild_id" = $1 AND "user_id" = $2"#,
+						r#"UPDATE "unfinished_action" SET "check_at" = $4
+						WHERE "guild_id" = $1 AND "user_id" = $2 AND "created_at" = $3"#,
 					)
 					.bind(row.try_get::<&str, _>("guild_id")?)
 					.bind(row.try_get::<&str, _>("user_id")?)
+					.bind(row.try_get::<PrimitiveDateTime, _>("created_at")?)
 					.bind(cases::utc(now + Duration::DAY))
 					.execute(&self.pool)
 					.await?;
@@ -97,26 +106,26 @@ impl Database {
 		Ok(actions)
 	}
 
-	pub async fn postpone_action(
-		&self,
-		guild: Id<GuildMarker>,
-		user: Id<UserMarker>,
-		time: OffsetDateTime,
-	) -> Result<()> {
-		sqlx::query(r#"UPDATE "unfinished_action" SET "check_at" = $3 WHERE "guild_id" = $1 AND "user_id" = $2"#)
-			.bind(ids::text(guild))
-			.bind(ids::text(user))
-			.bind(cases::utc(time))
-			.execute(&self.pool)
-			.await
-			.map(drop)
+	pub async fn postpone_action(&self, action: &UnfinishedAction, time: OffsetDateTime) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "unfinished_action" SET "check_at" = $4
+			WHERE "guild_id" = $1 AND "user_id" = $2 AND "created_at" = $3"#,
+		)
+		.bind(ids::text(action.guild_id))
+		.bind(ids::text(action.user_id))
+		.bind(cases::utc(action.created_at))
+		.bind(cases::utc(time))
+		.execute(&self.pool)
+		.await
+		.map(drop)
 	}
 
 	/// Drops an action that did not happen.
-	pub async fn forget_action(&self, guild: Id<GuildMarker>, user: Id<UserMarker>) -> Result<()> {
-		sqlx::query(r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2"#)
-			.bind(ids::text(guild))
-			.bind(ids::text(user))
+	pub async fn forget_action(&self, action: &UnfinishedAction) -> Result<()> {
+		sqlx::query(r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2 AND "created_at" = $3"#)
+			.bind(ids::text(action.guild_id))
+			.bind(ids::text(action.user_id))
+			.bind(cases::utc(action.created_at))
 			.execute(&self.pool)
 			.await
 			.map(drop)

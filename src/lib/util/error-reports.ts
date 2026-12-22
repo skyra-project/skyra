@@ -1,20 +1,43 @@
 import type { ErrorEvent } from '@sentry/node';
 
+const UrlRegExp = /\bhttps?:\/\/[^\s'"`<>]+/g;
+const DiscordApiUrl = 'https://discord.com/api/';
+
 /**
- * Removes what could identify somebody from the text of an error. Discord, for example, quotes the values it rejects.
+ * Removes the links and the values that an error quotes, such as the ones Discord rejects. Keeps the IDs and the
+ * Discord API routes, which are needed to find the cause of an error.
  * @param text The text to clean.
  */
-export function cleanErrorText(text: string): string {
+export function cleanLogText(text: string): string {
 	return (
 		text
-			.replaceAll(/\bhttps?:\/\/[^\s'"`<>]+/g, '<url>')
+			.replaceAll(UrlRegExp, (url) => (url.startsWith(DiscordApiUrl) ? url.split('?', 1)[0] : '<url>'))
 			// Values in the same line first, so that Discord's errors keep the name of every field:
 			.replaceAll(/".*"/g, '<value>')
 			.replaceAll(/"[^]*"/g, '<value>')
 			// PostgreSQL's details, e.g. `Key (id)=(1234)`:
 			.replaceAll(/=\([^)]*\)/g, '=(<value>)')
-			.replaceAll(/\d{17,20}/g, '<id>')
 	);
+}
+
+/**
+ * Removes what could identify somebody from the text of an error.
+ * @param text The text to clean.
+ */
+export function cleanErrorText(text: string): string {
+	return cleanLogText(text)
+		.replaceAll(UrlRegExp, '<url>')
+		.replaceAll(/\d{17,20}/g, '<id>');
+}
+
+/**
+ * Turns an error into text for the logs. Printing the error itself would also print its properties, and some of them
+ * hold the rejected value.
+ * @param error The error to print.
+ */
+export function getErrorLogText(error: Error): string {
+	const text = cleanLogText(error.stack || `${error.name}: ${error.message}`);
+	return error.cause instanceof Error ? `${text}\nCaused by: ${getErrorLogText(error.cause)}` : text;
 }
 
 /**

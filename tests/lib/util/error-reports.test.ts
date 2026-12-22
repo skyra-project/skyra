@@ -1,4 +1,4 @@
-import { cleanErrorReport, cleanErrorText } from '#utils/error-reports';
+import { cleanErrorReport, cleanErrorText, cleanLogText, getErrorLogText } from '#utils/error-reports';
 
 describe('error-reports', () => {
 	describe('cleanErrorText', () => {
@@ -18,6 +18,21 @@ describe('error-reports', () => {
 		])('GIVEN %j THEN returns %j', (input, expected) => {
 			expect(cleanErrorText(input)).toBe(expected);
 		});
+	});
+
+	test('GIVEN text for the logs THEN keeps IDs and Discord API routes without their query', () => {
+		const text =
+			'Value "typed" for 266624760782258186 at https://discord.com/api/v10/guilds/1/members/search?query=typed and https://cdn.example/a.png';
+		expect(cleanLogText(text)).toBe('Value <value> for 266624760782258186 at https://discord.com/api/v10/guilds/1/members/search and <url>');
+	});
+
+	test('GIVEN an error with a rejected value THEN leaves the value out and keeps the cause', () => {
+		const error = Object.assign(new Error('Invalid length', { cause: new Error('Value "typed" is not valid') }), { given: 'typed' });
+		const text = getErrorLogText(error);
+
+		expect(text).toContain('Invalid length');
+		expect(text).toContain('Caused by: Error: Value <value> is not valid');
+		expect(text).not.toContain('typed');
 	});
 
 	test('GIVEN a report THEN keeps only the error and its tags', () => {

@@ -18,13 +18,21 @@ if (envIsDefined('SENTRY_URL')) {
 			Sentry.consoleIntegration(),
 			Sentry.functionToStringIntegration(),
 			Sentry.linkedErrorsIntegration(),
-			Sentry.onUncaughtExceptionIntegration(),
-			Sentry.onUnhandledRejectionIntegration(),
+			// Sentry would print these errors itself, with the values that the logger removes:
+			Sentry.onUncaughtExceptionIntegration({
+				onFatalError(error) {
+					container.logger.fatal('Uncaught exception:', error);
+					void Sentry.close(2000).finally(() => process.exit(1));
+				}
+			}),
+			Sentry.onUnhandledRejectionIntegration({ mode: 'none' }),
 			Sentry.httpIntegration({ breadcrumbs: true }),
 			Sentry.prismaIntegration(),
 			Sentry.rewriteFramesIntegration({ root: rootFolder })
 		]
 	});
+
+	process.on('unhandledRejection', (error) => container.logger.fatal('Unhandled rejection:', error));
 }
 
 try {

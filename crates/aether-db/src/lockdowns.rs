@@ -29,6 +29,11 @@ pub struct Lockdown {
 	kind: u8,
 	#[serde(flatten)]
 	pub locked: Locked,
+	/// Only for categories: the channels that were synced with it when it was
+	/// locked. Any change to one ends that, so Discord does not unlock it along
+	/// with the category.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub synced_channel_ids: Option<Vec<Id<ChannelMarker>>>,
 }
 
 /// What is locked, and what to give back.
@@ -78,7 +83,7 @@ impl Lockdown {
 			Locked::Channel { .. } => 1,
 			Locked::Thread { .. } => 2,
 		};
-		Self { guild_id, user_id, kind, locked }
+		Self { guild_id, user_id, kind, locked, synced_channel_ids: None }
 	}
 }
 
@@ -127,6 +132,16 @@ impl Database {
 		.execute(&self.pool)
 		.await
 		.map(drop)
+	}
+
+	/// Changes what a saved lockdown gives back.
+	pub async fn update_lockdown(&self, id: i32, lockdown: &Lockdown) -> Result<()> {
+		sqlx::query(r#"UPDATE "schedule" SET "data" = "data" || $2 WHERE "id" = $1"#)
+			.bind(id)
+			.bind(Json(lockdown))
+			.execute(&self.pool)
+			.await
+			.map(drop)
 	}
 
 	/// Saves a lockdown in place of others, all or nothing. Returns its row.
@@ -185,10 +200,16 @@ fn reads_what_the_typescript_bot_writes() {
 			r#"{"type":1,"guildId":"1","userId":"2","channelId":"3","roleId":"1","permissionsApplied":377957124096,"permissionsOriginalAllow":2048,"permissionsOriginalDeny":0,"grantedAccess":false}"#,
 			1,
 		),
+		(
+			r#"{"type":1,"guildId":"1","userId":"2","channelId":"3","roleId":"1","permissionsApplied":2048,"permissionsOriginalAllow":0,"permissionsOriginalDeny":0,"grantedAccess":true,"syncedChannelIds":["4","5"]}"#,
+			1,
+		),
 		(r#"{"type":2,"guildId":"1","userId":"2","channelId":"3"}"#, 2),
 	] {
 		let lockdown = serde_json::from_str::<Lockdown>(json).unwrap();
-		assert_eq!(Lockdown::new(lockdown.guild_id, lockdown.user_id, lockdown.locked), lockdown);
+		let synced_channel_ids = lockdown.synced_channel_ids.clone();
+		let new = Lockdown::new(lockdown.guild_id, lockdown.user_id, lockdown.locked);
+		assert_eq!(Lockdown { synced_channel_ids, ..new }, lockdown);
 		assert_eq!(lockdown.kind, kind);
 		let value = serde_json::to_value(&lockdown).unwrap();
 		assert_eq!(value, serde_json::from_str::<Value>(json).unwrap());

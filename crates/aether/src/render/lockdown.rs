@@ -3,7 +3,10 @@
 use time::OffsetDateTime;
 use twilight_model::{
 	channel::message::{Component, component::ButtonStyle},
-	id::{Id, marker::RoleMarker},
+	id::{
+		Id,
+		marker::{ChannelMarker, RoleMarker},
+	},
 };
 
 use super::{
@@ -16,6 +19,9 @@ use crate::lockdown::{Done, LockdownError, Place};
 
 /// The reason in the audit log when the time is over.
 pub const ENDED: &str = "The lockdown has ended";
+
+/// The most channels to name in an answer.
+const MOST_CHANNELS: usize = 20;
 
 /// The channel, or the server.
 fn what(place: Place) -> String {
@@ -46,8 +52,16 @@ pub fn locked(place: Place, done: Done) -> String {
 	lines.join("\n")
 }
 
-pub fn unlocked(place: Place) -> String {
-	format!("{TICK} Unlocked {} for {}.", what(place), role(place))
+/// `failed` are the channels of a category that Discord did not let her unlock.
+pub fn unlocked(place: Place, failed: &[Id<ChannelMarker>]) -> String {
+	let unlocked = format!("{TICK} Unlocked {} for {}.", what(place), role(place));
+	if failed.is_empty() {
+		return unlocked;
+	}
+	let channels =
+		failed.iter().take(MOST_CHANNELS).map(|channel| format!("<#{channel}>")).collect::<Vec<_>>().join(", ");
+	let more = if failed.len() > MOST_CHANNELS { ", …" } else { "" };
+	format!("{unlocked}\n-# Discord didn't let me unlock these channels, so check their permissions: {channels}{more}")
 }
 
 pub fn role_not_below_yours() -> String {

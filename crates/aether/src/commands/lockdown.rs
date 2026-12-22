@@ -112,8 +112,8 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 		match unlock(invocation, place, Unknown::Ask).await {
 			Err(LockdownError::Unknown) => Answer::card(render::confirm(place, can_manage)),
 			result => {
-				result.map_err(|error| failure(place, error))?;
-				Answer::text(render::unlocked(place))
+				let failed = result.map_err(|error| failure(place, error))?;
+				Answer::text(render::unlocked(place, &failed))
 			}
 		}
 	};
@@ -147,11 +147,15 @@ pub async fn press(invocation: &mut Invocation, id: &str) -> Result {
 			return Err(Failure::Told(member_lacks(missing, channel)));
 		}
 	}
-	unlock(invocation, place, Unknown::Unlock).await.map_err(|error| failure(place, error))?;
-	invocation.answer(Answer::text(render::unlocked(place))).await
+	let failed = unlock(invocation, place, Unknown::Unlock).await.map_err(|error| failure(place, error))?;
+	invocation.answer(Answer::text(render::unlocked(place, &failed))).await
 }
 
-async fn unlock(invocation: &Invocation, place: Place, unknown: Unknown) -> Result<(), LockdownError> {
+async fn unlock(
+	invocation: &Invocation,
+	place: Place,
+	unknown: Unknown,
+) -> Result<Vec<Id<ChannelMarker>>, LockdownError> {
 	let reason = reason("Unlocked", &invocation.user);
 	invocation.bot.unlock(place, Order { by: invocation.user.id, reason: &reason }, unknown).await
 }

@@ -9,6 +9,7 @@ import { Colors } from '#utils/constants';
 import {
 	deleteMessage,
 	getCustomEmojiUrl,
+	getEmojiId,
 	getEmojiReactionFormat,
 	getEncodedTwemoji,
 	getTwemojiUrl,
@@ -65,7 +66,8 @@ export class UserModerationEvent extends ModerationListener<ArgumentType, unknow
 	}
 
 	protected preProcess([, emoji, , blockedReactions]: Readonly<ArgumentType>) {
-		return blockedReactions.includes(emoji) ? 1 : null;
+		const id = getEmojiId(emoji);
+		return blockedReactions.some((blocked) => getEmojiId(blocked as SerializedEmoji) === id) ? 1 : null;
 	}
 
 	protected onDelete([data, emoji]: Readonly<ArgumentType>) {

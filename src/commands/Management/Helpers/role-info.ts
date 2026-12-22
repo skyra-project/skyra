@@ -25,6 +25,7 @@ export class UserCommand extends SkyraCommand {
 		registry.registerChatInputCommand((builder) =>
 			applyLocalizedBuilder(builder, Root.ChatInputRoleInfo)
 				.setContexts(InteractionContextType.Guild)
+				.setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
 				.addRoleOption((option) => applyLocalizedBuilder(option, Root.OptionsRoleInfoRole))
 		);
 	}

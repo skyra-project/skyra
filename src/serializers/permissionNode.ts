@@ -11,7 +11,7 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 		return this.error(t(LanguageKeys.Serializers.Unsupported));
 	}
 
-	public async isValid(value: PermissionsNode, { t, entry, guild }: Serializer.UpdateContext): Promise<boolean> {
+	public async isValid(value: PermissionsNode, { t, entity, entry, guild }: Serializer.UpdateContext): Promise<boolean> {
 		// Safe-guard checks against arbitrary data
 		if (!isObject(value)) throw t(LanguageKeys.Serializers.PermissionNodeInvalid);
 		if (Object.keys(value).length !== 3) throw t(LanguageKeys.Serializers.PermissionNodeInvalid);
@@ -21,7 +21,7 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 
 		// Check for target validity
 		let target: GuildMember | Role;
-		if (entry.name === 'permissionsRoles') {
+		if (entry.property === 'permissionsRoles') {
 			const role = guild.roles.cache.get(value.id);
 			if (!role) throw t(LanguageKeys.Serializers.PermissionNodeInvalidTarget);
 			target = role;
@@ -44,8 +44,19 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 		// Check all commands
 		const commands = this.container.stores.get('commands');
 		const checked = new Set<string>();
+
+		// The saved commands may have been removed, they must not prevent others from being changed:
+		const saved = (entity[entry.property] as readonly PermissionsNode[]).find((node) => node.id === value.id);
+		const isRemoved = (command: string) =>
+			CommandMatcher.resolve(command) === null && Boolean(saved?.allow.includes(command) || saved?.deny.includes(command));
+
 		for (const allowed of value.allow) {
 			if (checked.has(allowed)) throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command: allowed });
+
+			if (isRemoved(allowed)) {
+				checked.add(allowed);
+				continue;
+			}
 
 			const match = CommandMatcher.resolve(allowed);
 			if (match === null || !this.validCommand(commands, match)) {
@@ -56,6 +67,11 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 
 		for (const denied of value.deny) {
 			if (checked.has(denied)) throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command: denied });
+
+			if (isRemoved(denied)) {
+				checked.add(denied);
+				continue;
+			}
 
 			const match = CommandMatcher.resolve(denied);
 			if (match === null || !this.validCommand(commands, match)) {

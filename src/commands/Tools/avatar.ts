@@ -7,7 +7,7 @@ import { ApplyOptions } from '@sapphire/decorators';
 import type { ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
-import { InteractionContextType, PermissionFlagsBits, type ImageSize, type Message, type User } from 'discord.js';
+import { InteractionContextType, PermissionFlagsBits, type GuildMember, type ImageSize, type Message, type User } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Tools;
 
@@ -24,7 +24,7 @@ export class UserCommand extends SkyraCommand {
 	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
 		registry.registerChatInputCommand((builder) =>
 			applyLocalizedBuilder(builder, Root.ChatInputAvatar)
-				.setContexts(InteractionContextType.Guild)
+				.setContexts(InteractionContextType.Guild, InteractionContextType.BotDM)
 				.addUserOption((option) => applyLocalizedBuilder(option, Root.OptionsAvatarUser))
 				.addIntegerOption((option) =>
 					applyLocalizedBuilder(option, Root.OptionsAvatarSize).addChoices(VALID_SIZES.map((size) => ({ name: `${size}px`, value: size })))
@@ -43,7 +43,8 @@ export class UserCommand extends SkyraCommand {
 	public override async chatInputRun(interaction: SkyraCommand.ChatInputInteraction) {
 		const user = interaction.options.getUser('user') ?? interaction.user;
 		const size = (interaction.options.getInteger('size') ?? 2048) as ImageSize;
-		const color = interaction.member.displayColor || BrandingColors.Primary;
+		// There is no member in DMs:
+		const color = (interaction.member as GuildMember | null)?.displayColor || BrandingColors.Primary;
 		return interaction.reply({ embeds: [this.#getEmbed(user, size, color)] });
 	}
 

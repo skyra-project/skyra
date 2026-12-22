@@ -71,8 +71,7 @@ export class UserCommand extends SkyraCommand {
 		const settings = await readSettings(guild);
 		if (selected) action.assertReplaceableRole(settings, selected);
 
-		const previousId = settings[action.roleKey] ?? '';
-		const configured = guild.roles.cache.get(previousId);
+		const configured = guild.roles.cache.get(settings[action.roleKey] ?? '');
 		const role = selected ?? configured ?? (await action.createRole(guild, interaction.user));
 		await action.updateChannelsOverrides(guild, role);
 
@@ -81,7 +80,7 @@ export class UserCommand extends SkyraCommand {
 
 		const t = getSupportedUserLanguageT(interaction);
 		const content = [t(Root.SetupRestrictionRoleSuccess, { role: roleMention(role.id) })];
-		if (failed > 0) content.push(t(Root.SetupRestrictionRoleFailed, { count: failed, role: roleMention(previousId) }));
+		if (failed > 0) content.push(t(Root.SetupRestrictionRoleFailed, { count: failed, role: roleMention(role.id) }));
 		return interaction.editReply({ content: content.join('\n') });
 	}
 }

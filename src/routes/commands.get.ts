@@ -18,7 +18,8 @@ export class UserRoute extends Route {
 		const commands = this.container.stores.get('commands');
 		const language = getT(lang as LocaleString);
 		const filtered = (category ? commands.filter((cmd) => cmd.category === category) : commands).filter(
-			(cmd) => (cmd as SkyraCommand).permissionLevel < PermissionLevels.BotOwner
+			// The names that start with a zero-width space only point to another command:
+			(cmd) => (cmd as SkyraCommand).permissionLevel < PermissionLevels.BotOwner && !cmd.name.startsWith('\u200B')
 		);
 
 		return response.json(filtered.map(UserRoute.process.bind(null, language)));

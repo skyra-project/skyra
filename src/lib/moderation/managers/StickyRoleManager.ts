@@ -23,6 +23,15 @@ export class StickyRoleManager {
 		return roles.includes(roleId);
 	}
 
+	/**
+	 * Gets the roles that were replaced by another, but the member may still have.
+	 */
+	public async getReplaced(userId: string, roleId: string): Promise<readonly string[]> {
+		const settings = await readSettings(this.#guild);
+		const entry = settings.stickyRoles.find((entry) => entry.user === userId);
+		return entry ? getReplacedRoles(entry, roleId) : [];
+	}
+
 	public async fetch(userId: string): Promise<readonly string[]> {
 		// 1.0. If the entry does not exist, return empty array
 		const settings = await readSettings(this.#guild);
@@ -48,7 +57,7 @@ export class StickyRoleManager {
 		const index = settings.stickyRoles.findIndex((entry) => entry.user === userId);
 		if (index === -1) return [];
 
-		const clone: StickyRole = { user: userId, roles };
+		const clone: StickyRole = { ...entry, roles };
 		await trx.write({ stickyRoles: settings.stickyRoles.with(index, clone) }).submit();
 
 		// 4.0. Return the updated roles:
@@ -76,7 +85,7 @@ export class StickyRoleManager {
 		const roles = [...this.addRole(roleId, entry.roles)];
 
 		// 4. Write the new roles to the settings:
-		await trx.write({ stickyRoles: entries.with(index, { user: entry.user, roles }) }).submit();
+		await trx.write({ stickyRoles: entries.with(index, { ...entry, roles }) }).submit();
 
 		// 5. Return the updated roles:
 		return roles;
@@ -101,7 +110,7 @@ export class StickyRoleManager {
 			trx.write({ stickyRoles: entries.toSpliced(index, 1) });
 		} else {
 			// 3.1.b. Otherwise patch it:
-			trx.write({ stickyRoles: entries.with(index, { user: entry.user, roles }) });
+			trx.write({ stickyRoles: entries.with(index, { ...entry, roles }) });
 		}
 		await trx.submit();
 
@@ -158,4 +167,10 @@ export class StickyRoleManager {
 			if (roles.cache.has(roleId)) yield roleId;
 		}
 	}
+}
+
+export function getReplacedRoles(entry: StickyRole, roleId: string): string[] {
+	const replaced = entry.replaced?.filter(({ to }) => to === roleId) ?? [];
+	// They may have been given again for something else:
+	return replaced.map(({ from }) => from).filter((id) => !entry.roles.includes(id));
 }

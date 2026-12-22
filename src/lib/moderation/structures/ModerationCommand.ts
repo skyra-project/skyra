@@ -18,6 +18,7 @@ import { free, send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
 import { isNullishOrEmpty } from '@sapphire/utilities';
 import {
+	DiscordAPIError,
 	InteractionContextType,
 	MessageFlags,
 	type Guild,
@@ -149,6 +150,12 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 			const context = { ...shared, t, target, preHandled };
 			await this.checkTargetCanBeModerated(source, context);
 			log = await this.handle(source, context);
+		} catch (error) {
+			// Discord explains why it refused the action, such as the target not being in a voice channel:
+			if (!(error instanceof DiscordAPIError) || error.status >= 500) throw error;
+
+			const users = `- ${getTag(target)} → ${error.message}`;
+			throw t(RootCommand.ModerationFailed, { users, count: 1 });
 		} finally {
 			await this.postHandle(source, { ...parameters, preHandled });
 		}

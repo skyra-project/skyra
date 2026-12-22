@@ -49,6 +49,8 @@ export type SerializedEmoji = string & { __TYPE__: 'SerializedEmoji' };
 
 // `TwemojiRegex` is global, so using it with `test` would fail every second time.
 const fullTwemojiRegExp = new RegExp(`^(?:${TwemojiRegex.source})\\ufe0f?$`);
+// Has the emojis and flags that `TwemojiRegex` lacks:
+const unicodeEmojiRegExp = new RegExp('^\\p{RGI_Emoji}$', 'v');
 const customEmojiRegExp = /^[as]\d{17,19}$/;
 
 /**
@@ -56,7 +58,7 @@ const customEmojiRegExp = /^[as]\d{17,19}$/;
  * @param emoji The emoji to validate.
  */
 export function isValidTwemoji(emoji: string) {
-	return fullTwemojiRegExp.test(emoji);
+	return fullTwemojiRegExp.test(emoji) || unicodeEmojiRegExp.test(emoji);
 }
 
 export function isValidCustomEmoji(emoji: string) {
@@ -95,10 +97,10 @@ export function isSerializedTwemoji(emoji: SerializedEmoji) {
 
 /**
  * Gets the ID of the emoji.
- * This is the input for URL encoded Twemojis or the ID of the emoji for custom ones
+ * This is the input without variation selectors for URL encoded Twemojis or the ID of the emoji for custom ones
  */
 export function getEmojiId(emoji: SerializedEmoji): string {
-	return isSerializedTwemoji(emoji) ? emoji : emoji.slice(1);
+	return isSerializedTwemoji(emoji) ? withoutVariationSelectors(emoji) : emoji.slice(1);
 }
 
 /**
@@ -151,5 +153,12 @@ export function getEmojiObject(emoji: string): EmojiObject | null {
 export function resolveEmojiId(emoji: EmojiObject | SerializedEmoji): string {
 	if (isNullish(emoji)) return '';
 
-	return typeof emoji === 'string' ? getEmojiId(emoji) : (emoji.id ?? encodeURIComponent(emoji.name!));
+	return typeof emoji === 'string' ? getEmojiId(emoji) : (emoji.id ?? withoutVariationSelectors(encodeURIComponent(emoji.name!)));
+}
+
+/**
+ * Removes U+FE0F from an encoded emoji, as not every keyboard adds it: `❤` and `❤️` are the same reaction.
+ */
+function withoutVariationSelectors(encoded: string) {
+	return encoded.replaceAll('%EF%B8%8F', '');
 }

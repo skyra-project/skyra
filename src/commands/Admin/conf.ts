@@ -8,6 +8,7 @@ import {
 	SchemaKey,
 	set,
 	writeSettingsTransaction,
+	type GuildData,
 	type GuildDataKey,
 	type ReadonlyGuildData
 } from '#lib/database';
@@ -17,7 +18,7 @@ import { SettingsMenu, SkyraArgs, SkyraSubcommand } from '#lib/structures';
 import type { GuildMessage } from '#lib/types';
 import { PermissionLevels } from '#lib/types';
 import { isValidCustomEmoji, isValidSerializedTwemoji, isValidTwemoji } from '#lib/util/functions/emojis';
-import { replyPrivately } from '#utils/functions';
+import { isAdmin, replyPrivately } from '#utils/functions';
 import { assertManageableRoles, assertMemberPermissions } from '#utils/moderation-utilities';
 import { inlineCode } from '@discordjs/builders';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
@@ -25,7 +26,7 @@ import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type Messag
 import { filter, map, toArray } from '@sapphire/iterator-utilities';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
-import { isNullish, toTitleCase } from '@sapphire/utilities';
+import { isNullish, toTitleCase, type Awaitable } from '@sapphire/utilities';
 import {
 	ChannelType,
 	InteractionContextType,
@@ -53,6 +54,9 @@ const AssignableRoleKeys = new Set<GuildDataKey>([
 	'rolesRestrictedReaction',
 	'rolesRestrictedVoice'
 ]);
+
+/** The settings that decide who can configure Skyra. */
+const AccessRoleKeys = new Set<GuildDataKey>(['rolesAdmin', 'rolesModerator']);
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	aliases: ['settings', 'config', 'configs', 'configuration'],
@@ -145,22 +149,37 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	public chatInputRemove(interaction: SkyraSubcommand.Interaction) {
-		return this.#chatInputUpdate(interaction, remove);
+		return this.#chatInputUpdate(interaction, (settings, key, args) => {
+			// The suggestions are stored values, which may not be valid input, such as deleted channels:
+			const values = settings[key.property] as unknown;
+			const index = Array.isArray(values) ? values.indexOf(interaction.options.getString('value', true)) : -1;
+			return index === -1 ? remove(settings, key, args) : { [key.property]: (values as unknown[]).toSpliced(index, 1) };
+		});
 	}
 
 	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
 		const key = interaction.options.getString('key', true);
+		await this.#assertAccess(interaction, key);
 		return replyPrivately(interaction, await this.#reset(interaction.guild, getSupportedUserLanguageT(interaction), key), 'settings');
 	}
 
 	async #chatInputUpdate(interaction: SkyraSubcommand.Interaction, update: Update) {
+		const key = interaction.options.getString('key', true);
+		await this.#assertAccess(interaction, key);
+
 		const value = interaction.options.getString('value', true);
 		const args = SkyraArgs.fromOption(this as MessageCommand, interaction, value, getSupportedUserLanguageT(interaction));
-		return replyPrivately(
-			interaction,
-			await this.#update(interaction.guild, args, interaction.options.getString('key', true), update),
-			'settings'
-		);
+		return replyPrivately(interaction, await this.#update(interaction.guild, args, key, update), 'settings');
+	}
+
+	/**
+	 * Ensures only Skyra's administrators choose who is one, as with the message command and the dashboard. Discord only
+	 * checks the permissions of the slash command.
+	 */
+	async #assertAccess(interaction: SkyraSubcommand.Interaction, path: string) {
+		const [, schemaKey] = this.#resolveKey(path);
+		if (!AccessRoleKeys.has(schemaKey.property) || (await isAdmin(interaction.member))) return;
+		this.error(LanguageKeys.Preconditions.Administrator, { command: this });
 	}
 
 	/**
@@ -289,4 +308,4 @@ export class UserCommand extends SkyraSubcommand {
 	}
 }
 
-type Update = (settings: ReadonlyGuildData, key: SchemaKey, args: SkyraArgs) => ReturnType<typeof set>;
+type Update = (settings: ReadonlyGuildData, key: SchemaKey, args: SkyraArgs) => Awaitable<Partial<GuildData>>;

@@ -1,0 +1,69 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{FromRow, types::Json};
+use time::PrimitiveDateTime;
+use twilight_model::id::{
+	Id,
+	marker::{GuildMarker, UserMarker},
+};
+
+use crate::{Database, Result};
+
+/// A row of `schedule`. Until the TypeScript bot is retired, either bot must be
+/// able to run what the other wrote.
+#[derive(Clone, Debug, FromRow)]
+pub struct ScheduleRow {
+	pub id: i32,
+	pub task_id: String,
+	/// UTC.
+	pub time: PrimitiveDateTime,
+	/// A cron pattern.
+	pub recurring: Option<String>,
+	pub data: Json<Value>,
+}
+
+/// The `data` of every `moderationEnd…` row.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ModerationTask {
+	#[serde(rename = "caseID")]
+	pub case_id: i32,
+	#[serde(rename = "userID")]
+	pub user_id: Id<UserMarker>,
+	#[serde(rename = "guildID")]
+	pub guild_id: Id<GuildMarker>,
+	/// Rows from before 2024 lack it.
+	#[serde(rename = "type")]
+	pub kind: Option<i16>,
+	pub duration: i64,
+	#[serde(rename = "extraData")]
+	pub extra_data: Option<Value>,
+	#[serde(default, rename = "scheduleRetryCount", skip_serializing_if = "Option::is_none")]
+	pub retry_count: Option<u32>,
+}
+
+impl Database {
+	/// What is due at `now`, oldest first.
+	pub async fn due_tasks(&self, now: PrimitiveDateTime, limit: i64) -> Result<Vec<ScheduleRow>> {
+		sqlx::query_as(
+			r#"SELECT "id", "task_id", "time", "recurring", "data" FROM "schedule"
+			WHERE "time" <= $1 ORDER BY "time", "id" LIMIT $2"#,
+		)
+		.bind(now)
+		.bind(limit)
+		.fetch_all(&self.pool)
+		.await
+	}
+
+	pub async fn postpone_task(&self, id: i32, time: PrimitiveDateTime) -> Result<()> {
+		sqlx::query(r#"UPDATE "schedule" SET "time" = $2 WHERE "id" = $1"#)
+			.bind(id)
+			.bind(time)
+			.execute(&self.pool)
+			.await
+			.map(drop)
+	}
+
+	pub async fn delete_task(&self, id: i32) -> Result<()> {
+		sqlx::query(r#"DELETE FROM "schedule" WHERE "id" = $1"#).bind(id).execute(&self.pool).await.map(drop)
+	}
+}

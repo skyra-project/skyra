@@ -1,0 +1,207 @@
+//! Needs `DATABASE_URL` to point at a PostgreSQL 15 server. Each test gets its
+//! own database there.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use aether_db::{
+	CaseError, CaseFlags, CaseKind, Completes, Database, NewCase, PgPool, SettingsStore,
+	settings::{KEYS, Kind, ReactionRole, StickyRoles, UniqueRoleSet},
+};
+use serde_json::{Value, json};
+use sqlx::Row;
+use time::{Duration, OffsetDateTime, PrimitiveDateTime};
+use twilight_model::id::{Id, marker::GuildMarker};
+
+const GUILD: Id<GuildMarker> = Id::new(254_360_814_063_058_944);
+
+fn case(user: u64, kind: CaseKind) -> NewCase<'static> {
+	NewCase {
+		guild_id: GUILD,
+		user_id: Id::new(user),
+		moderator_id: Id::new(9),
+		kind,
+		undo: false,
+		duration: None,
+		reason: None,
+		image_url: None,
+		extra_data: None,
+		completes: (kind == CaseKind::Ban).then_some(Completes { kinds: &[CaseKind::Ban], role: None }),
+	}
+}
+
+async fn scheduled(pool: &PgPool) -> Vec<(String, Value)> {
+	let rows = sqlx::query(r#"SELECT "task_id", "data" FROM "schedule" ORDER BY "id""#).fetch_all(pool).await.unwrap();
+	rows.iter().map(|row| (row.get("task_id"), row.get("data"))).collect()
+}
+
+#[sqlx::test]
+async fn every_setting_survives_a_round_trip(pool: PgPool) {
+	let database = Database::new(pool);
+	let store = SettingsStore::new(database.clone());
+	let mut edit = store.edit(GUILD).await.unwrap();
+	for key in KEYS.iter() {
+		let entry = match key.kind {
+			Kind::Boolean => json!(edit.clone_value(&key.property) != json!(true)),
+			Kind::Duration { .. } => json!(90_000),
+			Kind::Integer { maximum, .. } => json!(maximum),
+			Kind::Structured => continue,
+			Kind::Language => json!("es-ES"),
+			_ => json!("254360814063058944"),
+		};
+		let is_list = edit.clone_value(&key.property).is_array();
+		edit.set(key, if is_list { json!([entry]) } else { entry }).unwrap();
+	}
+	edit.sticky_roles =
+		[StickyRoles { user: Id::new(5), roles: [Id::new(6)].into_iter().collect() }].into_iter().collect();
+	edit.reaction_roles = [ReactionRole { channel: Id::new(1), emoji: "s2".into(), message: None, role: Id::new(3) }]
+		.into_iter()
+		.collect();
+	edit.roles_unique_role_sets =
+		[UniqueRoleSet { name: "colours".into(), roles: [Id::new(7)].into_iter().collect() }].into_iter().collect();
+	let saved = edit.save().await.unwrap();
+
+	let defaults = serde_json::to_value(aether_db::GuildSettings::default()).unwrap();
+	let values = serde_json::to_value(&*saved).unwrap();
+	for key in KEYS.iter() {
+		assert_ne!(values[&key.property], defaults[&key.property], "{} was not changed", key.name);
+	}
+	assert_eq!(SettingsStore::new(database).get(GUILD).await.unwrap(), saved);
+}
+
+trait CloneValue {
+	fn clone_value(&self, property: &str) -> Value;
+}
+
+impl CloneValue for aether_db::GuildSettings {
+	fn clone_value(&self, property: &str) -> Value {
+		serde_json::to_value(self).unwrap()[property].clone()
+	}
+}
+
+#[sqlx::test]
+async fn a_row_is_created_by_the_first_change_only(pool: PgPool) {
+	let store = SettingsStore::new(Database::new(pool.clone()));
+	let rows =
+		|| async { sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM "guilds""#).fetch_one(&pool).await.unwrap() };
+	store.get(GUILD).await.unwrap();
+	store.edit(GUILD).await.unwrap().save().await.unwrap();
+	let mut dropped = store.edit(GUILD).await.unwrap();
+	dropped.events_timeout = true;
+	drop(dropped);
+	assert_eq!(rows().await, 0);
+	assert!(!store.get(GUILD).await.unwrap().events_timeout);
+
+	let mut edit = store.edit(GUILD).await.unwrap();
+	edit.events_timeout = true;
+	edit.save().await.unwrap();
+	assert_eq!(rows().await, 1);
+}
+
+#[sqlx::test]
+async fn edits_at_the_same_time_do_not_undo_each_other(pool: PgPool) {
+	let store = Arc::new(SettingsStore::new(Database::new(pool)));
+	let edits = (1..=20).map(|role| {
+		let store = Arc::clone(&store);
+		tokio::spawn(async move {
+			let mut edit = store.edit(GUILD).await.unwrap();
+			edit.roles_public.add(Id::new(role));
+			edit.save().await.unwrap();
+		})
+	});
+	for edit in edits.collect::<Vec<_>>() {
+		edit.await.unwrap();
+	}
+	assert_eq!(store.get(GUILD).await.unwrap().roles_public.len(), 20);
+}
+
+#[test]
+fn refused_values_name_the_key_and_the_value() {
+	let mut settings = aether_db::GuildSettings::default();
+	let mut set = |property: &str, value: Value| {
+		let key = KEYS.iter().find(|key| key.property == property).unwrap();
+		settings.set(key, value).map_err(|error| error.to_string())
+	};
+	assert_eq!(set("rolesAdmin", json!(["1", "x"])).unwrap_err(), r#"rolesAdmin: "x" is not a valid value"#);
+	assert_eq!(set("rolesInitial", json!(["1"])).unwrap_err(), r#"rolesInitial: ["1"] is not a valid value"#);
+	assert_eq!(
+		set("noMentionSpamMentionsAllowed", json!(1001)).unwrap_err(),
+		"noMentionSpamMentionsAllowed: 1001 is not between 0 and 1000"
+	);
+	assert_eq!(set("stickyRoles", json!([])).unwrap_err(), "stickyRoles: this setting cannot be changed here");
+	set("rolesAdmin", json!(["1", "2", "1"])).unwrap();
+	set("selfmodLinksThresholdMaximum", json!(5)).unwrap();
+	set("selfmodLinksThresholdMaximum", Value::Null).unwrap();
+	assert_eq!(settings.roles_admin.len(), 2);
+	assert_eq!(settings.selfmod_links_threshold_maximum, 10);
+}
+
+#[sqlx::test]
+async fn cases_made_at_the_same_time_get_consecutive_numbers(pool: PgPool) {
+	let database = Database::new(pool);
+	let created = (1..=30).map(|user| {
+		let database = database.clone();
+		tokio::spawn(async move { database.create_case(case(user, CaseKind::Kick)).await.unwrap().case.id })
+	});
+	let mut ids = BTreeSet::new();
+	for id in created.collect::<Vec<_>>() {
+		ids.insert(id.await.unwrap());
+	}
+	assert_eq!(ids, (1..=30).collect());
+}
+
+#[sqlx::test]
+async fn a_case_replaces_the_open_one_and_its_schedule(pool: PgPool) {
+	let database = Database::new(pool.clone());
+	let day = Some(Duration::DAY);
+	let first = database.create_case(NewCase { duration: day, ..case(5, CaseKind::Ban) }).await.unwrap().case;
+	assert_eq!(first.flags, CaseFlags::TEMPORARY);
+	let task = json!({
+		"caseID": 1, "userID": "5", "guildID": "254360814063058944", "type": 0, "duration": 86_400_000, "extraData": null,
+	});
+	assert_eq!(scheduled(&pool).await, [("moderationEndBan".to_owned(), task)]);
+	database.create_case(NewCase { duration: day, ..case(6, CaseKind::Ban) }).await.unwrap();
+
+	let unban = database.create_case(NewCase { undo: true, ..case(5, CaseKind::Ban) }).await.unwrap();
+	assert_eq!((unban.case.id, unban.completed), (3, vec![1]));
+	assert_eq!(scheduled(&pool).await.len(), 1);
+	assert!(database.case(GUILD, 1).await.unwrap().unwrap().flags.contains(CaseFlags::COMPLETED));
+	assert_eq!(
+		database.cases(GUILD, Some(Id::new(5)), 10, 0).await.unwrap().iter().map(|case| case.id).collect::<Vec<_>>(),
+		[3, 1]
+	);
+}
+
+#[sqlx::test]
+async fn the_schedule_follows_edits_of_the_case(pool: PgPool) {
+	let database = Database::new(pool.clone());
+	database.create_case(case(5, CaseKind::Ban)).await.unwrap();
+	database.create_case(case(5, CaseKind::Kick)).await.unwrap();
+
+	let edited = database.edit_case_duration(GUILD, 1, Some(Duration::HOUR)).await.unwrap();
+	assert_eq!(edited.flags, CaseFlags::TEMPORARY);
+	let end = edited.expires_at().unwrap();
+	let at = |time: OffsetDateTime| PrimitiveDateTime::new(time.date(), time.time());
+	assert!(database.due_tasks(at(end - Duration::SECOND), 10).await.unwrap().is_empty());
+	assert_eq!(database.due_tasks(at(end), 10).await.unwrap().len(), 1);
+
+	let past = database.edit_case_duration(GUILD, 1, Some(Duration::MICROSECOND)).await;
+	assert!(matches!(past, Err(CaseError::InPast)));
+	let kick = database.edit_case_duration(GUILD, 2, Some(Duration::HOUR)).await;
+	assert!(matches!(kick, Err(CaseError::DurationNotEditable)));
+	assert_eq!(scheduled(&pool).await.len(), 1);
+
+	database.close_case(GUILD, 1, CaseFlags::ARCHIVED).await.unwrap();
+	assert!(scheduled(&pool).await.is_empty());
+	assert!(matches!(database.edit_case_duration(GUILD, 1, None).await, Err(CaseError::Closed)));
+}
+
+#[sqlx::test]
+async fn only_users_who_opt_out_of_dms_have_a_row(pool: PgPool) {
+	let database = Database::new(pool.clone());
+	let user = Id::new(5);
+	database.set_moderation_dm(user, false).await.unwrap();
+	assert!(!database.moderation_dm(user).await.unwrap());
+	database.set_moderation_dm(user, true).await.unwrap();
+	assert!(database.moderation_dm(user).await.unwrap());
+	assert_eq!(sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM "user""#).fetch_one(&pool).await.unwrap(), 0);
+}

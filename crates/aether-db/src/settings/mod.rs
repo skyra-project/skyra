@@ -1,0 +1,11 @@
+//! The settings of a guild: one row of `guilds`, one field per column.
+
+mod field;
+mod key;
+mod store;
+mod table;
+
+pub use field::{List, ReactionRole, StickyRoles, UniqueRoleSet};
+pub use key::{InvalidValue, Key, Kind, Problem};
+pub use store::{Edit, SettingsStore};
+pub use table::{GuildSettings, KEYS};

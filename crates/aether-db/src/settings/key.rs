@@ -1,0 +1,133 @@
+use std::fmt::{self, Display, Formatter};
+
+use serde_json::Value;
+use twilight_model::id::marker::GenericMarker;
+
+use crate::ids;
+
+/// What a setting holds. For a list, what each entry holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+	Boolean,
+	/// Milliseconds.
+	Duration {
+		maximum: i64,
+	},
+	Emoji,
+	Guild,
+	Hostname,
+	Integer {
+		minimum: i64,
+		maximum: i64,
+	},
+	InviteCode,
+	Language,
+	Role,
+	/// Has its own commands, and is not set through a key.
+	Structured,
+	TextChannel,
+	VoiceChannel,
+	Word,
+}
+
+impl Kind {
+	/// The longest text the column holds.
+	fn maximum_length(self) -> Option<usize> {
+		match self {
+			Self::Emoji | Self::Hostname => Some(128),
+			Self::Word => Some(32),
+			_ => None,
+		}
+	}
+}
+
+#[derive(Debug)]
+pub struct Key {
+	pub(super) index: usize,
+	/// The column, and the name `/conf` and error messages use.
+	pub name: &'static str,
+	/// The name in the API.
+	pub property: String,
+	pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Problem {
+	Length { value: String, maximum: usize },
+	Range { value: i64, minimum: i64, maximum: i64 },
+	Structured,
+	Type { value: Value },
+}
+
+/// Displays as `<key>: <reason>`, which the dashboard relies on.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{property}: {problem}")]
+pub struct InvalidValue {
+	pub property: &'static str,
+	pub problem: Problem,
+}
+
+impl Display for Problem {
+	fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Length { value, maximum } => write!(f, "{value} is longer than {maximum} characters"),
+			Self::Range { value, minimum, maximum } => write!(f, "{value} is not between {minimum} and {maximum}"),
+			Self::Structured => f.write_str("this setting cannot be changed here"),
+			Self::Type { value } => write!(f, "{value} is not a valid value"),
+		}
+	}
+}
+
+impl Key {
+	/// Checks what does not depend on the guild. Whether a channel or a role
+	/// exists is up to the caller, which has the store.
+	pub(super) fn check(&self, value: &Value) -> Result<(), Problem> {
+		if self.kind == Kind::Structured {
+			return Err(Problem::Structured);
+		}
+		match value {
+			Value::Array(entries) => entries.iter().try_for_each(|entry| self.check_entry(entry)),
+			value => self.check_entry(value),
+		}
+	}
+
+	fn check_entry(&self, value: &Value) -> Result<(), Problem> {
+		let range = |minimum, maximum| match value.as_i64() {
+			Some(value) if (minimum..=maximum).contains(&value) => Ok(()),
+			Some(value) => Err(Problem::Range { value, minimum, maximum }),
+			None => Err(Problem::Type { value: value.clone() }),
+		};
+		let is_valid = match self.kind {
+			_ if value.is_null() => true,
+			Kind::Duration { maximum } => return range(0, maximum),
+			Kind::Integer { minimum, maximum } => return range(minimum, maximum),
+			Kind::Boolean => value.is_boolean(),
+			Kind::Guild | Kind::Role | Kind::TextChannel | Kind::VoiceChannel => {
+				value.as_str().is_some_and(|id| ids::parse::<GenericMarker>(id).is_some())
+			}
+			Kind::Emoji | Kind::Hostname | Kind::InviteCode | Kind::Language | Kind::Word => value.is_string(),
+			Kind::Structured => false,
+		};
+		if !is_valid {
+			return Err(Problem::Type { value: value.clone() });
+		}
+		match (self.kind.maximum_length(), value.as_str()) {
+			(Some(maximum), Some(value)) if value.chars().count() > maximum => {
+				Err(Problem::Length { value: value.to_owned(), maximum })
+			}
+			_ => Ok(()),
+		}
+	}
+}
+
+/// `selfmod_links_enabled` to `selfmodLinksEnabled`.
+pub(super) fn camel_case(field: &str) -> String {
+	let mut words = field.split('_');
+	let first = words.next().unwrap_or_default().to_owned();
+	words.fold(first, |mut property, word| {
+		let (initial, rest) = word.split_at(1);
+		property.push_str(&initial.to_ascii_uppercase());
+		property.push_str(rest);
+		property
+	})
+}

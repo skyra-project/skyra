@@ -10,11 +10,16 @@ rust-version = "1.95"
 version      = "8.0.0-alpha.0"
 
 [workspace.dependencies]
-aether-store = { path = "crates/aether-store" }
 
-compact_str              = "0.10.0"
+bitflags                 = "2.13"
+compact_str              = { version = "0.10.0", features = ["serde"] }
 parking_lot              = "0.13.0"
+serde                    = { version = "1.0", features = ["derive"] }
 serde_json               = "1.0"
+sqlx                     = { version = "0.9.1", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "time"] }
+thiserror                = "2.0"
+time                     = "0.3"
+tokio                    = { version = "1.55", features = ["macros", "rt-multi-thread", "sync"] }
 twilight-cache-inmemory  = "0.18.0"
 twilight-model           = "0.18.0"
 twilight-util            = { version = "0.18.0", features = ["permission-calculator"] }

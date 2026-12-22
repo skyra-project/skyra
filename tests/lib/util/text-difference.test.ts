@@ -1,0 +1,26 @@
+import { getTextDifference } from '#utils/text-difference';
+
+describe('getTextDifference', () => {
+	test('GIVEN a changed word THEN marks the old and the new one', () => {
+		expect(getTextDifference('one two', 'one *three*')).toBe('one  ~~two~~ **\\*three\\***');
+	});
+
+	test('GIVEN a long text with a short change THEN returns the difference', () => {
+		const text = 'a'.repeat(3990);
+		expect(getTextDifference(`${text} old`, `${text} new`)).toBe(`${text}  ~~old~~ **new**`);
+	});
+
+	test('GIVEN many different emojis THEN fits in a description without cutting any', () => {
+		const result = getTextDifference('😀'.repeat(1900), '😁'.repeat(1900));
+		expect(result.length).toBeLessThan(4096);
+		expect(result).toMatch(/^~~(?:😀)+…~~\n\*\*(?:😁)+…\*\*$/u);
+	});
+
+	test('GIVEN a change after a long start that does not fit THEN shows the change', () => {
+		const text = 'a '.repeat(1500);
+		const result = getTextDifference(`${text}${'b'.repeat(900)}`, `${text}${'c'.repeat(900)}`);
+		expect(result.length).toBeLessThan(4096);
+		expect(result).toContain('bbb~~');
+		expect(result).toContain('ccc**');
+	});
+});

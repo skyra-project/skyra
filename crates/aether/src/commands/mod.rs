@@ -1,6 +1,7 @@
 //! The slash commands. Discord decides who can use each, starting from the
 //! permission in its definition.
 
+mod automod;
 mod case;
 mod conf;
 mod moderation;
@@ -63,6 +64,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	let mut commands = moderation::definitions().into_iter().map(|command| ("Moderation", command)).collect::<Vec<_>>();
 	commands.push(("Moderation", case::definition()));
 	commands.push(("Management", conf::definition()));
+	commands.extend(automod::definitions().into_iter().map(|command| ("Management", command)));
 	commands.extend(roles::definitions().into_iter().map(|command| ("Management", command)));
 	commands.push((
 		"Moderation",
@@ -287,7 +289,10 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 				"setup" => roles::setup(invocation, &options).await,
 				"sticky-roles" => roles::sticky_roles(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
-				_ => moderation::run(invocation, &name, &options).await,
+				_ => match name.strip_prefix("automod-") {
+					Some(filter) => automod::run(invocation, filter, &options).await,
+					None => moderation::run(invocation, &name, &options).await,
+				},
 			}
 		}
 		(InteractionType::ApplicationCommandAutocomplete, Some(InteractionData::ApplicationCommand(data))) => {
@@ -296,6 +301,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			let name = data.name.clone();
 			let options = Options::new(*data);
 			let choices = match &*name {
+				"automod-words" => automod::complete(invocation, &options).await?,
 				"conf" => conf::complete(invocation, &options).await?,
 				"reaction-roles" | "role-sets" => roles::complete(invocation, &name, &options).await?,
 				_ => Vec::new(),

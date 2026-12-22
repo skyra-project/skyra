@@ -1,4 +1,7 @@
 use aether_automod::{Filter, Infraction, Threshold};
+use aether_db::settings::Kind;
+use serde_json::Value;
+use time::Duration;
 use twilight_model::{
 	channel::message::Component,
 	id::{
@@ -7,7 +10,12 @@ use twilight_model::{
 	},
 };
 
-use super::{Card, Tone, person};
+use super::{
+	Card, Tone,
+	commands::{TICK, refusal},
+	duration, escape, person,
+	settings::{HARD_ACTIONS, show, soft_action},
+};
 
 /// What the member is told in the channel, by a message that mentions them.
 pub fn alert(user: Id<UserMarker>, infractions: &[&Infraction]) -> String {
@@ -24,6 +32,63 @@ pub fn alert(user: Id<UserMarker>, infractions: &[&Infraction]) -> String {
 		Filter::Words => "that word is not allowed here.",
 	});
 	lines.map(|line| format!("<@{user}>, {line}")).collect::<Vec<_>>().join("\n")
+}
+
+/// The settings of a filter.
+pub struct Shown<'a> {
+	pub title: &'a str,
+	/// The end of the name of its command.
+	pub command: &'a str,
+	pub is_enabled: bool,
+	pub soft_action: i64,
+	pub hard_action: i64,
+	pub duration: Option<Duration>,
+	pub threshold: i64,
+	pub period: Duration,
+	/// Only of the word filter.
+	pub words: Option<&'a Value>,
+}
+
+pub fn filter(filter: &Shown, is_changed: bool) -> Vec<Component> {
+	let state = if filter.is_enabled { "on" } else { "off" };
+	let saved = if is_changed { format!("{TICK} ") } else { String::new() };
+	let duration_of = |duration: Option<Duration>| duration.filter(|duration| duration.is_positive());
+	let mut facts = vec![format!("When it finds something: {}", soft_action(filter.soft_action))];
+	facts.push(match usize::try_from(filter.hard_action).ok().and_then(|number| HARD_ACTIONS.get(number)) {
+		None | Some(&"nothing") => "Punishment: none".to_owned(),
+		Some(name) => {
+			let has_length = !matches!(*name, "kick" | "softban");
+			let length =
+				duration_of(filter.duration).filter(|_| has_length).map(|length| format!(" for {}", duration(length)));
+			let when = match (filter.threshold, duration_of(Some(filter.period))) {
+				(0, _) | (_, None) => "every time".to_owned(),
+				(threshold, Some(period)) => format!("after {threshold} in {}", duration(period)),
+			};
+			format!("Punishment: {name}{}, {when}", length.unwrap_or_default())
+		}
+	});
+	if let Some(words) = filter.words {
+		facts.push(format!("Words: {}", show(Kind::Word, words, 1500)));
+	}
+	let tone = if filter.is_enabled { Tone::Green } else { Tone::Red };
+	Card {
+		facts,
+		footer: format!("Change it with `/automod-{} edit`. `/conf` has the rest of its settings.", filter.command),
+		..Card::new(tone, format!("{saved}**{}** · {state}", filter.title))
+	}
+	.build()
+}
+
+pub fn nothing_to_change() -> String {
+	refusal("There is nothing to change.", "Choose at least one of the options.")
+}
+
+pub fn word_exists(word: &str) -> String {
+	refusal(&format!("**{}** is already blocked.", escape(word)), "")
+}
+
+pub fn word_unknown(word: &str) -> String {
+	refusal(&format!("**{}** isn't blocked.", escape(word)), "")
 }
 
 /// What a member did against the filters.

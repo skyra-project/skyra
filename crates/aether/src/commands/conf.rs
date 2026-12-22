@@ -129,7 +129,7 @@ fn keys() -> impl Iterator<Item = &'static Key> {
 	KEYS.iter().filter(|key| key.kind != Kind::Structured)
 }
 
-fn find(name: &str) -> Option<&'static Key> {
+pub fn find(name: &str) -> Option<&'static Key> {
 	keys().find(|key| key.name == name)
 }
 
@@ -194,10 +194,7 @@ fn parse(guild: &Guild, key: &'static Key, text: &str) -> Result<Value> {
 			"off" | "false" | "f" | "no" | "n" | "disable" | "disabled" | "0" | "-" => false.into(),
 			_ => return Err(unknown()),
 		},
-		Kind::Duration { maximum } => {
-			let duration = super::options::read_duration(text, Duration::ZERO, Duration::milliseconds(maximum))?;
-			i64::try_from(duration.whole_milliseconds())?.into()
-		}
+		Kind::Duration { .. } => parse_duration(key, text)?,
 		Kind::Integer { .. } => text.parse::<i64>().map_err(|_| unknown())?.into(),
 		Kind::HardAction => {
 			let named = render::HARD_ACTIONS.iter().position(|name| *name == lowercase);
@@ -238,6 +235,12 @@ fn parse(guild: &Guild, key: &'static Key, text: &str) -> Result<Value> {
 		Kind::Emoji => parse_emoji(text).into(),
 		Kind::Structured => return Err(unknown()),
 	})
+}
+
+pub fn parse_duration(key: &'static Key, text: &str) -> Result<Value> {
+	let Kind::Duration { maximum } = key.kind else { return Err(anyhow::anyhow!("not a duration").into()) };
+	let duration = super::options::read_duration(text, Duration::ZERO, Duration::milliseconds(maximum))?;
+	Ok(i64::try_from(duration.whole_milliseconds())?.into())
 }
 
 /// Finds a channel or role by its mention, ID or name.

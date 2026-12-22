@@ -63,7 +63,7 @@ fn code(text: &str) -> String {
 	format!("`{}`", text.replace('`', "'"))
 }
 
-fn show(kind: Kind, value: &Value, maximum: usize) -> String {
+pub fn show(kind: Kind, value: &Value, maximum: usize) -> String {
 	match value {
 		Value::Null => "not set".to_owned(),
 		Value::Array(entries) if entries.is_empty() => "none".to_owned(),
@@ -124,12 +124,17 @@ pub fn unknown_value(key: &Key, value: &str) -> String {
 	refusal(&format!("**{}** can't be **{}**.", key.name, escape(&shorten(value, 100))), what)
 }
 
+/// `option` is where to set it.
+pub fn needs_duration(option: &str) -> String {
+	refusal(
+		"A mute or timeout by automod needs a duration from 5 seconds to 28 days.",
+		&format!("Set `{option}` first."),
+	)
+}
+
 pub fn invalid(errors: &[InvalidValue]) -> String {
 	let lines = errors.iter().map(|InvalidValue { key, problem }| match problem {
-		Problem::TimeoutDuration { .. } => refusal(
-			"A mute or timeout by automod needs a duration from 5 seconds to 28 days.",
-			&format!("Set `{}` first.", key.name),
-		),
+		Problem::TimeoutDuration { .. } => needs_duration(key.name),
 		Problem::Type { value: Value::String(text) } if key.kind == Kind::Emoji => refusal(
 			&format!("I don't know the emoji **{}**.", escape(&percent_decode_str(text).decode_utf8_lossy())),
 			"",

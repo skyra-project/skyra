@@ -48,17 +48,16 @@ pub fn log(offence: Offence, infractions: &[&Infraction]) -> Vec<Component> {
 		(_, true) => "Message deleted",
 		(_, false) => "Message flagged",
 	};
+	let tone = if offence.deleted { Tone::Red } else { Tone::Amber };
+	let headline = format!("**{what}** · {} in <#{}>", person(offence.username, offence.user), offence.channel);
 	Card {
-		tone: if offence.deleted { Tone::Red } else { Tone::Amber },
-		headline: format!("**{what}** · {} in <#{}>", person(offence.username, offence.user), offence.channel),
-		facts: Vec::new(),
 		quote: Some(offence.content.to_owned()),
-		image: None,
 		footer: format!(
 			"Automod: {filters} · [{}]({})",
 			if offence.deleted { "Jump to where it was" } else { "Jump to message" },
 			offence.link
 		),
+		..Card::new(tone, headline)
 	}
 	.build()
 }

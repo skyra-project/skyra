@@ -616,7 +616,8 @@ impl Bot {
 			return Err(ModerationError::NoDuration);
 		}
 
-		if request.moderator.is_none() && !lift && action.removes() && self.was_removed(guild, user).await? {
+		if request.moderator.is_none() && !lift && action.removes() && self.recent_removal(guild, user).await?.is_some()
+		{
 			return Err(ModerationError::AlreadyActive);
 		}
 
@@ -1183,21 +1184,19 @@ impl Bot {
 		Ok(Attachment::from_bytes(evidence.filename.to_owned(), response.bytes().await?.into(), 0))
 	}
 
-	/// Turns the moderation log off when its channel no longer exists.
+	/// Turns off the logs in a channel when it no longer exists.
 	pub async fn forget_log_channel(&self, guild: GuildId, channel: Id<ChannelMarker>, error: &twilight_http::Error) {
 		if error_code(error) != Some(10_003) {
-			tracing::debug!(%guild, %error, "could not post in the moderation log");
+			tracing::debug!(%guild, %error, "could not post in a log");
 			return;
 		}
 		let result = async {
 			let mut settings = self.settings.edit(guild).await?;
-			if settings.channels_logs_moderation == Some(channel) {
-				settings.channels_logs_moderation = None;
-			}
+			settings.forget_log_channel(channel);
 			settings.save().await
 		};
 		if let Err(error) = result.await {
-			tracing::warn!(%guild, %error, "could not turn the moderation log off");
+			tracing::warn!(%guild, %error, "could not turn the logs of a channel off");
 		}
 	}
 
@@ -1206,12 +1205,13 @@ impl Bot {
 		name.await.unwrap_or_else(|| "Unknown user".to_owned())
 	}
 
-	/// Whether someone removed the user a moment ago.
-	async fn was_removed(&self, guild: GuildId, user: UserId) -> Result<bool> {
+	/// The case of a removal of the user a moment ago.
+	pub async fn recent_removal(&self, guild: GuildId, user: UserId) -> Result<Option<Case>> {
 		let filter = CaseFilter { user: Some(user), ..CaseFilter::default() };
-		let latest = self.database.cases(guild, filter, 1, 0).await?;
-		Ok(latest.first().is_some_and(|case| {
+		let latest = self.database.cases(guild, filter, 1, 0).await?.into_iter().next();
+		Ok(latest.filter(|case| {
 			matches!(case.kind, Some(CaseKind::Ban | CaseKind::Softban | CaseKind::Kick))
+				&& !case.flags.contains(CaseFlags::UNDO)
 				&& case.created_at.is_some_and(|created_at| OffsetDateTime::now_utc() - created_at < RECENT)
 		}))
 	}

@@ -23,6 +23,7 @@ use twilight_model::{
 
 use crate::{
 	automod::Invites,
+	logs::Logs,
 	moderation::{Targets, error_code},
 };
 
@@ -70,6 +71,7 @@ pub struct Bot {
 	pub store: Store,
 	pub automod: Automod,
 	pub invites: Invites,
+	pub logs: Logs,
 	pub targets: Targets,
 	/// What a stopping process waits for.
 	pub tasks: TaskTracker,
@@ -102,6 +104,7 @@ impl Bot {
 				store: Store::new(me),
 				automod: Automod::default(),
 				invites: Invites::default(),
+				logs: Logs::default(),
 				targets: Targets::default(),
 				tasks: TaskTracker::new(),
 				shards: OnceLock::new(),
@@ -201,19 +204,13 @@ impl Bot {
 			Event::BanRemove(event) => self.ban_changed(event.guild_id, event.user.id, true),
 			Event::MemberUpdate(event) => self.timeout_changed(event, &before),
 			Event::VoiceStateUpdate(event) if event.channel_id.is_some() => {
-				let Some(guild) = event.guild_id else { return };
-				if !event.mute {
-					return self.voice_unmuted(guild, event.user_id);
+				if let Some(guild) = event.guild_id {
+					self.voice_changed(guild, event.user_id, event.mute);
 				}
-				let (bot, user) = (Arc::clone(self), event.user_id);
-				tokio::spawn(async move {
-					if let Err(error) = bot.end_voice_mute(guild, user).await {
-						tracing::warn!(%guild, %error, "could not end a voice mute");
-					}
-				});
 			}
 			_ => {}
 		}
+		self.log(event, before);
 	}
 
 	fn arrived(&self, guild: Id<GuildMarker>) {

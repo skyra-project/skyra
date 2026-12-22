@@ -264,9 +264,23 @@ impl Bot {
 		Ok(false)
 	}
 
+	/// Lifts a voice mute that is over, now that its member is connected, or
+	/// ends its case if someone else lifted it. Called on the shard's task.
+	pub fn voice_changed(self: &Arc<Self>, guild: GuildId, user: UserId, is_muted: bool) {
+		if !is_muted {
+			return self.voice_unmuted(guild, user);
+		}
+		let bot = Arc::clone(self);
+		tokio::spawn(async move {
+			if let Err(error) = bot.end_voice_mute(guild, user).await {
+				tracing::warn!(%guild, %error, "could not end a voice mute");
+			}
+		});
+	}
+
 	/// Ends the case of a voice mute that someone lifted where the audit log is
 	/// hidden from Skyra. Called on the shard's task.
-	pub fn voice_unmuted(self: &Arc<Self>, guild: GuildId, user: UserId) {
+	fn voice_unmuted(self: &Arc<Self>, guild: GuildId, user: UserId) {
 		if self.has_permission(guild, Permissions::VIEW_AUDIT_LOG) {
 			return;
 		}

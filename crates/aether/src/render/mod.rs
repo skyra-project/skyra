@@ -6,7 +6,9 @@
 
 pub mod automod;
 pub mod commands;
+pub mod logs;
 pub mod moderation;
+mod permissions;
 pub mod roles;
 pub mod settings;
 
@@ -14,7 +16,9 @@ use time::{Duration, OffsetDateTime};
 use twilight_model::{
 	channel::message::{
 		Component,
-		component::{Container, MediaGallery, MediaGalleryItem, TextDisplay, UnfurledMediaItem},
+		component::{
+			Container, FileDisplay, MediaGallery, MediaGalleryItem, Section, TextDisplay, Thumbnail, UnfurledMediaItem,
+		},
 	},
 	id::{Id, marker::UserMarker},
 };
@@ -28,7 +32,7 @@ pub enum Tone {
 	Amber = 0xff_c1_07,
 	/// Something was given back or lifted.
 	Green = 0x4c_af_50,
-	/// An answer.
+	/// An answer, or something that changed.
 	Blue = 0x1e_88_e5,
 }
 
@@ -36,6 +40,12 @@ pub enum Tone {
 const MAXIMUM_CARD: usize = 4000;
 /// The most that twilight lets a single text have.
 const MAXIMUM_TEXT: usize = 2000;
+/// The most components that a message can have, also inside others.
+const MAXIMUM_COMPONENTS: usize = 40;
+/// The most texts beside a thumbnail.
+const MAXIMUM_SECTION: usize = 3;
+/// The most images in a gallery.
+const MAXIMUM_MEDIA: usize = 10;
 
 /// A headline with the event and the person, what it is about, and a small last
 /// line.
@@ -47,14 +57,48 @@ pub struct Card {
 	pub facts: Vec<String>,
 	/// Written by someone else.
 	pub quote: Option<String>,
-	/// The name of an image that is attached to the message.
-	pub image: Option<String>,
+	/// The address of a small image beside the headline.
+	pub thumbnail: Option<String>,
+	pub media: Vec<Media>,
+	/// The name of a file that is attached to the message.
+	pub file: Option<String>,
 	pub footer: String,
 }
 
+/// An image or a video.
+#[derive(Clone, Debug)]
+pub struct Media {
+	pub url: String,
+	pub is_spoiler: bool,
+}
+
+impl Media {
+	/// One that is attached to the message.
+	pub fn attached(name: &str) -> Self {
+		Self { url: format!("attachment://{name}"), is_spoiler: false }
+	}
+
+	fn into_item(self) -> MediaGalleryItem {
+		MediaGalleryItem { description: None, media: unfurled(self.url), spoiler: self.is_spoiler.then_some(true) }
+	}
+}
+
 impl Card {
+	pub fn new(tone: Tone, headline: String) -> Self {
+		Self {
+			tone,
+			headline,
+			facts: vec![],
+			quote: None,
+			thumbnail: None,
+			media: vec![],
+			file: None,
+			footer: String::new(),
+		}
+	}
+
 	pub fn build(self) -> Vec<Component> {
-		let facts = self.facts.join("\n");
+		let facts = shorten(&self.facts.join("\n"), MAXIMUM_TEXT);
 		let footer = format!("-# {}", self.footer);
 		let mut texts = vec![self.headline];
 		if !facts.is_empty() {
@@ -63,24 +107,54 @@ impl Card {
 		if let Some(quote) = self.quote.filter(|quote| !quote.trim().is_empty()) {
 			const MARK: &str = ">>> ";
 			let used = texts.iter().map(|text| length(text)).sum::<usize>() + length(&footer);
-			let quote = shorten(&quote, MAXIMUM_CARD - used - 3 * MARK.len());
+			let quote = shorten(&quote, MAXIMUM_CARD.saturating_sub(used + 3 * MARK.len()).max(1));
 			texts.extend(split(&quote, MAXIMUM_TEXT - MARK.len()).map(|part| format!("{MARK}{part}")));
 		}
 		let mut components = texts.into_iter().map(text).collect::<Vec<_>>();
-		if let Some(name) = self.image {
-			let media = UnfurledMediaItem {
-				content_type: None,
-				height: None,
-				proxy_url: None,
-				url: format!("attachment://{name}"),
-				width: None,
-			};
-			let items = vec![MediaGalleryItem { description: None, media, spoiler: None }];
+		if let Some(url) = self.thumbnail {
+			let thumbnail = Thumbnail { description: None, id: None, media: unfurled(url), spoiler: None };
+			let accessory = Box::new(Component::Thumbnail(thumbnail));
+			let rest = components.split_off(components.len().min(MAXIMUM_SECTION));
+			components = vec![Component::Section(Section { accessory, components, id: None })];
+			components.extend(rest);
+		}
+		if !self.media.is_empty() {
+			let items = self.media.into_iter().take(MAXIMUM_MEDIA).map(Media::into_item).collect();
 			components.push(Component::MediaGallery(MediaGallery { id: None, items }));
+		}
+		if let Some(name) = self.file {
+			let file = unfurled(format!("attachment://{name}"));
+			components.push(Component::File(FileDisplay { file, id: None, spoiler: None }));
 		}
 		components.push(text(footer));
 		card(self.tone, components)
 	}
+}
+
+/// Whether these fit in one message.
+pub fn fit(cards: &[Component]) -> bool {
+	let (count, texts) = weigh(cards);
+	count <= MAXIMUM_COMPONENTS && texts <= MAXIMUM_CARD
+}
+
+/// How many components there are, and how long their texts are.
+fn weigh(components: &[Component]) -> (usize, usize) {
+	components.iter().fold((0, 0), |(count, texts), component| {
+		let (inner_count, inner_texts) = match component {
+			Component::Container(container) => weigh(&container.components),
+			Component::Section(section) => {
+				let (count, texts) = weigh(&section.components);
+				(count + 1, texts)
+			}
+			Component::TextDisplay(text) => (0, length(&text.content)),
+			_ => (0, 0),
+		};
+		(count + 1 + inner_count, texts + inner_texts)
+	})
+}
+
+fn unfurled(url: String) -> UnfurledMediaItem {
+	UnfurledMediaItem { content_type: None, height: None, proxy_url: None, url, width: None }
 }
 
 fn text(content: String) -> Component {

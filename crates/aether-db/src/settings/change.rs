@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use twilight_model::id::{
 	Id,
-	marker::{RoleMarker, UserMarker},
+	marker::{ChannelMarker, RoleMarker, UserMarker},
 };
 
 use super::{GuildSettings, InvalidValue, KEYS, Key, Kind, List, Problem, StickyRoles};
@@ -62,6 +62,16 @@ impl GuildSettings {
 			}
 		}
 		is_changed
+	}
+
+	/// Turns off the logs in a channel that no longer exists.
+	pub fn forget_log_channel(&mut self, channel: Id<ChannelMarker>) {
+		let id = json!(channel);
+		let values = serde_json::to_value(&*self).expect("settings are JSON");
+		let is_log = |key: &&Key| key.name.starts_with("channels.logs.") && values[&key.property] == id;
+		for key in KEYS.iter().filter(is_log) {
+			self.set(key, Value::Null).expect("a log can be off");
+		}
 	}
 
 	/// Removes a role that no longer exists from every setting.

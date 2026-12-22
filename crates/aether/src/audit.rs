@@ -104,7 +104,7 @@ impl Bot {
 }
 
 /// When something happened.
-pub fn created_at(id: Id<AuditLogEntryMarker>) -> OffsetDateTime {
+pub fn created_at(id: impl Snowflake) -> OffsetDateTime {
 	let nanoseconds = i128::from(id.timestamp()) * 1_000_000;
 	OffsetDateTime::from_unix_timestamp_nanos(nanoseconds).expect("Discord's times are valid")
 }

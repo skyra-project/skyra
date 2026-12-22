@@ -7,6 +7,7 @@ mod by_hand;
 mod commands;
 mod config;
 mod gateway;
+mod logs;
 mod members;
 mod moderation;
 mod render;

@@ -6,7 +6,7 @@ use twilight_model::{
 	id::{Id, marker::UserMarker},
 };
 
-use super::{Card, Tone, at, duration, escape, moderator, person, quoted, shorten};
+use super::{Card, Media, Tone, at, duration, escape, moderator, person, quoted, shorten};
 
 /// The longest reason that Discord takes for its audit log.
 const MAXIMUM_REASON: usize = 512;
@@ -57,7 +57,7 @@ pub fn rule(name: &str) -> String {
 /// The message about a case in the moderation log. `image` is the name of the
 /// attached one.
 pub fn log(case: &Case, user: &str, image: Option<&str>) -> Vec<Component> {
-	Card { image: image.map(ToOwned::to_owned), ..describe(case, user) }.build()
+	Card { media: image.map(Media::attached).into_iter().collect(), ..describe(case, user) }.build()
 }
 
 /// The name of an uploaded image.
@@ -121,12 +121,10 @@ fn describe(case: &Case, user: &str) -> Card {
 
 	let created_at = case.created_at.unwrap_or_else(OffsetDateTime::now_utc);
 	Card {
-		tone: case.kind.map_or(Tone::Amber, |kind| tone(kind, lift)),
-		headline,
 		facts,
 		quote: case.reason.clone(),
-		image: None,
 		footer: format!("Case {} · by {} · {}", case.id, author(case), at(created_at, 'f')),
+		..Card::new(case.kind.map_or(Tone::Amber, |kind| tone(kind, lift)), headline)
 	}
 }
 

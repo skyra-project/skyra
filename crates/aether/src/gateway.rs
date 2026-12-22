@@ -80,6 +80,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 			() = &mut shutdown => break,
 			_ = sweep.tick() => {
 				bot.store.sweep_messages(SystemTime::now());
+				bot.logs.sweep();
 				bot.invites.sweep();
 			}
 			result = &mut timed => result?,

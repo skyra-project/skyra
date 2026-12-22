@@ -6,7 +6,7 @@ use std::{
 	time::{Duration, Instant, SystemTime},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail};
 use tokio::{sync::watch, task::JoinSet, time};
 use twilight_gateway::{
 	CloseFrame, ConfigBuilder, Event, Intents, Shard, ShardId, ShardState, StreamExt,
@@ -33,7 +33,8 @@ const INTENTS: Intents = Intents::GUILDS
 	.union(Intents::GUILD_MESSAGE_REACTIONS)
 	.union(Intents::MESSAGE_CONTENT);
 
-/// How long a stopping process waits for its shards. Docker kills it after 10 seconds.
+/// How long a stopping process waits for its shards and tasks. Docker kills it
+/// after 10 seconds, and with many guilds the snapshot takes some of them.
 const SHUTDOWN: Duration = Duration::from_secs(4);
 
 /// How long a connection has to last to be a good one, and the longest pause
@@ -87,7 +88,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 	let mut cleanup = tokio::spawn(cleanup::run(Arc::clone(&bot), config.cleanup_confirmed_before));
 	let mut streams = tokio::spawn(twitch::run(Arc::clone(&bot)));
 	let mut sweep = time::interval(Duration::from_secs(60));
-	let mut stopped = Vec::new();
+	let (mut stopped, mut is_refused) = (Vec::new(), false);
 	tokio::pin!(shutdown);
 	loop {
 		tokio::select! {
@@ -100,10 +101,12 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 			result = &mut timed => result?,
 			result = &mut cleanup => result?,
 			result = &mut streams => result?,
-			// Discord refused the token, the intents or the shard count.
+			// Discord refused the token, the intents or the shard count. The
+			// next process asks again.
 			Some(shard) = shards.join_next() => {
 				stopped.push(shard?);
-				ensure!(!shards.is_empty(), "every shard stopped");
+				is_refused = true;
+				break;
 			}
 		}
 	}
@@ -113,10 +116,11 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 	cleanup.abort();
 	streams.abort();
 	stop.send_replace(true);
+	let deadline = time::Instant::now() + SHUTDOWN;
 	stopped.extend(shards.join_all().await);
 	// An action in progress still needs its case.
 	bot.tasks.close();
-	if time::timeout(SHUTDOWN, bot.tasks.wait()).await.is_err() {
+	if time::timeout_at(deadline, bot.tasks.wait()).await.is_err() {
 		tracing::warn!(tasks = bot.tasks.len(), "stopped before every task finished");
 	}
 
@@ -124,6 +128,9 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 		stopped.sort_unstable_by_key(|(number, _)| *number);
 		let shards = stopped.into_iter().map(|(_, session)| session).collect();
 		snapshot::save(path, &Sessions { intents: INTENTS.bits(), shards }, &bot.store)?;
+	}
+	if is_refused {
+		bail!("Discord closed a shard for good");
 	}
 	Ok(())
 }

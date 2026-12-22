@@ -63,6 +63,19 @@ async fn main() -> Result<()> {
 		}
 		Some(command) => bail!("{command} is not a command"),
 	}
+	// From the start, as a container ignores what nothing listens to.
+	let shutdown = tokio::spawn(shutdown());
+	let stop = async { shutdown.await.expect("waiting for a signal does not panic") };
+	tokio::pin!(stop);
+	let (bot, config) = tokio::select! {
+		started = start() => started?,
+		() = &mut stop => return Ok(()),
+	};
+	gateway::run(bot, &config, stop).await
+}
+
+/// Checks everything and starts what the website and Twitch talk to.
+async fn start() -> Result<(Arc<Bot>, Config)> {
 	let mut config = Config::from_env()?;
 	let database = connect().await?;
 	ensure!(database.is_migrated().await?, "run `aether migrate` first, but only on a database that no other bot uses");
@@ -82,7 +95,7 @@ async fn main() -> Result<()> {
 		let router = twitch::router(Arc::clone(&bot));
 		tokio::spawn(server::serve(listener, router, TWITCH_LIMIT));
 	}
-	gateway::run(bot, &config, shutdown()).await
+	Ok((bot, config))
 }
 
 async fn connect() -> Result<Database> {

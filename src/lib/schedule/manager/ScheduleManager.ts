@@ -74,15 +74,15 @@ export class ScheduleManager {
 		if (this.queue.length) {
 			// Process the active tasks, they're sorted by the time they end
 			const now = Date.now();
-			const execute: Promise<ResponseValue>[] = [];
+			const execute: Promise<void>[] = [];
 			for (const entry of this.queue) {
 				if (entry.time.getTime() > now) break;
-				execute.push(entry.run());
+				execute.push(this._run(entry));
 			}
 
 			// Check if the Schedule has a task to run and run them if they exist
 			if (!execute.length) return;
-			await this._handleResponses(await Promise.all(execute));
+			await Promise.all(execute);
 		}
 
 		this._checkInterval();
@@ -101,10 +101,13 @@ export class ScheduleManager {
 		if (index !== -1) this.queue.splice(index, 1);
 	}
 
-	private async _handleResponses(responses: readonly ResponseValue[]) {
-		const results = await Promise.allSettled(responses.map((response) => this._handleResponse(response)));
-		for (const result of results) {
-			if (result.status === 'rejected') container.logger.error(result.reason);
+	private async _run(entry: ScheduleEntry) {
+		try {
+			// Handle the response without waiting for the other entries, otherwise this one would run again if any of them
+			// takes longer than the interval:
+			await this._handleResponse(await entry.run());
+		} catch (error) {
+			container.logger.error(error);
 		}
 	}
 

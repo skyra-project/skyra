@@ -2,17 +2,33 @@ import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
-import { getModeration } from '#utils/functions';
+import { hours, minutes } from '#utils/common';
+import { getLogPrefix, getModeration } from '#utils/functions';
 import type { SchemaKeys } from '#utils/moderationConstants';
 import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
-import { DiscordAPIError, RESTJSONErrorCodes, type Guild, type Snowflake } from 'discord.js';
+import { DiscordAPIError, HTTPError, RESTJSONErrorCodes, type Guild, type Snowflake } from 'discord.js';
+
+const Root = LanguageKeys.Commands.Moderation;
 
 const UnknownErrors: unknown[] = [
 	RESTJSONErrorCodes.UnknownMember,
 	RESTJSONErrorCodes.UnknownRole,
 	RESTJSONErrorCodes.UnknownUser,
 	RESTJSONErrorCodes.UnknownBan
+];
+
+const NetworkErrors: unknown[] = [
+	'EAI_AGAIN',
+	'ECONNREFUSED',
+	'ECONNRESET',
+	'ENOTFOUND',
+	'EPIPE',
+	'ETIMEDOUT',
+	'UND_ERR_BODY_TIMEOUT',
+	'UND_ERR_CONNECT_TIMEOUT',
+	'UND_ERR_HEADERS_TIMEOUT',
+	'UND_ERR_SOCKET'
 ];
 
 export abstract class ModerationTask<T = unknown> extends Task {
@@ -29,9 +45,8 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		try {
 			await this.handle(guild, data);
 		} catch (error) {
-			// If it could not be undone, leave the entry pending so moderators can see it, and let the schedule report the
-			// error. If the target is gone, there is nothing left to undo.
-			if (!this.#isTargetGone(error)) throw error;
+			// If there is nothing left to undo, complete the entry. Otherwise leave it pending, so moderators can see it.
+			if (!this.isTargetGone(error)) return this.#handleError(guild, data, error);
 		}
 
 		// Mark the moderation entry as complete.
@@ -53,9 +68,36 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		};
 	}
 
-	#isTargetGone(error: unknown) {
+	/**
+	 * Whether the error means that there is nothing left to undo.
+	 */
+	protected isTargetGone(error: unknown) {
 		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code);
-		return error instanceof UserError && error.identifier === LanguageKeys.Commands.Moderation.ActionRequiredMember;
+		return error instanceof UserError && (error.identifier === Root.ActionRequiredMember || error.identifier === Root.ActionRoleNotConfigured);
+	}
+
+	async #handleError(guild: Guild, data: ModerationData<T>, error: unknown): Promise<PartialResponseValue> {
+		if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.TargetUserIsNotConnectedToVoice) {
+			this.container.logger.warn(`${getLogPrefix(this)} Case ${data.caseID} from ${data.guildID} did not end: user is not in a voice channel`);
+			return { type: ResponseType.Finished };
+		}
+
+		if (this.#isTemporary(error)) {
+			// The time of the task changes with each retry, so use the time the entry expires:
+			const entry = await getModeration(guild).fetch(data.caseID);
+			if (Date.now() < (entry?.expiresTimestamp ?? 0) + hours(24)) {
+				return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
+			}
+		}
+
+		// Let the schedule report the error:
+		throw error;
+	}
+
+	#isTemporary(error: unknown) {
+		// HTTPError is only thrown for 5xx, and AbortError when the request times out:
+		if (error instanceof HTTPError) return true;
+		return error instanceof Error && (error.name === 'AbortError' || NetworkErrors.includes((error as NodeJS.ErrnoException).code));
 	}
 
 	protected abstract handle(guild: Guild, data: ModerationData<T>): unknown;

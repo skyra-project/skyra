@@ -260,7 +260,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 */
 	async #handleUndoPreRolesReplace(member: GuildMember, role: Role, reason: string, position: number) {
 		const { guild } = member;
-		const entry = await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
+		const entry = await this.retrieveLastModerationEntryFromUser({ guild, userId: member.id });
 		if (isNullish(entry)) {
 			await member.roles.remove(role, reason);
 			return;
@@ -279,6 +279,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		roles.delete(role.id);
 
 		await member.edit({ roles: [...roles], reason });
+
+		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails:
+		await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
 	}
 
 	/**

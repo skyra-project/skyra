@@ -1,5 +1,6 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationActions, ModerationTask, type ModerationData } from '#lib/moderation';
+import { UserError } from '@sapphire/framework';
 import { fetchT } from '@sapphire/plugin-i18next';
 import type { Guild } from 'discord.js';
 
@@ -10,5 +11,11 @@ export class UserModerationTask extends ModerationTask {
 		const actionData = await this.getActionData(guild, data.userID);
 		await ModerationActions.mute.undo(guild, { user: data.userID, reason }, actionData);
 		return null;
+	}
+
+	protected override isTargetGone(error: unknown) {
+		// Even if the role was deleted, the roles that were taken from the user have not been given back:
+		if (error instanceof UserError && error.identifier === LanguageKeys.Commands.Moderation.ActionRoleNotConfigured) return false;
+		return super.isTargetGone(error);
 	}
 }

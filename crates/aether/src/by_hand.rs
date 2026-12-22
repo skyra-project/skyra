@@ -238,9 +238,11 @@ impl Bot {
 			CaseKind::Ban => &[CaseKind::Ban, CaseKind::Softban],
 			_ => &[action.kind],
 		};
-		if let Some(unfinished) = self.database.unfinished_action(guild, user).await?
-			&& kinds.iter().any(|kind| *kind as i16 == unfinished.data.kind)
-		{
+		let unfinished = self.database.unfinished_actions(guild, user).await?;
+		// An older one stays while Discord does not let her look into it.
+		if unfinished.iter().any(|unfinished| {
+			unfinished.created_at > action.at - RECENT && kinds.iter().any(|kind| *kind as i16 == unfinished.data.kind)
+		}) {
 			return Ok(true);
 		}
 		for kind in kinds {

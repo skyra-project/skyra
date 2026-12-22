@@ -312,7 +312,9 @@ async fn a_long_timeout_is_due_before_discord_ends_it(pool: PgPool) {
 #[sqlx::test]
 async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
 	let database = Database::new(pool.clone());
-	let new = case(5, CaseKind::Kick);
+	let mut new = case(5, CaseKind::Kick);
+	// The database does not keep nanoseconds.
+	new.created_at = new.created_at.replace_microsecond(new.created_at.microsecond()).unwrap();
 	let data = UnfinishedCase {
 		moderator_id: new.moderator_id,
 		kind: new.kind as i16,
@@ -329,10 +331,11 @@ async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
 	// It could not be looked into, and something else happened since.
 	let later = UnfinishedAction { created_at: new.created_at + Duration::HOUR, ..action.clone() };
 	database.begin_action(&later).await.unwrap();
+	assert_eq!(database.unfinished_actions(GUILD, new.user_id).await.unwrap(), [action.clone(), later.clone()]);
 	database.create_case(new).await.unwrap();
-	assert!(database.unfinished_action(GUILD, new.user_id).await.unwrap().is_some());
-	database.create_case(NewCase { created_at: later.created_at, ..new }).await.unwrap();
-	assert_eq!(database.unfinished_action(GUILD, new.user_id).await.unwrap(), None);
+	assert_eq!(database.unfinished_actions(GUILD, new.user_id).await.unwrap(), std::slice::from_ref(&later));
+	database.forget_action(&later).await.unwrap();
+	assert_eq!(database.unfinished_actions(GUILD, new.user_id).await.unwrap(), []);
 
 	// One that cannot be read does not hide the others.
 	database.begin_action(&action).await.unwrap();
@@ -340,7 +343,7 @@ async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
 	database.begin_action(&UnfinishedAction { user_id: Id::new(6), ..later }).await.unwrap();
 	let now = new.created_at + Duration::DAY;
 	assert_eq!(database.interrupted_actions(now, 10).await.unwrap().len(), 1);
-	assert_eq!(database.unfinished_action(GUILD, new.user_id).await.unwrap(), None);
+	assert_eq!(database.unfinished_actions(GUILD, new.user_id).await.unwrap(), []);
 }
 
 #[sqlx::test]

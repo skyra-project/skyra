@@ -13,6 +13,9 @@ const MAXIMUM_REASON: usize = 512;
 
 /// How every reason of an action begins in Discord's audit log.
 const AUDIT_PREFIX: &str = "[Action] ";
+/// What the TypeScript bot writes in its languages. Those without a translation
+/// have it in English.
+const AUDIT_PREFIXES: [&str; 2] = [AUDIT_PREFIX, "[Acción] "];
 
 /// In Discord's audit log, for a role given to someone who came back.
 pub const CAME_BACK: &str = "Came back, and gets this role again";
@@ -193,7 +196,7 @@ pub fn audit_reason(kind: CaseKind, lift: bool, reason: Option<&str>) -> String 
 
 /// Whether Skyra wrote a reason of Discord's audit log for an action.
 pub fn is_audit_reason(reason: &str) -> bool {
-	reason.starts_with(AUDIT_PREFIX)
+	AUDIT_PREFIXES.iter().any(|prefix| reason.starts_with(prefix))
 }
 
 /// The reason of the case that ends a timed one.

@@ -48,6 +48,11 @@ impl Entry {
 		self.changes.iter().any(|change| change.key == key)
 	}
 
+	/// Whether it changed something to this. Nothing is `null`.
+	pub fn has_new(&self, key: &str, value: &Value) -> bool {
+		self.changes.iter().any(|change| change.key == key && change.new_value == *value)
+	}
+
 	/// Whether it gave or took a role.
 	pub fn has_role(&self, role: Id<RoleMarker>, given: bool) -> bool {
 		let key = if given { "$add" } else { "$remove" };

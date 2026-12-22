@@ -1,6 +1,8 @@
 import { isMainClient } from '#utils/functions';
-import { Listener } from '@sapphire/framework';
+import { ApplyOptions } from '@sapphire/decorators';
+import { Events, Listener } from '@sapphire/framework';
 
+@ApplyOptions<Listener.Options>({ event: Events.ShardReady })
 export class UserListener extends Listener {
 	public async run(shardId: number) {
 		if (!isMainClient()) return;

@@ -282,7 +282,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			return;
 		}
 
-		const endedRoles = await this.#fetchEndedRestrictionRoles(member);
+		const endedRoles = await this.#fetchEndedRestrictionRoles(member, entry);
 		const roles = new Set(member.roles.cache.keys());
 		for (const roleId of Array.isArray(entry.extraData) ? entry.extraData : []) {
 			const role = member.guild.roles.cache.get(roleId);
@@ -300,10 +300,10 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	}
 
 	/**
-	 * Fetches the roles of the restrictions that ended. The active ones are sticky roles, and the ones that were given by
-	 * hand have no entry.
+	 * Fetches the roles of the restrictions that ended after the entry took them. The active ones are sticky roles, and if
+	 * the restriction ended before, the role was given again by hand.
 	 */
-	async #fetchEndedRestrictionRoles(member: GuildMember) {
+	async #fetchEndedRestrictionRoles(member: GuildMember, entry: ModerationAction.Entry<Type>) {
 		const settings = await readSettings(member);
 		const stickyRoles = await getStickyRoles(member).get(member.id);
 		const entries = [...(await getModeration(member).fetch({ userId: member.id })).values()];
@@ -319,10 +319,28 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			if (isNullish(roleId) || stickyRoles.includes(roleId)) continue;
 
 			const last = entries.find((entry) => entry.type === type && !entry.isArchived());
-			if (last?.isUndo() || last?.isCompleted()) roles.add(roleId);
+			if (isNullish(last)) continue;
+
+			const endedAt = last.isUndo() ? last.createdAt : last.isCompleted() ? last.expiresTimestamp : null;
+			if (endedAt !== null && endedAt >= this.#getTakenTimestamp(entries, entry, roleId)) roles.add(roleId);
 		}
 
 		return roles;
+	}
+
+	/**
+	 * Gets when a role was taken from the member. If there are overlapping entries, the first one took it, and the others
+	 * took it over.
+	 */
+	#getTakenTimestamp(entries: readonly ModerationAction.Entry[], entry: ModerationAction.Entry<Type>, roleId: Snowflake) {
+		let timestamp = entry.createdAt;
+		for (const previous of entries) {
+			if (previous.type !== entry.type || previous.id >= entry.id) continue;
+			if (previous.isUndo() || !Array.isArray(previous.extraData) || !previous.extraData.includes(roleId)) break;
+			timestamp = previous.createdAt;
+		}
+
+		return timestamp ?? 0;
 	}
 
 	/**

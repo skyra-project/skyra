@@ -1,4 +1,5 @@
 mod access;
+mod api;
 mod automod;
 mod bot;
 mod commands;
@@ -6,14 +7,17 @@ mod config;
 mod gateway;
 mod moderation;
 mod render;
+mod settings;
 mod snapshot;
 mod timed;
+
+use std::sync::Arc;
 
 use aether_db::Database;
 use anyhow::{Context, Result, bail, ensure};
 use bot::Bot;
 use config::Config;
-use tokio::signal;
+use tokio::{net::TcpListener, signal};
 use tracing_subscriber::EnvFilter;
 use twilight_http::Client;
 use twilight_model::{
@@ -47,7 +51,13 @@ async fn main() -> Result<()> {
 	let http = client(&config);
 	let me = http.current_user().await?.model().await?;
 
-	gateway::run(Bot::new(me.id, http, database), &config, shutdown()).await
+	let bot = Bot::new(me.id, http, database);
+	if let Some(config) = &config.api {
+		let listener = TcpListener::bind(config.address).await.context("could not listen on API_ADDRESS")?;
+		let router = api::router(Arc::clone(&bot), config.secret.clone());
+		tokio::spawn(async move { axum::serve(listener, router).await });
+	}
+	gateway::run(bot, &config, shutdown()).await
 }
 
 async fn connect() -> Result<Database> {
@@ -68,7 +78,7 @@ fn client(config: &Config) -> Client {
 async fn register(http: &Client, id: Id<ApplicationMarker>) -> Result<()> {
 	let application = http.current_user_application().await?.model().await?;
 	ensure!(application.id == id, "the token belongs to {} ({}), not to {id}", application.name, application.id);
-	let commands = commands::definitions();
+	let commands = commands::definitions().into_iter().map(|(_, command)| command).collect::<Vec<_>>();
 	http.interaction(id).set_global_commands(&commands).await?;
 	tracing::info!(application = application.name, count = commands.len(), "registered the commands");
 	Ok(())

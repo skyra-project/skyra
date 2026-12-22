@@ -143,6 +143,7 @@ async fn run_shard(
 				if let Event::Ready(_) | Event::Resumed = event {
 					tracing::info!(shard = number, event = ?event.kind(), "connected");
 				}
+				bot.connected(number, &event);
 				bot.handle(&event);
 			}
 			// The shard reconnects by itself.

@@ -86,7 +86,7 @@ macro_rules! settings {
 					}
 					index += 1;)*
 					unreachable!("key {index} is not in the table")
-				}).map_err(|problem| InvalidValue { property: &key.property, problem })
+				}).map_err(|problem| InvalidValue { key, problem })
 			}
 		}
 	};
@@ -155,8 +155,8 @@ settings! {
 	selfmod_attachments_enabled: bool => "selfmod.attachments.enabled", Boolean;
 	selfmod_attachments_ignored_roles: List<RoleId> => "selfmod.attachments.ignored-roles", Role;
 	selfmod_attachments_ignored_channels: List<ChannelId> => "selfmod.attachments.ignored-channels", TextChannel;
-	selfmod_attachments_soft_action: i16 => "selfmod.attachments.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_attachments_hard_action: i16 => "selfmod.attachments.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_attachments_soft_action: i16 => "selfmod.attachments.soft-action", SoftAction;
+	selfmod_attachments_hard_action: i16 => "selfmod.attachments.hard-action", HardAction;
 	selfmod_attachments_hard_action_duration: Option<i64> => "selfmod.attachments.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_attachments_threshold_maximum: i16 = 10 => "selfmod.attachments.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_attachments_threshold_duration: i32 = 60000 => "selfmod.attachments.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -165,8 +165,8 @@ settings! {
 	selfmod_capitals_ignored_channels: List<ChannelId> => "selfmod.capitals.ignored-channels", TextChannel;
 	selfmod_capitals_minimum: i16 = 15 => "selfmod.capitals.minimum", Integer { minimum: 5, maximum: 2000 };
 	selfmod_capitals_maximum: i16 = 50 => "selfmod.capitals.maximum", Integer { minimum: 10, maximum: 100 };
-	selfmod_capitals_soft_action: i16 => "selfmod.capitals.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_capitals_hard_action: i16 => "selfmod.capitals.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_capitals_soft_action: i16 => "selfmod.capitals.soft-action", SoftAction;
+	selfmod_capitals_hard_action: i16 => "selfmod.capitals.hard-action", HardAction;
 	selfmod_capitals_hard_action_duration: Option<i64> => "selfmod.capitals.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_capitals_threshold_maximum: i16 = 10 => "selfmod.capitals.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_capitals_threshold_duration: i32 = 60000 => "selfmod.capitals.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -174,8 +174,8 @@ settings! {
 	selfmod_links_allowed: List<Box<str>> => "selfmod.links.allowed", Hostname;
 	selfmod_links_ignored_roles: List<RoleId> => "selfmod.links.ignored-roles", Role;
 	selfmod_links_ignored_channels: List<ChannelId> => "selfmod.links.ignored-channels", TextChannel;
-	selfmod_links_soft_action: i16 => "selfmod.links.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_links_hard_action: i16 => "selfmod.links.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_links_soft_action: i16 => "selfmod.links.soft-action", SoftAction;
+	selfmod_links_hard_action: i16 => "selfmod.links.hard-action", HardAction;
 	selfmod_links_hard_action_duration: Option<i64> => "selfmod.links.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_links_threshold_maximum: i16 = 10 => "selfmod.links.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_links_threshold_duration: i32 = 60000 => "selfmod.links.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -184,8 +184,8 @@ settings! {
 	selfmod_messages_ignored_channels: List<ChannelId> => "selfmod.messages.ignored-channels", TextChannel;
 	selfmod_messages_maximum: i16 = 5 => "selfmod.messages.maximum", Integer { minimum: 2, maximum: 100 };
 	selfmod_messages_queue_size: i16 = 50 => "selfmod.messages.queue-size", Integer { minimum: 10, maximum: 100 };
-	selfmod_messages_soft_action: i16 => "selfmod.messages.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_messages_hard_action: i16 => "selfmod.messages.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_messages_soft_action: i16 => "selfmod.messages.soft-action", SoftAction;
+	selfmod_messages_hard_action: i16 => "selfmod.messages.hard-action", HardAction;
 	selfmod_messages_hard_action_duration: Option<i64> => "selfmod.messages.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_messages_threshold_maximum: i16 = 10 => "selfmod.messages.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_messages_threshold_duration: i32 = 60000 => "selfmod.messages.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -193,8 +193,8 @@ settings! {
 	selfmod_newlines_ignored_roles: List<RoleId> => "selfmod.newlines.ignored-roles", Role;
 	selfmod_newlines_ignored_channels: List<ChannelId> => "selfmod.newlines.ignored-channels", TextChannel;
 	selfmod_newlines_maximum: i16 = 20 => "selfmod.newlines.maximum", Integer { minimum: 10, maximum: 100 };
-	selfmod_newlines_soft_action: i16 => "selfmod.newlines.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_newlines_hard_action: i16 => "selfmod.newlines.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_newlines_soft_action: i16 => "selfmod.newlines.soft-action", SoftAction;
+	selfmod_newlines_hard_action: i16 => "selfmod.newlines.hard-action", HardAction;
 	selfmod_newlines_hard_action_duration: Option<i64> => "selfmod.newlines.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_newlines_threshold_maximum: i16 = 10 => "selfmod.newlines.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_newlines_threshold_duration: i32 = 60000 => "selfmod.newlines.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -203,8 +203,8 @@ settings! {
 	selfmod_invites_ignored_guilds: List<GuildId> => "selfmod.invites.ignored-guilds", Guild;
 	selfmod_invites_ignored_roles: List<RoleId> => "selfmod.invites.ignored-roles", Role;
 	selfmod_invites_ignored_channels: List<ChannelId> => "selfmod.invites.ignored-channels", TextChannel;
-	selfmod_invites_soft_action: i16 => "selfmod.invites.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_invites_hard_action: i16 => "selfmod.invites.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_invites_soft_action: i16 => "selfmod.invites.soft-action", SoftAction;
+	selfmod_invites_hard_action: i16 => "selfmod.invites.hard-action", HardAction;
 	selfmod_invites_hard_action_duration: Option<i64> => "selfmod.invites.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_invites_threshold_maximum: i16 = 10 => "selfmod.invites.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_invites_threshold_duration: i32 = 60000 => "selfmod.invites.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -212,8 +212,8 @@ settings! {
 	selfmod_filter_raw: List<Box<str>> => "selfmod.filter.raw", Word;
 	selfmod_filter_ignored_roles: List<RoleId> => "selfmod.filter.ignored-roles", Role;
 	selfmod_filter_ignored_channels: List<ChannelId> => "selfmod.filter.ignored-channels", TextChannel;
-	selfmod_filter_soft_action: i16 => "selfmod.filter.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_filter_hard_action: i16 => "selfmod.filter.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_filter_soft_action: i16 => "selfmod.filter.soft-action", SoftAction;
+	selfmod_filter_hard_action: i16 => "selfmod.filter.hard-action", HardAction;
 	selfmod_filter_hard_action_duration: Option<i64> => "selfmod.filter.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_filter_threshold_maximum: i16 = 10 => "selfmod.filter.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_filter_threshold_duration: i32 = 60000 => "selfmod.filter.threshold-duration", Duration { maximum: i32::MAX as i64 };
@@ -222,8 +222,8 @@ settings! {
 	selfmod_reactions_ignored_channels: List<ChannelId> => "selfmod.reactions.ignored-channels", TextChannel;
 	selfmod_reactions_allowed: List<Box<str>> => "selfmod.reactions.allowed", Emoji;
 	selfmod_reactions_blocked: List<Box<str>> => "selfmod.reactions.blocked", Emoji;
-	selfmod_reactions_soft_action: i16 => "selfmod.reactions.soft-action", Integer { minimum: 0, maximum: 7 };
-	selfmod_reactions_hard_action: i16 => "selfmod.reactions.hard-action", Integer { minimum: 0, maximum: 6 };
+	selfmod_reactions_soft_action: i16 => "selfmod.reactions.soft-action", SoftAction;
+	selfmod_reactions_hard_action: i16 => "selfmod.reactions.hard-action", HardAction;
 	selfmod_reactions_hard_action_duration: Option<i64> => "selfmod.reactions.hard-action-duration", Duration { maximum: FIVE_YEARS };
 	selfmod_reactions_threshold_maximum: i16 = 10 => "selfmod.reactions.threshold-maximum", Integer { minimum: 0, maximum: 100 };
 	selfmod_reactions_threshold_duration: i32 = 60000 => "selfmod.reactions.threshold-duration", Duration { maximum: i32::MAX as i64 };

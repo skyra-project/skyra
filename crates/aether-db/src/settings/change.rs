@@ -32,14 +32,14 @@ impl GuildSettings {
 		for (action_key, duration_key, action, duration) in punishments {
 			// Older settings may lack a duration, which must not block other changes.
 			let is_changed = changed.contains(&action_key) || changed.contains(&duration_key);
-			let is_wrong = errors.iter().any(|error| [action_key, duration_key].contains(&error.property));
+			let is_wrong = errors.iter().any(|error| [action_key, duration_key].contains(&&*error.key.property));
 			let problem = Problem::TimeoutDuration { value: duration };
 			if is_changed
 				&& !is_wrong
 				&& matches!(action, MUTE | TIMEOUT)
 				&& !Problem::TIMEOUT.contains(&duration.unwrap_or(0))
 			{
-				errors.push(InvalidValue { property: duration_key, problem });
+				errors.push(InvalidValue { key: Key::by_property(duration_key).expect("the table has it"), problem });
 			}
 		}
 		if errors.is_empty() { Ok(()) } else { Err(errors) }

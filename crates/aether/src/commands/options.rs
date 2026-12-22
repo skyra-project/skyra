@@ -36,6 +36,14 @@ impl Options {
 		self.values.iter().find(|option| option.name == name).map(|option| &option.value)
 	}
 
+	/// The option that the member is writing, and what it has so far.
+	pub fn focused(&self) -> Option<(&str, &str)> {
+		self.values.iter().find_map(|option| match &option.value {
+			CommandOptionValue::Focused(text, _) => Some((&*option.name, &**text)),
+			_ => None,
+		})
+	}
+
 	pub fn string(&self, name: &str) -> Option<&str> {
 		match self.get(name)? {
 			CommandOptionValue::String(value) => Some(value),
@@ -84,13 +92,16 @@ impl Options {
 	}
 
 	pub fn duration(&self, name: &str, minimum: Duration, maximum: Duration) -> Result<Option<Duration>, Failure> {
-		let Some(text) = self.string(name) else { return Ok(None) };
-		let duration = parse_duration(text).ok_or_else(|| Failure::Told(render::unknown_duration(text)))?;
-		if duration < minimum || duration > maximum {
-			return Err(Failure::Told(render::duration_out_of_range(minimum, maximum)));
-		}
-		Ok(Some(duration))
+		self.string(name).map(|text| read_duration(text, minimum, maximum)).transpose()
 	}
+}
+
+pub fn read_duration(text: &str, minimum: Duration, maximum: Duration) -> Result<Duration, Failure> {
+	let duration = parse_duration(text).ok_or_else(|| Failure::Told(render::unknown_duration(text)))?;
+	if duration < minimum || duration > maximum {
+		return Err(Failure::Told(render::duration_out_of_range(minimum, maximum)));
+	}
+	Ok(duration)
 }
 
 /// Reads `1d 12h`, `2 weeks and 3 days`, or a number of seconds.

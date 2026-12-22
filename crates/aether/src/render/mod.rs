@@ -7,6 +7,7 @@
 pub mod automod;
 pub mod commands;
 pub mod moderation;
+pub mod settings;
 
 use time::{Duration, OffsetDateTime};
 use twilight_model::{
@@ -145,7 +146,7 @@ fn length(text: &str) -> usize {
 }
 
 /// Cuts a text to a number of UTF-16 units.
-fn shorten(text: &str, maximum: usize) -> String {
+pub fn shorten(text: &str, maximum: usize) -> String {
 	if length(text) <= maximum {
 		return text.to_owned();
 	}

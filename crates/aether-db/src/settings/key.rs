@@ -6,6 +6,7 @@ use std::{
 use serde_json::Value;
 use twilight_model::id::marker::GenericMarker;
 
+use super::KEYS;
 use crate::ids;
 
 /// What a setting holds. For a list, what each entry holds.
@@ -18,6 +19,8 @@ pub enum Kind {
 	},
 	Emoji,
 	Guild,
+	/// The number of a punishment by automod.
+	HardAction,
 	Hostname,
 	Integer {
 		minimum: i64,
@@ -26,6 +29,8 @@ pub enum Kind {
 	InviteCode,
 	Language,
 	Role,
+	/// What automod does about a message, one bit for each.
+	SoftAction,
 	/// Has its own commands, and is not set through a key.
 	Structured,
 	TextChannel,
@@ -61,6 +66,15 @@ pub struct Key {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
+	/// The guild does not have it.
+	Missing {
+		value: String,
+	},
+	/// Skyra would give a role that the user or she may not give.
+	Role {
+		name: String,
+		refusal: RoleRefusal,
+	},
 	Entries {
 		count: usize,
 		maximum: usize,
@@ -84,6 +98,16 @@ pub enum Problem {
 	},
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoleRefusal {
+	AboveSkyra,
+	AboveUser,
+	/// The user cannot give any role.
+	ManageRoles,
+	/// Everyone has it, or an integration gives it.
+	NotAssignable,
+}
+
 impl Problem {
 	/// The durations to choose from for a timeout by automod: at most what
 	/// Discord allows.
@@ -91,10 +115,10 @@ impl Problem {
 }
 
 /// Displays as `<key>: <reason>`, which the dashboard relies on.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-#[error("{property}: {problem}")]
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{}: {problem}", key.property)]
 pub struct InvalidValue {
-	pub property: &'static str,
+	pub key: &'static Key,
 	pub problem: Problem,
 }
 
@@ -103,6 +127,13 @@ impl Display for Problem {
 		match self {
 			Self::Entries { count, maximum } => write!(f, "{count} entries are more than {maximum}"),
 			Self::Length { value, maximum } => write!(f, "{value} is longer than {maximum} characters"),
+			Self::Missing { value } => write!(f, "{value} does not exist in the server"),
+			Self::Role { name, refusal } => match refusal {
+				RoleRefusal::AboveSkyra => write!(f, "@{name} is not below Skyra's highest role"),
+				RoleRefusal::AboveUser => write!(f, "@{name} is not below your highest role"),
+				RoleRefusal::ManageRoles => write!(f, "you need the Manage Roles permission to choose @{name}"),
+				RoleRefusal::NotAssignable => write!(f, "nobody can give @{name} to a member"),
+			},
 			Self::Range { value, minimum, maximum } => write!(f, "{value} is not between {minimum} and {maximum}"),
 			Self::Structured => f.write_str("this setting cannot be changed here"),
 			Self::TimeoutDuration { value } => {
@@ -116,6 +147,14 @@ impl Display for Problem {
 }
 
 impl Key {
+	pub fn by_name(name: &str) -> Option<&'static Self> {
+		KEYS.iter().find(|key| key.name == name)
+	}
+
+	pub fn by_property(property: &str) -> Option<&'static Self> {
+		KEYS.iter().find(|key| key.property == property)
+	}
+
 	/// Checks what does not depend on the guild. Whether a channel or a role
 	/// exists is up to the caller, which has the store.
 	pub(super) fn check(&self, value: &Value) -> Result<(), Problem> {
@@ -140,6 +179,8 @@ impl Key {
 		let is_valid = match self.kind {
 			_ if value.is_null() => true,
 			Kind::Duration { maximum } => return range(0, maximum),
+			Kind::HardAction => return range(0, 6),
+			Kind::SoftAction => return range(0, 7),
 			Kind::Integer { minimum, maximum } => return range(minimum, maximum),
 			Kind::Boolean => value.is_boolean(),
 			Kind::Guild | Kind::Role | Kind::TextChannel | Kind::VoiceChannel => {

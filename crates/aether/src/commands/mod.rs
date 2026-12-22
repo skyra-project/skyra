@@ -2,6 +2,7 @@
 //! permission in its definition.
 
 mod case;
+mod conf;
 mod moderation;
 mod options;
 
@@ -12,7 +13,7 @@ use options::Options;
 use time::OffsetDateTime;
 use twilight_model::{
 	application::{
-		command::{Command, CommandType},
+		command::{Command, CommandOptionChoice, CommandOptionChoiceValue, CommandType},
 		interaction::{Interaction, InteractionContextType, InteractionData, InteractionType},
 	},
 	channel::message::{AllowedMentions, Component, MessageFlags},
@@ -26,7 +27,10 @@ use twilight_model::{
 };
 use twilight_util::builder::command::{BooleanBuilder, CommandBuilder};
 
-use crate::{bot::Bot, render::commands as render};
+use crate::{
+	bot::Bot,
+	render::{commands as render, shorten},
+};
 
 /// How long the buttons of a message work.
 const BUTTONS: time::Duration = time::Duration::minutes(15);
@@ -46,11 +50,20 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
 
 type Result<T = (), E = Failure> = std::result::Result<T, E>;
 
-/// Every command, as Discord has to know it.
-pub fn definitions() -> Vec<Command> {
-	let mut commands = moderation::definitions();
-	commands.push(case::definition());
-	commands.push(
+/// What a menu shows for a choice, and its value.
+type Choice = (String, String);
+
+/// The most choices that Discord shows, and the longest one.
+const CHOICES: usize = 25;
+const CHOICE: usize = 100;
+
+/// Every command, as Discord has to know it, with its category on the website.
+pub fn definitions() -> Vec<(&'static str, Command)> {
+	let mut commands = moderation::definitions().into_iter().map(|command| ("Moderation", command)).collect::<Vec<_>>();
+	commands.push(("Moderation", case::definition()));
+	commands.push(("Management", conf::definition()));
+	commands.push((
+		"Moderation",
 		CommandBuilder::new(
 			"moderation-dm",
 			"Choose whether you get a direct message when you are moderated.",
@@ -59,7 +72,7 @@ pub fn definitions() -> Vec<Command> {
 		.contexts([InteractionContextType::Guild, InteractionContextType::BotDm])
 		.option(BooleanBuilder::new("enabled", "Whether to receive the direct messages.").required(true))
 		.build(),
-	);
+	));
 	commands
 }
 
@@ -169,6 +182,19 @@ impl Invocation {
 		self.respond(InteractionResponseType::ChannelMessageWithSource, Some(data(answer))).await
 	}
 
+	/// Shows a menu while the member writes an option.
+	async fn suggest(&self, choices: Vec<Choice>) -> Result {
+		// A value cannot be cut.
+		let choices = choices.into_iter().filter(|(_, value)| value.encode_utf16().count() <= CHOICE).take(CHOICES);
+		let choices = choices.map(|(name, value)| CommandOptionChoice {
+			name: shorten(&name, CHOICE),
+			name_localizations: None,
+			value: CommandOptionChoiceValue::String(value),
+		});
+		let data = InteractionResponseData { choices: Some(choices.collect()), ..InteractionResponseData::default() };
+		self.respond(InteractionResponseType::ApplicationCommandAutocompleteResult, Some(data)).await
+	}
+
 	/// Changes the message that a button is on.
 	async fn update(&mut self, components: Vec<Component>) -> Result {
 		self.reply = Reply::Done;
@@ -251,9 +277,21 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			let options = Options::new(*data);
 			match &*name {
 				"case" => case::run(invocation, &options).await,
+				"conf" => conf::run(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
 				_ => moderation::run(invocation, &name, &options).await,
 			}
+		}
+		(InteractionType::ApplicationCommandAutocomplete, Some(InteractionData::ApplicationCommand(data))) => {
+			// There is no way to tell the member about a failure.
+			invocation.reply = Reply::Done;
+			let name = data.name.clone();
+			let options = Options::new(*data);
+			let choices = match &*name {
+				"conf" => conf::complete(invocation, &options).await?,
+				_ => Vec::new(),
+			};
+			invocation.suggest(choices).await
 		}
 		(InteractionType::MessageComponent, Some(InteractionData::MessageComponent(data))) => {
 			let message = interaction.message.context("a component has no message")?;

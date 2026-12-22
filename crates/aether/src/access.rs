@@ -12,9 +12,13 @@ use twilight_model::{
 
 /// Automod leaves moderators alone.
 pub fn is_moderator(guild: &Guild, settings: &GuildSettings, user: Id<UserMarker>, roles: &[Id<RoleMarker>]) -> bool {
-	guild.meta.owner_id == user
+	is_manager(guild, settings, user, roles)
 		|| holds(guild, &settings.roles_moderator, Permissions::BAN_MEMBERS, user, roles)
-		|| holds(guild, &settings.roles_admin, Permissions::MANAGE_GUILD, user, roles)
+}
+
+/// Who may change the settings.
+pub fn is_manager(guild: &Guild, settings: &GuildSettings, user: Id<UserMarker>, roles: &[Id<RoleMarker>]) -> bool {
+	guild.meta.owner_id == user || holds(guild, &settings.roles_admin, Permissions::MANAGE_GUILD, user, roles)
 }
 
 /// The configured roles decide, or the permission when there are none.

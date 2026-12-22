@@ -24,11 +24,11 @@ use super::{
 };
 use crate::moderation::ModerationError;
 
-const TICK: &str = "<:greenTick:637706251253317669>";
+pub(super) const TICK: &str = "<:greenTick:637706251253317669>";
 const CROSS: &str = "<:redCross:637706251257511973>";
 
 /// What someone is told who tries something that they or Skyra cannot do.
-fn refusal(problem: &str, way_out: &str) -> String {
+pub(super) fn refusal(problem: &str, way_out: &str) -> String {
 	let text = format!("{CROSS} {problem}");
 	if way_out.is_empty() { text } else { format!("{text}\n-# {way_out}") }
 }

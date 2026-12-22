@@ -43,6 +43,7 @@ async fn every_setting_survives_a_round_trip(pool: PgPool) {
 		let entry = match key.kind {
 			Kind::Boolean => json!(edit.clone_value(&key.property) != json!(true)),
 			Kind::Duration { .. } => json!(90_000),
+			Kind::HardAction | Kind::SoftAction => json!(5),
 			Kind::Integer { maximum, .. } => json!(maximum),
 			Kind::Structured => continue,
 			Kind::Language => json!("es-ES"),

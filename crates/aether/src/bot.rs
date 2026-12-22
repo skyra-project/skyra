@@ -1,5 +1,5 @@
 use std::{
-	collections::HashSet,
+	collections::{HashMap, HashSet},
 	sync::{Arc, OnceLock, Weak},
 	time::Duration,
 };
@@ -17,11 +17,14 @@ use twilight_model::{
 	gateway::payload::{incoming::GuildCreate, outgoing::RequestGuildMembers},
 	id::{
 		Id,
-		marker::{GuildMarker, UserMarker},
+		marker::{GuildMarker, RoleMarker, UserMarker},
 	},
 };
 
-use crate::{automod::Invites, moderation::Targets};
+use crate::{
+	automod::Invites,
+	moderation::{Targets, error_code},
+};
 
 /// The events that anything reads. The others are not even parsed.
 pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
@@ -68,6 +71,8 @@ pub struct Bot {
 	pub tasks: TaskTracker,
 	/// By shard number. Empty until the shards start.
 	shards: OnceLock<Vec<MessageSender>>,
+	/// The guilds that each connected shard still waits for.
+	arriving: Mutex<HashMap<u32, HashSet<Id<GuildMarker>>>>,
 	/// The guilds whose settings could not be loaded.
 	failed: Mutex<HashSet<Id<GuildMarker>>>,
 	/// The guilds whose members are being requested.
@@ -96,6 +101,7 @@ impl Bot {
 				targets: Targets::default(),
 				tasks: TaskTracker::new(),
 				shards: OnceLock::new(),
+				arriving: Mutex::default(),
 				failed: Mutex::default(),
 				requesting: Mutex::default(),
 			}
@@ -107,16 +113,54 @@ impl Bot {
 		self.shards.set(shards).expect("the shards start once");
 	}
 
+	/// Remembers which guilds a shard that connected will send. A resumed one
+	/// sends none.
+	pub fn connected(&self, shard: u32, event: &Event) {
+		let guilds = match event {
+			Event::Ready(event) => event.guilds.iter().map(|guild| guild.id).collect(),
+			Event::Resumed => HashSet::new(),
+			_ => return,
+		};
+		self.arriving.lock().insert(shard, guilds);
+	}
+
+	/// Whether Skyra is certainly not in a guild.
+	pub fn is_missing(&self, guild: Id<GuildMarker>) -> bool {
+		let Some(shards) = self.shards.get() else { return false };
+		let shard = shard_of(guild, shards.len());
+		let is_arriving = self.arriving.lock().get(&(shard as u32)).is_none_or(|guilds| guilds.contains(&guild));
+		!is_arriving && self.store.read(guild, |_| ()).is_none()
+	}
+
+	/// The roles of a member, or `None` when the user is not one.
+	pub async fn member_roles(
+		&self,
+		guild: Id<GuildMarker>,
+		user: Id<UserMarker>,
+	) -> anyhow::Result<Option<Vec<Id<RoleMarker>>>> {
+		let kept = self.store.read(guild, |guild| Some(guild.members.as_ref()?.get(user)?.roles.to_vec()));
+		if let Some(roles) = kept.flatten() {
+			return Ok(Some(roles));
+		}
+		match self.http.guild_member(guild, user).await {
+			Ok(response) => Ok(Some(response.model().await?.roles)),
+			Err(error) if matches!(error_code(&error), Some(10_004 | 10_007 | 10_013)) => Ok(None),
+			Err(error) => Err(error.into()),
+		}
+	}
+
 	/// Handles an event on the shard's task, so it must not wait for anything.
 	pub fn handle(self: &Arc<Self>, event: &Event) {
 		self.store.apply(event);
 		match event {
 			Event::GuildCreate(event) => {
 				if let GuildCreate::Available(guild) = &**event {
+					self.arrived(guild.id);
 					self.prepare(guild.id);
 				}
 			}
 			Event::GuildDelete(event) if event.unavailable != Some(true) => {
+				self.arrived(event.id);
 				self.settings.evict(event.id);
 				self.automod.evict(event.id);
 			}
@@ -155,6 +199,12 @@ impl Bot {
 				});
 			}
 			_ => {}
+		}
+	}
+
+	fn arrived(&self, guild: Id<GuildMarker>) {
+		for guilds in self.arriving.lock().values_mut() {
+			guilds.remove(&guild);
 		}
 	}
 
@@ -235,7 +285,7 @@ impl Bot {
 				// Discord refuses to send the members of a guild twice in 30 seconds,
 				// and a request is lost when the shard disconnects.
 				if let Some(shards) = bot.shards.get() {
-					let shard = &shards[((guild.get() >> 22) % shards.len() as u64) as usize];
+					let shard = &shards[shard_of(guild, shards.len())];
 					_ = shard.command(&RequestGuildMembers::builder(guild).query("", None));
 				}
 				tokio::time::sleep(Duration::from_secs(120)).await;
@@ -246,6 +296,11 @@ impl Bot {
 	fn needs_members(&self, guild: Id<GuildMarker>) -> bool {
 		self.store.read(guild, Guild::needs_members) == Some(true)
 	}
+}
+
+/// Which of the shards has a guild.
+fn shard_of(guild: Id<GuildMarker>, shards: usize) -> usize {
+	((guild.get() >> 22) % shards as u64) as usize
 }
 
 /// The personal data that the guild's settings need.

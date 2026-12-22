@@ -12,7 +12,6 @@ use aether_automod::{
 };
 use aether_db::GuildSettings;
 use parking_lot::Mutex;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use time::{Duration, OffsetDateTime};
 use tokio::time::Instant;
 use twilight_http::request::{AuditLogReason, channel::reaction::RequestReactionType};
@@ -34,6 +33,7 @@ use crate::{
 	bot::Bot,
 	moderation::{Action, DirectMessage, ModerationError, Request, error_code},
 	render::automod::{self as render, Offence},
+	settings::encode_emoji,
 };
 
 type GuildId = Id<GuildMarker>;
@@ -45,18 +45,6 @@ const INVITE_LIFETIME: StdDuration = StdDuration::from_secs(15 * 60);
 const MAXIMUM_INVITES: usize = 10;
 /// How much a softban deletes.
 const SOFTBAN_MESSAGES: Duration = Duration::minutes(5);
-
-/// What JavaScript's `encodeURIComponent` leaves alone, as the settings have it.
-const EMOJI: &AsciiSet = &NON_ALPHANUMERIC
-	.remove(b'-')
-	.remove(b'_')
-	.remove(b'.')
-	.remove(b'!')
-	.remove(b'~')
-	.remove(b'*')
-	.remove(b'\'')
-	.remove(b'(')
-	.remove(b')');
 
 /// What Discord said about invites.
 #[derive(Debug, Default)]
@@ -184,7 +172,7 @@ impl Bot {
 				let (letter, prefix) = if *animated { ('a', "a") } else { ('s', "") };
 				(format!("{letter}{id}"), format!("<{prefix}:{name}:{id}>"))
 			}
-			EmojiReactionType::Unicode { name } => (utf8_percent_encode(name, EMOJI).to_string(), name.clone()),
+			EmojiReactionType::Unicode { name } => (encode_emoji(name), name.clone()),
 		};
 		let source = Source { author: reaction.user_id, roles: &member.roles, channel: reaction.channel_id };
 		let Some(infraction) = self.automod.check_reaction(guild, &settings, &source, &emoji, now()) else { return };

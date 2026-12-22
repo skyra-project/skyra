@@ -7,6 +7,8 @@ Skyra's bot process, written in Rust.
 | `DISCORD_TOKEN` | Required.                                                                                                                                               |
 | `DATABASE_URL`  | Required. A PostgreSQL 15 database of its own, see below.                                                                                               |
 | `SNAPSHOT_PATH` | Where a stopping process leaves its gateway sessions and server data for the next one, to not miss events. It has no members, voice states or messages. |
+| `API_ADDRESS`   | The address and port of the API for the website, such as `127.0.0.1:8283`. Without it, there is none. It must not be reachable from outside.            |
+| `API_SECRET`    | Required with `API_ADDRESS`. At least 32 characters, the same as the website's `SKYRA_API_SECRET`.                                                      |
 
 Run `aether migrate` once before the first start and after an update that changes the database. Aether refuses to start until then.
 

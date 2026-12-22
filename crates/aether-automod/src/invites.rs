@@ -22,6 +22,12 @@ pub struct Invite {
 	pub official: bool,
 }
 
+impl Invite {
+	fn new(code: &str, official: bool) -> Option<Self> {
+		(code.len() >= 2).then(|| Self { code: code.into(), official })
+	}
+}
+
 /// What Discord says about a code.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InviteTarget {
@@ -43,6 +49,7 @@ impl InviteTarget {
 
 /// The invites in a text that are not allowed by their code, without repeats.
 pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
+	let content = &*links::clean(content);
 	let plain = INVITE.captures_iter(content).map(|captures| {
 		let (_, [host]) = captures.extract();
 		// The slash is part of the path.
@@ -57,7 +64,7 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 		.flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path.clone())));
 
 	let mut invites = Vec::new();
-	for invite in plain.chain(linked).filter_map(|(host, path)| read(&host, &path)) {
+	for invite in plain.chain(linked).flat_map(|(host, path)| read(&host, &path)) {
 		let is_ignored = invite.official && ignored.contains(&invite.code);
 		if !is_ignored && !invites.contains(&invite) {
 			invites.push(invite);
@@ -66,7 +73,16 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 	invites
 }
 
-fn read(host: &str, path: &str) -> Option<Invite> {
+/// The invite, and the one before an underscore. Markdown may end the link there,
+/// and Discord's codes have none.
+fn read(host: &str, path: &str) -> impl Iterator<Item = Invite> + use<> {
+	let invite = read_path(host, path);
+	let shorter = invite.as_ref().filter(|invite| invite.official).and_then(|invite| invite.code.split_once('_'));
+	let shorter = shorter.and_then(|(code, _)| Invite::new(code, true));
+	invite.into_iter().chain(shorter)
+}
+
+fn read_path(host: &str, path: &str) -> Option<Invite> {
 	let is_on = |domains: &[&str]| {
 		domains.iter().any(|domain| {
 			host.strip_suffix(domain).is_some_and(|subdomain| subdomain.is_empty() || subdomain.ends_with('.'))
@@ -93,5 +109,5 @@ fn read(host: &str, path: &str) -> Option<Invite> {
 		None => return None,
 	};
 	let code = code.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-')).next()?;
-	(code.len() >= 2).then(|| Invite { code: code.into(), official: !is_other })
+	Invite::new(code, !is_other)
 }

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, net::Ipv4Addr, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet, net::Ipv4Addr, sync::LazyLock};
 
 use regex::Regex;
 use url::Host;
@@ -17,7 +17,8 @@ static MARKDOWN: LazyLock<Regex> =
 	LazyLock::new(|| Regex::new(r"[*|`~)\]>]|_(?:[^0-9A-Za-z]|$)").expect("a valid pattern"));
 
 /// A backslash that Markdown removes from the target of a masked link.
-static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([^0-9A-Za-z\s])").expect("a valid pattern"));
+static ESCAPE: LazyLock<Regex> =
+	LazyLock::new(|| Regex::new(r"\\([^0-9A-Za-z\s\x{feff}]|\x{85})").expect("a valid pattern"));
 
 /// A link in a text.
 pub struct Link {
@@ -47,6 +48,7 @@ pub fn has_blocked(content: &str, allowed: &[Box<str>]) -> bool {
 
 /// The links in a text, without those inside the path of another.
 pub fn find(content: &str) -> Vec<Link> {
+	let content = &*clean(content);
 	let mut links = content.split(|c| is_space(c) || c == '<').flat_map(find_in_word).collect::<Vec<_>>();
 	// Between brackets, a link can have characters that end it elsewhere.
 	for (index, _) in content.match_indices('<') {
@@ -62,6 +64,11 @@ pub fn find(content: &str) -> Vec<Link> {
 		}
 	}
 	links
+}
+
+/// The text without the characters that Markdown removes before it reads it.
+pub fn clean(content: &str) -> Cow<'_, str> {
+	if content.contains('\u{c}') { content.replace('\u{c}', "").into() } else { content.into() }
 }
 
 /// What JavaScript's `\s` matches.
@@ -147,6 +154,10 @@ impl Link {
 					part = &part[end + 1..];
 				}
 				// Browsers accept most symbols in a host, but Markdown may end it there.
+				let whole = part.split(':').next().unwrap_or_default();
+				if !whole.chars().all(is_host) {
+					hosts.extend(host(whole, false));
+				}
 				for (index, text) in part.split(|c| !is_host(c)).enumerate() {
 					read_hosts(text, index == 0 && has_protocol, &mut hosts);
 				}
@@ -160,22 +171,25 @@ fn is_host(c: char) -> bool {
 	!c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '%')
 }
 
-/// Adds the host of a text, and the shorter ones that people may read in it when
-/// other text follows without a space.
+/// Adds the host of a text, and the ones before an underscore that can end a
+/// link in Markdown.
 fn read_hosts(text: &str, is_number_allowed: bool, hosts: &mut Vec<String>) {
+	let italic = text.match_indices('_').map(|(index, _)| index).find(|index| {
+		text[index + 1..].chars().next().is_some_and(|next| next != '_' && !next.is_ascii_alphanumeric())
+	});
+	for end in [Some(text.len()), text.find("__"), italic].into_iter().flatten() {
+		hosts.extend(read_host(&text[..end], is_number_allowed));
+	}
+}
+
+/// The host of a text, or the one that people may read in it when other text
+/// follows without a space.
+fn read_host(text: &str, is_number_allowed: bool) -> Option<String> {
 	let until = |is_end: &dyn Fn(char) -> bool| &text[..text.find(is_end).unwrap_or(text.len())];
 	let letters = until(&|c| !c.is_ascii() && !c.is_alphanumeric() && !is_full_stop(c));
-	let ascii = until(&|c| !c.is_ascii());
-	let after_domain = ascii.find('.').and_then(|dot| Some(dot + ascii[dot..].find('_')?));
-	let underlined = &ascii[..after_domain.unwrap_or(ascii.len())];
-
-	let mut last = "";
-	for text in [text, letters, ascii, underlined] {
-		if text != last {
-			hosts.extend(host(text, is_number_allowed));
-		}
-		last = text;
-	}
+	// Latin letters are part of the same word.
+	let latin = until(&|c| !matches!(c, '\0'..'\u{250}' | '\u{1e00}'..'\u{1f00}'));
+	[text, letters, latin].into_iter().find_map(|text| host(text, is_number_allowed))
 }
 
 /// Browsers read these as full stops.
@@ -185,7 +199,9 @@ fn is_full_stop(c: char) -> bool {
 
 /// The host as a browser reads it, if it can exist.
 fn host(text: &str, is_number_allowed: bool) -> Option<String> {
-	match Host::parse(text.trim_matches(['.', '-', '_'])).ok()? {
+	let trimmed = text.trim_matches(['.', '-', '_']);
+	// Without them, an accent that follows has nothing to be on.
+	match Host::parse(trimmed).or_else(|_| Host::parse(text)).ok()? {
 		Host::Domain(domain) => {
 			let domain = domain.trim_matches('.');
 			let has_tld = domain.rsplit_once('.').is_some_and(|(_, tld)| TLDS.contains(tld));

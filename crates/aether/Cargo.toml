@@ -11,6 +11,7 @@ version.workspace      = true
 aether-db.workspace          = true
 aether-store.workspace       = true
 anyhow.workspace             = true
+parking_lot.workspace        = true
 rustls.workspace             = true
 serde.workspace              = true
 serde_json.workspace         = true

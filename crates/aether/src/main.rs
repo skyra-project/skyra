@@ -40,7 +40,7 @@ async fn main() -> Result<()> {
 	let http = http.build();
 	let me = http.current_user().await?.model().await?;
 
-	let bot = Arc::new(Bot { http, settings: SettingsStore::new(database), store: Store::new(me.id) });
+	let bot = Arc::new(Bot::new(http, SettingsStore::new(database), Store::new(me.id)));
 	gateway::run(bot, &config, shutdown()).await
 }
 

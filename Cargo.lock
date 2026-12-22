@@ -9,6 +9,7 @@ dependencies = [
  "aether-db",
  "aether-store",
  "anyhow",
+ "parking_lot 0.13.0",
  "rustls",
  "serde",
  "serde_json",

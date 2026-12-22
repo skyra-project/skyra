@@ -32,7 +32,7 @@ fn strings(values: &[&str]) -> aether_db::settings::List<Box<str>> {
 fn links() {
 	let settings = GuildSettings {
 		selfmod_links_enabled: true,
-		selfmod_links_allowed: strings(&["Allowed.com", "*.wild.com", "bücher.example.com"]),
+		selfmod_links_allowed: strings(&["Allowed.com", "*.wild.com", "bücher.example.com", "www.señor.com"]),
 		..GuildSettings::default()
 	};
 	let allowed = [
@@ -58,6 +58,9 @@ fn links() {
 		"https://allowed.com请看",
 		"[x](https://allowed\\.com/a_\\(b\\))",
 		"<https://allowed.com/a b>",
+		"www.señor.com",
+		"www.señor.comer",
+		"https://cdn.my_site.wild.com",
 		"<@123> <:name:456> <t:1:R>",
 	];
 	let blocked = [
@@ -126,6 +129,11 @@ fn links() {
 		"<ht\ttps://evil\n.com>",
 		"<https://allowed.com\u{a0}@evil.com>",
 		"<https://allowed.com<@evil.com>",
+		"https://ev\u{c}il.com",
+		"__https://evil。com__x",
+		"__https://bücher.com__x",
+		"[x](https://allowed.com\\\u{85}@evil.com)",
+		"https://a+\u{301}b.evil.com",
 	];
 	for content in allowed {
 		assert_eq!(flagged(&settings, content), [], "{content}");
@@ -169,6 +177,9 @@ fn invites() {
 	];
 	for content in written {
 		assert_eq!(find(content), [("code".into(), true)], "{content}");
+	}
+	for content in ["__discord.gg/code__", "_discord.gg/code_", "__discord.gg/code__x__"] {
+		assert!(find(content).contains(&("code".into(), true)), "{content}");
 	}
 	for content in
 		["discord.com/channels/1/2", "https://discord.gg", "discord.gg/", "discord.com/invite", "evil.com/invite/code"]

@@ -11,7 +11,7 @@ use twilight_model::{
 };
 
 const GUILD: Id<GuildMarker> = Id::new(1);
-const MEMBERS: Retention = Retention { members: true, usernames: false, messages: false };
+const MEMBERS: Retention = Retention { members: true, usernames: false, messages: false, voice_states: false };
 
 fn member(id: u64, roles: &[&str]) -> Value {
 	json!({
@@ -129,6 +129,31 @@ fn a_deleted_role_does_not_look_like_a_role_change() {
 	let before = store.apply(&Event::MemberUpdate(Box::new(serde_json::from_value(member(5, &[])).unwrap())));
 	let Before::Member { member, .. } = before else { panic!("{before:?}") };
 	assert!(member.roles.is_empty());
+}
+
+#[test]
+fn voice_states_say_whether_the_previous_one_is_known() {
+	let voice = |user: u64, channel: Option<&str>| {
+		let state = json!({
+			"guild_id": "1", "user_id": user.to_string(), "channel_id": channel, "session_id": "a", "deaf": false,
+			"mute": false, "self_deaf": false, "self_mute": false, "self_video": false, "suppress": false,
+			"request_to_speak_timestamp": null,
+		});
+		Event::VoiceStateUpdate(Box::new(serde_json::from_value(state).unwrap()))
+	};
+	let store = store();
+	store.set_retention(GUILD, Retention::default());
+	assert_eq!(store.apply(&voice(5, Some("20"))), Before::Unknown);
+
+	store.set_retention(GUILD, Retention { voice_states: true, ..Retention::default() });
+	assert_eq!(store.apply(&voice(5, None)), Before::Unknown);
+	connect(&store);
+	assert_eq!(store.apply(&voice(5, Some("20"))), Before::VoiceState(None));
+	let Before::VoiceState(Some(before)) = store.apply(&voice(5, None)) else { panic!() };
+	assert_eq!(before.channel_id.get(), 20);
+
+	let saved = store.read(GUILD, |guild| serde_json::to_value(guild).unwrap()).unwrap();
+	assert!(["members", "messages", "voice_states"].iter().all(|key| saved.get(key).is_none()));
 }
 
 #[test]

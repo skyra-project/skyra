@@ -5,7 +5,6 @@ use anyhow::{Context, Result};
 /// What the process reads from its environment.
 pub struct Config {
 	pub token: String,
-	pub database_url: String,
 	/// Where a stopping process leaves what the next one needs to resume. Without
 	/// it, every start connects from scratch.
 	pub snapshot: Option<PathBuf>,
@@ -19,12 +18,15 @@ impl Config {
 	pub fn from_env() -> Result<Self> {
 		Ok(Self {
 			token: required("DISCORD_TOKEN")?,
-			database_url: required("DATABASE_URL")?,
 			snapshot: optional("SNAPSHOT_PATH").map(Into::into),
 			api_proxy: optional("DISCORD_API_PROXY"),
 			gateway_proxy: optional("DISCORD_GATEWAY_PROXY"),
 		})
 	}
+}
+
+pub fn database_url() -> Result<String> {
+	required("DATABASE_URL")
 }
 
 fn optional(name: &str) -> Option<String> {

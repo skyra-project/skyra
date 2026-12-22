@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use twilight_model::{
@@ -14,6 +16,8 @@ use twilight_model::{
 	util::ImageHash,
 	voice::VoiceState as ModelVoiceState,
 };
+
+use crate::Before;
 
 /// The guild fields read by the server log, the API and permission checks.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -186,6 +190,35 @@ impl VoiceState {
 	/// Returns `None` when the user is not connected.
 	pub(crate) fn from_model(state: &ModelVoiceState) -> Option<Self> {
 		Some(Self { channel_id: state.channel_id?, mute: state.mute })
+	}
+}
+
+/// The users connected to a guild's voice channels.
+#[derive(Debug, Default)]
+pub struct VoiceStates {
+	states: HashMap<Id<UserMarker>, VoiceState>,
+	/// Discord only lists them when the guild connects. Until then, users who
+	/// were connected before are missing.
+	is_complete: bool,
+}
+
+impl VoiceStates {
+	pub(crate) fn from_create(guild: &ModelGuild) -> Self {
+		let states =
+			guild.voice_states.iter().filter_map(|state| Some((state.user_id, VoiceState::from_model(state)?)));
+		Self { states: states.collect(), is_complete: true }
+	}
+
+	pub(crate) fn apply(&mut self, state: &ModelVoiceState) -> Before {
+		let previous = match VoiceState::from_model(state) {
+			Some(next) => self.states.insert(state.user_id, next),
+			None => self.states.remove(&state.user_id),
+		};
+		if previous.is_none() && !self.is_complete { Before::Unknown } else { Before::VoiceState(previous) }
+	}
+
+	pub fn iter(&self) -> impl Iterator<Item = (Id<UserMarker>, VoiceState)> {
+		self.states.iter().map(|(user, state)| (*user, *state))
 	}
 }
 

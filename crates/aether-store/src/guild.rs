@@ -12,7 +12,7 @@ use twilight_model::{
 };
 
 use crate::{
-	Before, Channel, Emoji, GuildMeta, Member, Members, Messages, Retention, Role, VoiceState, models::role_order,
+	Before, Channel, Emoji, GuildMeta, Member, Members, Messages, Retention, Role, VoiceStates, models::role_order,
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -24,7 +24,11 @@ pub struct Guild {
 	pub channels: HashMap<Id<ChannelMarker>, Channel>,
 	pub emojis: HashMap<Id<EmojiMarker>, Emoji>,
 	pub roles: HashMap<Id<RoleMarker>, Role>,
-	pub voice_states: HashMap<Id<UserMarker>, VoiceState>,
+	/// `None` when no feature of this guild needs them, which is only known once
+	/// its settings are loaded. Left out of the snapshot, so the disk never has
+	/// them.
+	#[serde(skip)]
+	pub voice_states: Option<VoiceStates>,
 	/// Skyra's own member, kept in every guild for permission checks.
 	pub me: Option<Member>,
 	/// `None` when no feature of this guild needs them.
@@ -51,11 +55,7 @@ impl Guild {
 				.collect(),
 			emojis: guild.emojis.iter().map(|emoji| (emoji.id, emoji.into())).collect(),
 			roles: guild.roles.iter().map(|role| (role.id, role.into())).collect(),
-			voice_states: guild
-				.voice_states
-				.iter()
-				.filter_map(|state| Some((state.user_id, VoiceState::from_model(state)?)))
-				.collect(),
+			voice_states: Some(VoiceStates::from_create(guild)),
 			me: guild.members.iter().find(|member| member.user.id == me).map(Into::into),
 			members: None,
 			messages: None,
@@ -69,6 +69,7 @@ impl Guild {
 		next.me = next.me.or_else(|| self.me.take());
 		next.members = self.members.take();
 		next.messages = self.messages.take();
+		next.voice_states = next.voice_states.filter(|_| self.voice_states.is_some());
 		if let Some(members) = &mut next.members {
 			members.mark_incomplete();
 		}
@@ -80,6 +81,7 @@ impl Guild {
 			members: self.members.is_some(),
 			usernames: self.members.as_ref().is_some_and(Members::tracks_usernames),
 			messages: self.messages.is_some(),
+			voice_states: self.voice_states.is_some(),
 		}
 	}
 
@@ -96,6 +98,9 @@ impl Guild {
 		}
 		if current.messages != retention.messages {
 			self.messages = retention.messages.then(Messages::default);
+		}
+		if current.voice_states != retention.voice_states {
+			self.voice_states = retention.voice_states.then(VoiceStates::default);
 		}
 	}
 

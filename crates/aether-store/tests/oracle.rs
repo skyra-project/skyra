@@ -142,7 +142,13 @@ fn ours(store: &Store) -> Snapshot {
 					.map(|(id, member)| (id.get(), (members.username(id).unwrap().to_owned(), member.clone())))
 					.collect(),
 				roles: guild.roles.iter().map(|(id, role)| (id.get(), role.clone())).collect(),
-				voice_states: guild.voice_states.iter().map(|(id, state)| (id.get(), *state)).collect(),
+				voice_states: guild
+					.voice_states
+					.as_ref()
+					.unwrap()
+					.iter()
+					.map(|(id, state)| (id.get(), state))
+					.collect(),
 				member_count: guild.meta.member_count,
 			}
 		})
@@ -228,7 +234,10 @@ fn run(seed: u64, steps: usize) {
 		cache.update(&event);
 	};
 	apply("GUILD_CREATE", guild());
-	store.set_retention(Id::new(GUILD), Retention { members: true, usernames: true, messages: false });
+	store.set_retention(
+		Id::new(GUILD),
+		Retention { members: true, usernames: true, messages: false, voice_states: true },
+	);
 
 	for step in 0..steps {
 		next_id += 1;

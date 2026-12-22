@@ -1,0 +1,17 @@
+# Aether
+
+Skyra's bot process, written in Rust.
+
+| Variable        |                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DISCORD_TOKEN` | Required.                                                                                                                                               |
+| `DATABASE_URL`  | Required. A PostgreSQL 15 database of its own, see below.                                                                                               |
+| `SNAPSHOT_PATH` | Where a stopping process leaves its gateway sessions and server data for the next one, to not miss events. It has no members, voice states or messages. |
+
+Run `aether migrate` once before the first start and after an update that changes the database. Aether refuses to start until then.
+
+## It needs a database of its own
+
+Aether uses the same tables as the TypeScript bot, so it can take over that bot's database once the bot has stopped for good. **They must never use one database at the same time.** Each remembers settings, case numbers and scheduled tasks, so they would undo each other's changes, fail to create cases, and end the same punishment twice. Nothing in the database tells them apart, so Aether cannot detect this.
+
+Two Aether processes cannot share a database either.

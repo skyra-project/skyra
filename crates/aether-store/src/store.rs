@@ -26,6 +26,8 @@ pub struct Retention {
 	pub usernames: bool,
 	/// Message delete, edit and prune logs, and `/snipe`.
 	pub messages: bool,
+	/// The voice log.
+	pub voice_states: bool,
 }
 
 /// What an event replaced. The new value is in the event.
@@ -45,7 +47,8 @@ pub enum Before {
 	/// Only the messages that were kept, oldest first.
 	Messages(Vec<(Id<MessageMarker>, Message)>),
 	Role(Role),
-	VoiceState(VoiceState),
+	/// `None` when the user was not connected.
+	VoiceState(Option<VoiceState>),
 }
 
 #[derive(Debug)]
@@ -178,11 +181,7 @@ impl Store {
 			}
 
 			Event::VoiceStateUpdate(event) => self.write(event.guild_id?, |guild| {
-				let previous = match VoiceState::from_model(event) {
-					Some(state) => guild.voice_states.insert(event.user_id, state),
-					None => guild.voice_states.remove(&event.user_id),
-				};
-				previous.map_or(Before::Unknown, Before::VoiceState)
+				guild.voice_states.as_mut().map_or(Before::Unknown, |states| states.apply(event))
 			}),
 
 			Event::MessageCreate(event) => {

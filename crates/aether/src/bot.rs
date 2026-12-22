@@ -64,7 +64,11 @@ impl Bot {
 		tokio::spawn(async move {
 			let settings = match bot.settings.get(guild).await {
 				Ok(settings) => settings,
-				Err(error) => return tracing::error!(%guild, %error, "could not load the settings"),
+				Err(error) => {
+					// Without settings, nothing may be kept.
+					bot.store.set_retention(guild, Retention::default());
+					return tracing::error!(%guild, %error, "could not load the settings");
+				}
 			};
 			bot.store.set_retention(guild, retention(&settings));
 			// Discord refuses to send the members of a guild twice in 30 seconds, and
@@ -92,5 +96,6 @@ fn retention(settings: &GuildSettings) -> Retention {
 			|| settings.channels_logs_message_update.is_some()
 			|| settings.channels_logs_message_update_nsfw.is_some()
 			|| settings.channels_logs_prune.is_some(),
+		voice_states: settings.channels_logs_voice_channel.is_some(),
 	}
 }

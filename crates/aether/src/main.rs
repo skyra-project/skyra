@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use aether_db::{Database, SettingsStore};
 use aether_store::Store;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use bot::Bot;
 use config::Config;
 use tokio::signal;
 use tracing_subscriber::EnvFilter;
 use twilight_http::Client;
 
+/// Runs the bot, or changes the database with `aether migrate`.
 #[tokio::main]
 async fn main() -> Result<()> {
 	let filter =
@@ -22,9 +23,15 @@ async fn main() -> Result<()> {
 	// Only fails when there is one already.
 	_ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+	let command = std::env::args().nth(1);
+	let database = Database::connect(&config::database_url()?).await.context("could not connect to the database")?;
+	match command.as_deref() {
+		None => {}
+		Some("migrate") => return database.migrate().await.context("could not migrate the database"),
+		Some(command) => bail!("{command} is not a command"),
+	}
 	let config = Config::from_env()?;
-	let database = Database::connect(&config.database_url).await.context("could not connect to the database")?;
-	database.migrate().await.context("could not migrate the database")?;
+	ensure!(database.is_migrated().await?, "run `aether migrate` first, but only on a database that no other bot uses");
 
 	let mut http = Client::builder().token(config.token.clone());
 	if let Some(url) = &config.api_proxy {

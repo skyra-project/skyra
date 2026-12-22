@@ -5,7 +5,12 @@ use std::{
 
 use anyhow::{Result, ensure};
 use tokio::{sync::watch, task::JoinSet, time};
-use twilight_gateway::{CloseFrame, ConfigBuilder, Event, Intents, Shard, ShardId, StreamExt, queue::InMemoryQueue};
+use twilight_gateway::{
+	CloseFrame, ConfigBuilder, Event, Intents, Shard, ShardId, StreamExt,
+	error::{ReceiveMessageError, ReceiveMessageErrorType},
+	queue::InMemoryQueue,
+};
+use twilight_model::gateway::event::GatewayEventDeserializer;
 
 use crate::{
 	bot::{Bot, EVENTS},
@@ -13,13 +18,12 @@ use crate::{
 	snapshot::{self, Sessions, ShardSession},
 };
 
+/// Only what a feature reads.
 const INTENTS: Intents = Intents::GUILDS
 	.union(Intents::GUILD_MEMBERS)
-	.union(Intents::GUILD_MODERATION)
 	.union(Intents::GUILD_EMOJIS_AND_STICKERS)
 	.union(Intents::GUILD_VOICE_STATES)
 	.union(Intents::GUILD_MESSAGES)
-	.union(Intents::GUILD_MESSAGE_REACTIONS)
 	.union(Intents::MESSAGE_CONTENT);
 
 /// How long a stopping process waits for its shards. Docker kills it after 10 seconds.
@@ -45,7 +49,10 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 			builder = builder.proxy_url(url.clone());
 		}
 		if let Some(ShardSession { session, resume_url }) = session {
-			builder = builder.session(session).resume_url(resume_url);
+			builder = builder.session(session);
+			if let Some(url) = resume_url {
+				builder = builder.resume_url(url);
+			}
 		}
 		Shard::with_config(ShardId::new(number, total), builder.build())
 	});
@@ -82,13 +89,13 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 	if let Some(path) = &config.snapshot {
 		stopped.sort_unstable_by_key(|(number, _)| *number);
 		let shards = stopped.into_iter().map(|(_, session)| session).collect();
-		snapshot::save(path, &Sessions { shards }, &bot.store)?;
+		snapshot::save(path, &Sessions { intents: INTENTS.bits(), shards }, &bot.store)?;
 	}
 	Ok(())
 }
 
 /// The session of each shard to start. Discord ties sessions to a shard count,
-/// so they are dropped once it recommends more.
+/// so they are dropped once it recommends more, or when the intents change.
 fn load_sessions(bot: &Bot, config: &Config, recommended: u32) -> Vec<Option<ShardSession>> {
 	let sessions = config.snapshot.as_deref().and_then(|path| {
 		snapshot::load(path, &bot.store)
@@ -97,7 +104,9 @@ fn load_sessions(bot: &Bot, config: &Config, recommended: u32) -> Vec<Option<Sha
 			.flatten()
 	});
 	match sessions {
-		Some(Sessions { shards }) if shards.len() >= recommended as usize => shards,
+		Some(Sessions { intents, shards }) if intents == INTENTS.bits() && shards.len() >= recommended as usize => {
+			shards
+		}
 		_ => vec![None; recommended as usize],
 	}
 }
@@ -124,7 +133,7 @@ async fn run_shard(
 				bot.handle(&event, &sender);
 			}
 			// The shard reconnects by itself.
-			Some(Err(error)) => tracing::warn!(shard = number, %error, "gateway error"),
+			Some(Err(error)) => log_error(number, &error),
 			None => {
 				tracing::error!(shard = number, "Discord closed the shard for good");
 				return (number, None);
@@ -145,6 +154,19 @@ async fn run_shard(
 	if time::timeout(SHUTDOWN, drain).await.is_err() {
 		tracing::warn!(shard = number, "the shard took too long to close");
 	}
-	let session = shard.session().cloned().zip(shard.resume_url().map(ToOwned::to_owned));
-	(number, session.map(|(session, resume_url)| ShardSession { session, resume_url }))
+	let resume_url = shard.resume_url().map(ToOwned::to_owned);
+	(number, shard.session().map(|session| ShardSession { session: session.clone(), resume_url }))
+}
+
+/// The error of an event that could not be read has the whole event, with what
+/// people wrote, so only its type is logged.
+fn log_error(shard: u32, error: &ReceiveMessageError) {
+	match error.kind() {
+		ReceiveMessageErrorType::Deserializing { event } => {
+			let event = GatewayEventDeserializer::from_json(event);
+			let kind = event.as_ref().and_then(|event| event.event_type()).unwrap_or("unknown");
+			tracing::warn!(shard, kind, "could not read an event");
+		}
+		_ => tracing::warn!(shard, %error, "gateway error"),
+	}
 }

@@ -1,6 +1,6 @@
 //! What a stopping process leaves for the next one, so that it can resume its
-//! gateway sessions and receive the events it missed. It has no members and no
-//! messages: those are requested again or lost.
+//! gateway sessions and receive the events it missed. It has no members,
+//! voice states or messages: those are requested again or lost.
 
 use std::{
 	fs::{self, File, OpenOptions},
@@ -15,6 +15,8 @@ use twilight_gateway::Session;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Sessions {
+	/// What the sessions receive. A resumed session keeps its intents.
+	pub intents: u64,
 	/// The session of each shard. `None` when it had none to resume.
 	pub shards: Vec<Option<ShardSession>>,
 }
@@ -22,7 +24,8 @@ pub struct Sessions {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ShardSession {
 	pub session: Session,
-	pub resume_url: String,
+	/// `None` after a failed connection. The usual address works too.
+	pub resume_url: Option<String>,
 }
 
 /// Writes the sessions on the first line, and a guild on each of the others.

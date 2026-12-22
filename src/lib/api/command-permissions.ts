@@ -44,16 +44,16 @@ export interface CommandPermissionProposal extends Omit<CommandPermissionChange,
 	/** What in Discord disagrees with the proposal: the command's own permissions, or the ones for all of Skyra. */
 	conflict: 'command' | 'application' | null;
 	/**
-	 * The roles that have the opposite permission, and with which Discord and Skyra treat a member who has both
-	 * differently: Discord always lets them use the command. When allowing, they're the denied roles whose members would get
-	 * in. When denying, they're the roles that Discord already allows.
+	 * The roles and users that Skyra or Discord deny the command or some of its subcommands, and that would be let in if this
+	 * role was allowed, because Discord doesn't give their denial the same weight:
+	 * - One allowed role is enough for members who also have a denied one.
+	 * - A command's own permissions win over the ones for all of Skyra.
 	 *
-	 * Users are here too when allowing, if they have the role and are denied the command or some of its subcommands. Giving them
-	 * their own permission solves it, as it wins over their roles', but the changes can be made without it.
-	 *
-	 * Both include those who are denied all of Skyra in Discord, as a command's own permissions win over that.
+	 * A user's own permission wins over their roles', so giving them one solves it. The changes can be made without it, though.
 	 */
-	overlaps: Snowflake[];
+	denied: Snowflake[];
+	/** The roles that Discord allows and whose members would still be let in if this role was denied, unlike in Skyra. */
+	allowed: Snowflake[];
 }
 
 export interface CommandPermissionsPreview {
@@ -198,7 +198,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 						? command.parts.map((part, index) => ({ name: part.name, permission: parts[index]?.permission ?? null }))
 						: null,
 				conflict: permission === null ? null : getConflict(guild.id, target, permission, foreign, application),
-				overlaps: permission === null ? [] : getOverlaps(guild.id, skyra, target, targets, permission, permissions, application, verdicts)
+				...getOverlaps(guild.id, skyra, target, targets, permissions, application, verdicts)
 			});
 		}
 	}
@@ -435,13 +435,12 @@ function getOverlaps(
 	skyra: SkyraPermissions,
 	target: Target,
 	targets: readonly Target[],
-	permission: boolean,
 	permissions: readonly ApplicationCommandPermissions[],
 	application: readonly ApplicationCommandPermissions[],
 	verdicts: ReadonlyMap<Snowflake, readonly (Verdict | null)[]>
-): Snowflake[] {
+): Pick<CommandPermissionProposal, 'denied' | 'allowed'> {
 	// Users and everyone don't overlap, they always go before and after the roles:
-	if (target.type === ApplicationCommandPermissionType.User || target.id === guildId) return [];
+	if (target.type === ApplicationCommandPermissionType.User || target.id === guildId) return { denied: [], allowed: [] };
 
 	const current = new Map(
 		permissions.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => [entry.id, entry.permission])
@@ -458,14 +457,11 @@ function getOverlaps(
 	const isDeniedInApplication = (id: Snowflake) => !isOpen && application.some((entry) => entry.id === id && !entry.permission);
 
 	const applicationRoles = application.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => entry.id);
-	const roles = [...new Set([...skyra.roles, ...current.keys(), ...applicationRoles])].filter((id) => {
-		if (id === target.id || id === guildId) return false;
-
-		if (!permission) return current.get(id) === true && !isAllowedOver(id, target.id);
+	const others = [...new Set([...skyra.roles, ...current.keys(), ...applicationRoles])].filter((id) => id !== target.id && id !== guildId);
+	const roles = others.filter((id) => {
 		if (isDeniedInApplication(id) && !isTargetAllowed && current.get(id) !== true) return true;
 		return isDeniedInSkyra(id) ? !isAllowedOver(target.id, id) : current.get(id) === false;
 	});
-	if (!permission) return roles;
 
 	const users = targets.filter(
 		(user) =>
@@ -476,5 +472,9 @@ function getOverlaps(
 			!permissions.some((entry) => entry.id === user.id) &&
 			resolvePermission(guildId, user, permissions) !== true
 	);
-	return [...roles, ...users.map((user) => user.id)];
+
+	return {
+		denied: [...roles, ...users.map((user) => user.id)],
+		allowed: others.filter((id) => current.get(id) === true && !isAllowedOver(id, target.id))
+	};
 }

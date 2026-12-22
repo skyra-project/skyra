@@ -54,6 +54,6 @@ describe('MessageInvites', () => {
 	});
 
 	test('GIVEN too many invites THEN returns null', () => {
-		expect(findInvites(Array.from({ length: 51 }, (_, index) => `discord.gg/code${index}`).join(' '), [])).toBeNull();
+		expect(findInvites(Array.from({ length: 11 }, (_, index) => `discord.gg/code${index}`).join(' '), [])).toBeNull();
 	});
 });

@@ -1,7 +1,7 @@
 import { cleanContent, findLinks } from '#utils/Links/MessageLinks';
 
 /** The most invites of Discord to look up in a message. */
-const MaximumInvites = 50;
+const MaximumInvites = 10;
 
 /** Discord also reads invites without a protocol. */
 const InviteRegExp = /(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)(?::\d*)?(?=[/\\]([^\s<]*))/gi;

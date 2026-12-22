@@ -1,7 +1,8 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
-import { urlRegex } from '#utils/Links/UrlRegex';
+import { findInvites } from '#utils/Links/MessageInvites';
+import { findLinks } from '#utils/Links/MessageLinks';
 import { days, seconds } from '#utils/common';
 import { andMix, type BooleanFn } from '#utils/common/comparators';
 import { getLogger, sendTemporaryMessage } from '#utils/functions';
@@ -113,8 +114,8 @@ export class UserCommand extends SkyraCommand {
 		if (args.getFlags(...authorFlags)) fns.push((mes: GuildMessage) => mes.author.id === args.message.author.id);
 		if (args.getFlags(...botsFlags)) fns.push((mes: GuildMessage) => mes.author.bot);
 		if (args.getFlags(...humansFlags)) fns.push((mes: GuildMessage) => !mes.author.bot);
-		if (args.getFlags(...invitesFlags)) fns.push((mes: GuildMessage) => UserCommand.kInviteRegExp.test(mes.content));
-		if (args.getFlags(...linksFlags)) fns.push((mes: GuildMessage) => UserCommand.kLinkRegExp.test(mes.content));
+		if (args.getFlags(...invitesFlags)) fns.push((mes: GuildMessage) => findInvites(mes.content, [])?.length !== 0);
+		if (args.getFlags(...linksFlags)) fns.push((mes: GuildMessage) => findLinks(mes.content)?.length !== 0);
 		if (args.getFlags(...youFlags)) fns.push((mes: GuildMessage) => mes.author.id === process.env.CLIENT_ID);
 		if (!args.getFlags(...pinsFlags)) fns.push((mes: GuildMessage) => !mes.pinned);
 
@@ -154,8 +155,6 @@ export class UserCommand extends SkyraCommand {
 		return Args.ok(position);
 	});
 
-	private static readonly kInviteRegExp = /(?:discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com\/invite)\/(?:[\w-]{2,})/i;
-	private static readonly kLinkRegExp = urlRegex({ requireProtocol: true, tlds: true });
 	private static readonly kCommandPrunePositions: Record<string, Position> = {
 		before: Position.Before,
 		b: Position.Before,

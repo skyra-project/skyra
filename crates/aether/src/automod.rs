@@ -333,9 +333,10 @@ impl Bot {
 		let is_deleted = infractions.iter().any(|infraction| infraction.soft.contains(SoftAction::DELETE));
 		let mut is_blocked = timeout(if is_deleted { StdDuration::ZERO } else { SECOND }, &mut lookup).await.ok();
 		if is_blocked.is_none() {
-			self.punish(&settings, scene, &infractions).await;
+			// The lookup can hold a place that other guilds wait for.
+			let ((), result) = tokio::join!(self.punish(&settings, scene, &infractions), &mut lookup);
 			infractions.clear();
-			is_blocked = Some(lookup.await);
+			is_blocked = Some(result);
 		}
 		if let Some(Ok(true)) = is_blocked {
 			infractions.extend(self.automod.check_invites(guild, &settings, &view, now()));

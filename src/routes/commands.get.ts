@@ -3,7 +3,7 @@ import { getT } from '#lib/i18n/translate';
 import type { SkyraCommand } from '#lib/structures';
 import { PermissionLevels } from '#lib/types';
 import { seconds } from '#utils/common';
-import { getChatInputCommandName } from '#utils/slash-commands';
+import { getChatInputCommandName, getDisplayPrefix } from '#utils/slash-commands';
 import type { Command } from '@sapphire/framework';
 import { Route } from '@sapphire/plugin-api';
 import type { TFunction } from '@sapphire/plugin-i18next';
@@ -27,7 +27,7 @@ export class UserRoute extends Route {
 		return {
 			category: command.category,
 			description: t(command.description),
-			extendedHelp: t(command.detailedDescription, { prefix: process.env.CLIENT_PREFIX }),
+			extendedHelp: t(command.detailedDescription, { prefix: getDisplayPrefix() }),
 			guarded: command.guarded,
 			// The settings refer to commands by this name, `slashName` is only for display:
 			name: command.name,

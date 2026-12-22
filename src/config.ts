@@ -98,7 +98,6 @@ function parseInternationalizationDefaultVariables() {
 		LOADING: Emojis.Loading,
 		GREENTICK: Emojis.GreenTick,
 		REDCROSS: Emojis.RedCross,
-		DEFAULT_PREFIX: process.env.CLIENT_PREFIX,
 		CLIENT_ID: process.env.CLIENT_ID,
 		...parseInternationalizationDefaultVariablesPermissions()
 	};

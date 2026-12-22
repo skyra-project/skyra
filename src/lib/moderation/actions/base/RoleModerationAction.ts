@@ -198,7 +198,13 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			if (!channel.manageable) continue;
 
 			// Update the channel overrides:
-			await this.updateChannelOverrides(channel, role);
+			try {
+				await this.updateChannelOverrides(channel, role);
+			} catch (error) {
+				// The channel may deny Manage Roles to Skyra, or have a permission she lacks:
+				if (!(error instanceof DiscordAPIError) || error.status >= 500) throw error;
+				container.logger.warn(this.logPrefix, `Could not update the channel ${channel.id} for ${role.id}:`, error.message);
+			}
 		}
 	}
 

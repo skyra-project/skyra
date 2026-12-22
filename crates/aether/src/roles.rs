@@ -41,11 +41,14 @@ impl Bot {
 	pub fn react(self: &Arc<Self>, reaction: &GatewayReaction, is_added: bool) {
 		let Some(guild) = reaction.guild_id else { return };
 		let is_bot = reaction.user_id == self.me || reaction.member.as_ref().is_some_and(|member| member.user.bot);
-		if is_bot || self.settings.cached(guild).is_some_and(|settings| settings.reaction_roles.is_empty()) {
+		if is_bot || self.settings.cached(guild).is_some_and(|settings| role_of(&settings, reaction).is_none()) {
 			return;
 		}
+		// Someone can add and remove it at once.
+		let turn = self.targets.queue(guild, reaction.user_id);
 		let (bot, reaction) = (Arc::clone(self), reaction.clone());
 		self.tasks.spawn(async move {
+			let _lock = turn.await;
 			match bot.set_reaction_role(guild, &reaction, is_added).await {
 				// Someone who leaves loses their reactions' roles anyway.
 				Ok(()) | Err(ModerationError::NotMember) => {}
@@ -54,6 +57,7 @@ impl Bot {
 		});
 	}
 
+	/// Needs the turn of the user.
 	async fn set_reaction_role(
 		&self,
 		guild: GuildId,
@@ -61,19 +65,8 @@ impl Bot {
 		is_added: bool,
 	) -> Result<(), ModerationError> {
 		let settings = self.settings.get(guild).await?;
-		let emoji = match &reaction.emoji {
-			EmojiReactionType::Custom { id, .. } => format!("s{id}"),
-			EmojiReactionType::Unicode { name } => encode_emoji(name),
-		};
-		let entry = settings.reaction_roles.iter().find(|entry| {
-			entry.channel == reaction.channel_id
-				&& entry.message.is_none_or(|message| message == reaction.message_id)
-				&& is_same_emoji(&entry.emoji, &emoji)
-		});
-		let Some(role) = entry.map(|entry| entry.role) else { return Ok(()) };
-
+		let Some(role) = role_of(&settings, reaction) else { return Ok(()) };
 		let user = reaction.user_id;
-		let _lock = self.targets.lock(guild, user).await;
 		if !is_added {
 			return self.set_role(guild, user, role, false, render::REACTION).await;
 		}
@@ -104,6 +97,23 @@ impl Bot {
 			}
 		});
 	}
+}
+
+/// The role that the reaction is for.
+fn role_of(settings: &GuildSettings, reaction: &GatewayReaction) -> Option<RoleId> {
+	if settings.reaction_roles.is_empty() {
+		return None;
+	}
+	let emoji = match &reaction.emoji {
+		EmojiReactionType::Custom { id, .. } => format!("s{id}"),
+		EmojiReactionType::Unicode { name } => encode_emoji(name),
+	};
+	let entry = settings.reaction_roles.iter().find(|entry| {
+		entry.channel == reaction.channel_id
+			&& entry.message.is_none_or(|message| message == reaction.message_id)
+			&& is_same_emoji(&entry.emoji, &emoji)
+	});
+	entry.map(|entry| entry.role)
 }
 
 /// The roles that nobody can have together with this one.

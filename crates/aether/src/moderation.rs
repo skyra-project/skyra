@@ -4,7 +4,9 @@
 use std::{
 	collections::{BTreeSet, HashMap, HashSet},
 	hash::Hash,
+	pin::Pin,
 	sync::Arc,
+	task::{self, Poll, Waker},
 	time::Duration as StdDuration,
 };
 
@@ -356,14 +358,28 @@ impl<K> Default for Locks<K> {
 
 impl<K: Eq + Hash> Locks<K> {
 	pub async fn lock(&self, key: K) -> OwnedMutexGuard<()> {
-		let lock = {
-			let mut locks = self.0.lock();
-			locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-			Arc::clone(locks.entry(key).or_default())
-		};
-		lock.lock_owned().await
+		self.get(key).lock_owned().await
+	}
+
+	/// Takes a place in the line right away, for what has to happen in the order
+	/// of these calls. It comes up once the returned future is awaited.
+	pub fn queue(&self, key: K) -> Turn {
+		// A task that did a lot would only be told to come back later.
+		let mut turn = Box::pin(tokio::task::unconstrained(self.get(key).lock_owned()));
+		match turn.as_mut().poll(&mut task::Context::from_waker(Waker::noop())) {
+			Poll::Ready(guard) => Box::pin(std::future::ready(guard)),
+			Poll::Pending => turn,
+		}
+	}
+
+	fn get(&self, key: K) -> Arc<tokio::sync::Mutex<()>> {
+		let mut locks = self.0.lock();
+		locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+		Arc::clone(locks.entry(key).or_default())
 	}
 }
+
+pub type Turn = Pin<Box<dyn Future<Output = OwnedMutexGuard<()>> + Send>>;
 
 /// Makes the actions on a user wait for each other.
 #[derive(Debug, Default)]
@@ -377,6 +393,10 @@ pub struct Targets {
 impl Targets {
 	pub async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
 		self.locks.lock((guild, user)).await
+	}
+
+	pub fn queue(&self, guild: GuildId, user: UserId) -> Turn {
+		self.locks.queue((guild, user))
 	}
 }
 

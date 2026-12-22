@@ -113,19 +113,23 @@ impl Bot {
 			AuditLogEventType::AutoModerationUserCommunicationDisabled => {
 				let rule = entry.options.as_ref().and_then(|options| options.auto_moderation_rule_name.as_deref());
 				let rule = rule.map(render::rule);
+				let turn = self.targets.queue(guild, user);
 				let bot = Arc::clone(self);
 				self.tasks.spawn(async move {
-					match bot.member(guild, user).await {
-						Ok(Some(member)) => {
-							let until = member.communication_disabled_until;
-							let action = ByHand::timeout(until, By::AutoMod, rule, at);
-							if !action.lift {
-								bot.record(guild, user, action);
-							}
+					let lock = turn.await;
+					let until = match bot.member(guild, user).await {
+						Ok(member) => member.and_then(|member| member.communication_disabled_until),
+						Err(error) => {
+							return tracing::warn!(%guild, %error, "could not look up a timeout of AutoMod");
 						}
-						Ok(None) => {}
-						Err(error) => tracing::warn!(%guild, %error, "could not look up a timeout of AutoMod"),
+					};
+					let action = ByHand::timeout(until, By::AutoMod, rule, at);
+					if action.lift {
+						return;
 					}
+					let result = bot.save_by_hand(guild, user, &action).await;
+					drop(lock);
+					bot.recorded(guild, result).await;
 				});
 			}
 			_ => {}
@@ -162,11 +166,13 @@ impl Bot {
 		self.record_unless_hers(event.guild_id, event.user.id, ByHand::timeout(next, By::Unknown, None, at));
 	}
 
-	/// Saves an action on another task.
+	/// Saves an action on another task. After a reconnect, several of the same
+	/// user can arrive at once, so they take their place in the line here.
 	fn record(self: &Arc<Self>, guild: GuildId, user: UserId, action: ByHand) {
+		let turn = self.targets.queue(guild, user);
 		let bot = Arc::clone(self);
 		self.tasks.spawn(async move {
-			let lock = bot.targets.lock(guild, user).await;
+			let lock = turn.await;
 			let result = bot.save_by_hand(guild, user, &action).await;
 			drop(lock);
 			bot.recorded(guild, result).await;
@@ -175,10 +181,11 @@ impl Bot {
 
 	/// The same, for events that do not say who did it.
 	fn record_unless_hers(self: &Arc<Self>, guild: GuildId, user: UserId, action: ByHand) {
+		// She may be doing it right now.
+		let turn = self.targets.queue(guild, user);
 		let bot = Arc::clone(self);
 		self.tasks.spawn(async move {
-			// She may be doing it right now.
-			let lock = bot.targets.lock(guild, user).await;
+			let lock = turn.await;
 			let result = match bot.is_hers(guild, user, &action).await {
 				Ok(true) => return,
 				Ok(false) => bot.save_by_hand(guild, user, &action).await,

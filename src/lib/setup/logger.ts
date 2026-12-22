@@ -1,5 +1,5 @@
 import { CLIENT_OPTIONS } from '#root/config';
-import { cleanLogText, getErrorLogText } from '#utils/error-reports';
+import { getLogText } from '#utils/error-reports';
 import { LogLevel } from '@sapphire/framework';
 import { Logger } from '@sapphire/plugin-logger';
 
@@ -11,8 +11,7 @@ class SafeLogger extends Logger {
 
 	private clean(value: unknown) {
 		try {
-			if (value instanceof Error) return getErrorLogText(value);
-			return typeof value === 'string' ? cleanLogText(value) : value;
+			return getLogText(value);
 		} catch {
 			return '<error could not be printed>';
 		}

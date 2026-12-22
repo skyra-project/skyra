@@ -1,4 +1,4 @@
-import type { ErrorEvent } from '@sentry/node';
+import type { ErrorEvent, EventHint } from '@sentry/node';
 import { DiscordAPIError, HTTPError } from 'discord.js';
 
 const UrlRegExp = /\bhttps?:\/\/[^\s'"`<>]+/g;
@@ -23,15 +23,27 @@ const FileNameRegExp = /^(?:app:\/\/\/(?!\.\.)|node:[\w/]+$)/;
  * @param text The text to clean.
  */
 export function cleanLogText(text: string): string {
-	text = text.slice(0, MaximumLength);
+	return cleanValues(cutText(text));
+}
+
+function cutText(text: string): string {
+	if (text.length <= MaximumLength) return text;
+
+	// The end of an ID or a value can be missing, and then the rest of it would not be recognized:
+	const cut = text.slice(0, MaximumLength).replace(/\d{1,20}$/, '');
+	const index = cut.search(/"|=\(/);
+	return index === -1 ? cut : `${cut.slice(0, index)}<value>`;
+}
+
+function cleanValues(text: string): string {
 	const stackIndex = text.search(StackRegExp);
 	const message = stackIndex === -1 ? text : text.slice(0, stackIndex);
 	const stack = stackIndex === -1 ? '' : text.slice(stackIndex);
 
 	return (
 		cleanQuotes(cleanLinks(message))
-			// PostgreSQL's details, e.g. `Key (id)=(1234)`:
-			.replace(/=\([^]*\)/, '=(<value>)') + cleanLinks(stack)
+			// PostgreSQL's details, e.g. `Key (id)=(1234)`. Without the closing parenthesis, the rest is part of the value:
+			.replace(/=\((?:[^]*\)|[^]*)/, '=(<value>)') + cleanLinks(stack)
 	);
 }
 
@@ -52,7 +64,8 @@ function cleanQuotes(text: string): string {
 	const last = text.lastIndexOf('"');
 	const lines = text.slice(text.lastIndexOf('\n', first) + 1, last + 1).split('\n');
 	if (lines.length === 1 || lines.every((line) => DiscordFieldRegExp.test(line) && countQuotes(line) % 2 === 0)) {
-		return text.replaceAll(/".*"/g, '<value>');
+		// A dot would also stop at other line separators, which can be part of the value:
+		return text.replaceAll(/"[^\n]*"/g, '<value>');
 	}
 
 	return `${text.slice(0, first)}<value>${text.slice(last + 1)}`;
@@ -67,7 +80,7 @@ function countQuotes(text: string): number {
  * @param text The text to clean.
  */
 export function cleanErrorText(text: string): string {
-	return cleanLogText(text.slice(0, MaximumLength).replaceAll(UrlRegExp, '<url>')).replaceAll(/\d{17,20}/g, '<id>');
+	return cleanValues(cutText(text).replaceAll(UrlRegExp, '<url>')).replaceAll(/\d{17,20}/g, '<id>');
 }
 
 /**
@@ -93,12 +106,29 @@ export function getErrorLogText(error: Error, seen = new Set<Error>()): string {
 }
 
 /**
+ * Turns anything into text for the logs. Objects that are not errors only show their type, as any of their properties
+ * can hold what somebody typed.
+ * @param value The value to print.
+ */
+export function getLogText(value: unknown): string {
+	if (value instanceof Error) return getErrorLogText(value);
+	if (typeof value === 'string') return cleanLogText(value);
+	// This does not read `constructor`, which can be one of those properties:
+	return isObject(value) ? Object.prototype.toString.call(value) : String(value);
+}
+
+function isObject(value: unknown): value is object {
+	return Object(value) === value;
+}
+
+/**
  * Leaves only the error, its stack trace and its tags in a report, without anything that could identify somebody.
  * @param event The report about to be sent to Sentry.
+ * @param hint Holds what was thrown, which can be something other than an error.
  * @returns The clean report, or `null` to not send it. This must never throw, as Sentry would then report that error
  * without cleaning it.
  */
-export function cleanErrorReport(event: ErrorEvent): ErrorEvent | null {
+export function cleanErrorReport(event: ErrorEvent, hint?: EventHint): ErrorEvent | null {
 	try {
 		delete event.breadcrumbs;
 		delete event.extra;
@@ -107,10 +137,14 @@ export function cleanErrorReport(event: ErrorEvent): ErrorEvent | null {
 		delete event.transaction;
 		delete event.user;
 
+		// Sentry writes the contents of an array and the property names of other objects:
+		const thrown = hint?.originalException;
+		const thrownText = isObject(thrown) && !(thrown instanceof Error) ? getLogText(thrown) : null;
+
 		if (event.message) event.message = cleanErrorText(event.message);
 		for (const exception of event.exception?.values ?? []) {
 			// Some errors have an object as their message:
-			if (exception.value) exception.value = typeof exception.value === 'string' ? cleanErrorText(exception.value) : '<value>';
+			if (exception.value) exception.value = thrownText ?? (typeof exception.value === 'string' ? cleanErrorText(exception.value) : '<value>');
 			if (exception.stacktrace?.frames) {
 				exception.stacktrace.frames = exception.stacktrace.frames.filter(
 					(frame) => frame.lineno && FileNameRegExp.test(frame.filename ?? '')

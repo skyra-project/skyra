@@ -1,4 +1,4 @@
-import { cleanErrorReport, cleanErrorText, cleanLogText, getErrorLogText } from '#utils/error-reports';
+import { cleanErrorReport, cleanErrorText, cleanLogText, getErrorLogText, getLogText } from '#utils/error-reports';
 import { DiscordAPIError } from 'discord.js';
 
 describe('error-reports', () => {
@@ -12,7 +12,11 @@ describe('error-reports', () => {
 			['Value "first "x" more\nsecond" is not valid', 'Value <value> is not valid'],
 			['Value "first"\nsecond\n"third" is not valid', 'Value <value> is not valid'],
 			['Value "first\n    at home" is not valid', 'Value <value> is not valid'],
+			['Value "first\rsecond" is not valid', 'Value <value> is not valid'],
+			['Value "first\u2028second" is not valid', 'Value <value> is not valid'],
+			['Value "first\u2029second" is not valid', 'Value <value> is not valid'],
 			['Value "cut before the end\nsecond', 'Value <value>'],
+			['Key (name)=(cut before the end', 'Key (name)=(<value>)'],
 			[
 				'Invalid Form Body\na[X]: Value "first" is wrong\nb[Y]: Value "second" is wrong',
 				'Invalid Form Body\na[X]: Value <value> is wrong\nb[Y]: Value <value> is wrong'
@@ -28,6 +32,32 @@ describe('error-reports', () => {
 		])('GIVEN %j THEN returns %j', (input, expected) => {
 			expect(cleanErrorText(input)).toBe(expected);
 		});
+	});
+
+	test.each(['Key (name)=(first) second', 'Value "first" second', '266624760782258186'])(
+		'GIVEN %j over the length limit THEN leaves nothing of it',
+		(value) => {
+			// The limit is 20,000 characters, so this keeps all but the last 5 of the value:
+			const text = cleanErrorText(`${'-'.repeat(20_005 - value.length)}${value}`);
+			expect(text).toMatch(/^-+(Key \(name\)<value>|Value <value>)?$/);
+		}
+	);
+
+	test.each([
+		[{ message: 'typed', constructor: { name: 'typed' } }, '[object Object]'],
+		[['typed'], '[object Array]'],
+		[undefined, 'undefined'],
+		['Value "typed"', 'Value <value>']
+	])('GIVEN %j instead of an error THEN leaves its contents out', (value, expected) => {
+		expect(getLogText(value)).toBe(expected);
+	});
+
+	test('GIVEN a report of something other than an error THEN leaves its contents out', () => {
+		const report = cleanErrorReport(
+			{ type: undefined, exception: { values: [{ type: 'Error', value: 'typed' }] } },
+			{ originalException: ['typed'] }
+		);
+		expect(report?.exception?.values).toEqual([{ type: 'Error', value: '[object Array]' }]);
 	});
 
 	test('GIVEN text for the logs THEN keeps IDs and Discord API routes without their query', () => {

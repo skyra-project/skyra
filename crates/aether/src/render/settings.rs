@@ -142,8 +142,8 @@ pub fn invalid(errors: &[InvalidValue]) -> String {
 		),
 		Problem::Type { value: Value::String(text) } => unknown_value(key, text),
 		Problem::ReversedRange { value } => refusal(
-			&format!("**{}** has a range that ends before it starts.", escape(value)),
-			"Write the lower letter first, such as `[a-z]`.",
+			&format!("**{}** has a range I can't use.", escape(value)),
+			"Write the lower letter first, such as `[a-z]`. Emoji can't be in a range.",
 		),
 		problem => refusal(&format!("I can't change **{}**: {}.", key.name, escape(&problem.to_string())), ""),
 	});

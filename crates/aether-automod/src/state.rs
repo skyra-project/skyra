@@ -235,7 +235,7 @@ impl Automod {
 		};
 		let set = compiled.unwrap_or_else(|| {
 			// It takes a while, so the other guilds must not wait for it.
-			let set = Arc::new(WordSet::compile(&**list, Mode::V6, DEFAULT_BUDGET).set);
+			let set = Arc::new(WordSet::compile(list.iter().map(|word| in_order(word)), Mode::V6, DEFAULT_BUDGET).set);
 			self.guilds.lock().entry(guild).or_default().words = Some((list.clone(), Arc::clone(&set)));
 			set
 		});
@@ -264,6 +264,29 @@ impl Automod {
 		let hard = guild.punish(filter, rule, message.source.author, now);
 		Some(Infraction { filter, soft: rule.soft_action(), hard, words })
 	}
+}
+
+/// A blocked word with its ranges in order. New ones have to be, but a guild may
+/// have an older `[z-a]`, which means `[a-z]`.
+fn in_order(word: &str) -> String {
+	let mut letters = word.chars().collect::<Vec<_>>();
+	let mut index = 0;
+	while let Some(start) = letters[index..].iter().position(|letter| *letter == '[').map(|start| index + start + 1) {
+		let Some(end) = letters[start..].iter().position(|letter| *letter == ']').map(|end| start + end) else { break };
+		index = start;
+		while index + 2 < end {
+			if letters[index + 1] == '-' {
+				if letters[index] > letters[index + 2] {
+					letters.swap(index, index + 2);
+				}
+				index += 3;
+			} else {
+				index += 1;
+			}
+		}
+		index = end;
+	}
+	letters.into_iter().collect()
 }
 
 impl Guild {

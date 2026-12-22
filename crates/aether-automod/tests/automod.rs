@@ -221,10 +221,12 @@ fn text_filters() {
 
 	let settings = GuildSettings {
 		selfmod_filter_enabled: true,
-		selfmod_filter_raw: strings(&["bad", "**", "[z-a]"]),
+		selfmod_filter_raw: strings(&["bad", "**", "x[9-7a-c]"]),
 		..GuildSettings::default()
 	};
-	assert_eq!(flagged(&settings, "fine"), []);
+	assert_eq!(flagged(&settings, "!!"), []);
+	assert_eq!(flagged(&settings, "x8 xb"), [Filter::Words]);
+	assert_eq!(flagged(&settings, "x6"), []);
 	let content = "é 𝐛aaad, bad";
 	let report = Automod::default().check(GUILD, &settings, &message(1, content), 0);
 	let words = &report.infractions[0].words;

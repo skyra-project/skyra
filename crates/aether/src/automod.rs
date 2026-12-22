@@ -404,8 +404,6 @@ impl Bot {
 		}
 	}
 
-	/// Whether Skyra has a permission where it happened. Discord decides when
-	/// she does not know.
 	/// Whether Skyra may send messages in a channel or thread.
 	pub fn can_write(&self, guild: GuildId, channel: Id<ChannelMarker>) -> bool {
 		let is_thread = self
@@ -416,6 +414,8 @@ impl Bot {
 		self.can(guild, channel, needed)
 	}
 
+	/// Whether Skyra has a permission in a channel. Discord decides when she does
+	/// not know.
 	pub fn can(&self, guild: GuildId, channel: Id<ChannelMarker>, permission: Permissions) -> bool {
 		self.store
 			.read(guild, |guild| {

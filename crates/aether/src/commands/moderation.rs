@@ -266,18 +266,16 @@ impl Invocation {
 			.read(id, |guild| {
 				let permissions = guild.permissions(self.user.id, &self.roles);
 				// Discord also accepts these from a channel, but they act on the
-				// whole server. Without either, the server allowed the command.
-				let server_wide = match action {
-					Action::RoleAdd(_) | Action::RoleRemove(_) => Permissions::MANAGE_ROLES,
-					Action::VoiceMute | Action::VoiceKick => Permissions::MUTE_MEMBERS,
-					_ => Permissions::empty(),
+				// whole server. Without them, the server allowed the command.
+				let (asked, needed) = match action {
+					Action::RoleAdd(_) | Action::RoleRemove(_) => (Permissions::MANAGE_ROLES, Permissions::empty()),
+					Action::VoiceMute => (Permissions::MUTE_MEMBERS, Permissions::empty()),
+					Action::VoiceKick => (Permissions::MUTE_MEMBERS, Permissions::MOVE_MEMBERS),
+					_ => (Permissions::empty(), Permissions::empty()),
 				};
-				let only_here = server_wide & (self.permissions - permissions);
-				if !only_here.is_empty() {
-					return Some(Refusal::OnlyHere(only_here));
-				}
-				if *action == Action::VoiceKick && !permissions.contains(Permissions::MOVE_MEMBERS) {
-					return Some(Refusal::MoveMembers);
+				let missing = (asked | needed) - permissions;
+				if self.permissions.contains(asked) && !missing.is_empty() {
+					return Some(Refusal::Lacks(missing));
 				}
 				let is_owner = guild.meta.owner_id == self.user.id;
 				if guild.meta.owner_id == user {

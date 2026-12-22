@@ -47,15 +47,17 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 		let (_, [host]) = captures.extract();
 		// The slash is part of the path.
 		let path = content[captures.get_match().end() - 1..]
-			.split(|c: char| c.is_whitespace() || c == '<')
+			.split(|c| links::is_space(c) || c == '<')
 			.next()
 			.unwrap_or_default();
-		(host.to_ascii_lowercase(), path)
+		(host.to_ascii_lowercase(), path.to_owned())
 	});
-	let linked = links::find(content).flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path)));
+	let linked = links::find(content)
+		.into_iter()
+		.flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path.clone())));
 
 	let mut invites = Vec::new();
-	for invite in plain.chain(linked).filter_map(|(host, path)| read(&host, path)) {
+	for invite in plain.chain(linked).filter_map(|(host, path)| read(&host, &path)) {
 		let is_ignored = invite.official && ignored.contains(&invite.code);
 		if !is_ignored && !invites.contains(&invite) {
 			invites.push(invite);

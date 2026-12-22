@@ -55,6 +55,10 @@ fn links() {
 		"[a](https://allowed.com)@everyone",
 		"https://bücher.example.com",
 		"10//5 //2024",
+		"https://allowed.com请看",
+		"[x](https://allowed\\.com/a_\\(b\\))",
+		"<https://allowed.com/a b>",
+		"<@123> <:name:456> <t:1:R>",
 	];
 	let blocked = [
 		"https://evil.com",
@@ -90,6 +94,7 @@ fn links() {
 		"https://evil.co\u{200b}m",
 		"http://2130706433",
 		"http://127.1",
+		"www.http://127.1",
 		"http://0x7f.1",
 		"http://[2001:db8::1]",
 		"http://user@[::1]:80/",
@@ -101,6 +106,26 @@ fn links() {
 		"<https://allowed.com/>https://evil.com",
 		"www.allowed.com/https://evil.com",
 		"HTTPS://allowed.com/https://evil.com",
+		"https://evil.com。",
+		"https://evil.com。/x",
+		"https://evil.com．/x",
+		"https://evil.com｡/x",
+		"https://evil.com%2e/x",
+		"https://evil.com，",
+		"https://evil.com”",
+		"https://evil.com请看",
+		"https://пример.рф，",
+		"__https://evil.com__x",
+		"~~https://allowed.com*.evil.com~~x",
+		"https://allowed.com\u{85}@evil.com",
+		"[x](https://evil\\.com)",
+		"[x](https://allowed.com\\@evil.com)",
+		"[x](https://allowed.com( )@evil.com)",
+		"[x](<https://evil\\.com>)",
+		"<https://ev\nil.com>",
+		"<ht\ttps://evil\n.com>",
+		"<https://allowed.com\u{a0}@evil.com>",
+		"<https://allowed.com<@evil.com>",
 	];
 	for content in allowed {
 		assert_eq!(flagged(&settings, content), [], "{content}");
@@ -138,6 +163,9 @@ fn invites() {
 		"https://ｄiscord.gg/code",
 		"https://a@discord.gg/./code",
 		"[a](https://discord.gg/skyra)[b](https://discord.gg/code)",
+		"[x](https://discord\\.gg/code)",
+		"<https://discord\n.gg/code>",
+		"https://discord.gg。/code",
 	];
 	for content in written {
 		assert_eq!(find(content), [("code".into(), true)], "{content}");

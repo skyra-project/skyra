@@ -17,6 +17,7 @@ import {
 	type GuildMember,
 	type Snowflake
 } from 'discord.js';
+import { createHash } from 'node:crypto';
 
 /** The most permissions Discord allows on a command, channels included. */
 export const MaximumCommandPermissions = 100;
@@ -27,12 +28,14 @@ export interface CommandPermissionChange {
 	command: Snowflake;
 	id: Snowflake;
 	type: RoleOrUser;
-	/** What Discord has for this role or user, or `null` if it has nothing. */
-	current: boolean | null;
 	permission: boolean;
+	/** The version of the command's permissions that the change was made for, from {@link getVersion}. */
+	version: string;
 }
 
 export interface CommandPermissionProposal extends Omit<CommandPermissionChange, 'permission'> {
+	/** What Discord has for this role or user, or `null` if it has nothing. */
+	current: boolean | null;
 	/** What Skyra's settings say, or `null` if they say different things about each subcommand. */
 	permission: boolean | null;
 	/** What Skyra's settings say about each subcommand, if they differ. */
@@ -41,14 +44,21 @@ export interface CommandPermissionProposal extends Omit<CommandPermissionChange,
 	conflict: 'command' | 'application' | null;
 	/**
 	 * The roles that have the opposite permission, and with which Discord and Skyra treat a member who has both
-	 * differently: Discord always lets them use the command.
+	 * differently: Discord always lets them use the command. When allowing, they're the denied roles whose members would get
+	 * in. When denying, they're the roles that Discord already allows.
+	 *
+	 * Users are here too when allowing, if they have the role and are only denied some subcommands: Discord can't hold that, so
+	 * they would get all of them.
 	 */
 	overlaps: Snowflake[];
 }
 
 export interface CommandPermissionsPreview {
-	commands: { id: Snowflake; name: string }[];
+	/** The registered commands, with how many permissions each has in Discord. */
+	commands: { id: Snowflake; name: string; size: number }[];
 	users: { id: Snowflake; name: string }[];
+	/** The names of the users who have permission nodes but aren't in the server, so they have no proposals. */
+	absentUsers: string[];
 	proposals: CommandPermissionProposal[];
 	/** The amount of permissions that Discord already has as Skyra's settings say. */
 	unchanged: number;
@@ -64,7 +74,7 @@ export interface CommandPermissionsPreview {
 
 export interface CommandPermissionsResult {
 	command: Snowflake;
-	status: 'applied' | 'outdated' | 'full' | 'rejected';
+	status: 'applied' | 'outdated' | 'full' | 'rejected' | 'failed';
 }
 
 interface RegisteredCommand {
@@ -121,12 +131,14 @@ export function getRegisteredCommands(guildId: Snowflake): RegisteredCommand[] {
  */
 export async function previewCommandPermissions(guild: Guild, settings: ReadonlyGuildData, viewer: GuildMember): Promise<CommandPermissionsPreview> {
 	const commands = getRegisteredCommands(guild.id);
-	const [existing, members] = await Promise.all([
+	const [existing, fetched] = await Promise.all([
 		guild.commands.permissions.fetch({}),
-		Promise.all(
-			settings.permissionsUsers.map((node) => resolveOnErrorCodes(guild.members.fetch(node.id), RESTJSONErrorCodes.UnknownMember))
-		).then((members) => members.filter((member) => !isNullish(member)))
+		Promise.all(settings.permissionsUsers.map((node) => resolveOnErrorCodes(guild.members.fetch(node.id), RESTJSONErrorCodes.UnknownMember)))
 	]);
+	const members = fetched.filter((member) => !isNullish(member));
+	const absentUsers = await Promise.all(
+		settings.permissionsUsers.filter((_, index) => isNullish(fetched[index])).map((node) => fetchUserName(guild, node.id))
+	);
 
 	const skyra = new SkyraPermissions(guild, settings);
 	const targets: Target[] = [
@@ -143,6 +155,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 	let unchanged = 0;
 	for (const command of commands) {
 		const permissions = existing.get(command.id) ?? [];
+		const version = getVersion(permissions, application);
 		const verdicts = new Map<Snowflake, (Verdict | null)[]>();
 		for (const target of targets) {
 			const member = members.find((member) => member.id === target.id);
@@ -171,6 +184,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 				command: command.id,
 				id: target.id,
 				type: target.type,
+				version,
 				current,
 				permission,
 				subcommands:
@@ -178,14 +192,15 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 						? command.parts.map((part, index) => ({ name: part.name, permission: parts[index]?.permission ?? null }))
 						: null,
 				conflict: permission === null ? null : getConflict(guild.id, target, permission, foreign, application),
-				overlaps: permission === null ? [] : getOverlaps(guild.id, skyra, target, permission, permissions, verdicts)
+				overlaps: permission === null ? [] : getOverlaps(guild.id, skyra, target, targets, permission, permissions, verdicts)
 			});
 		}
 	}
 
 	return {
-		commands: commands.map(({ id, name }) => ({ id, name })),
+		commands: commands.map(({ id, name }) => ({ id, name, size: existing.get(id)?.length ?? 0 })),
 		users: members.map((member) => ({ id: member.id, name: member.displayName })),
+		absentUsers,
 		proposals,
 		unchanged,
 		disabled: commands
@@ -205,34 +220,72 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
  * @param changes The changes to make.
  */
 export async function applyCommandPermissions(guild: Guild, token: string, changes: readonly CommandPermissionChange[]) {
-	const existing = await guild.commands.permissions.fetch({});
-
 	const results: CommandPermissionsResult[] = [];
+	let failed = false;
 	for (const [command, entries] of Map.groupBy(changes, (change) => change.command)) {
-		const permissions = new Map((existing.get(command) ?? []).map((entry) => [entry.id, entry]));
-		// Somebody changed the command after the preview, so what the user agreed to may no longer be right:
-		if (entries.some((entry) => (permissions.get(entry.id)?.permission ?? null) !== entry.current)) {
-			results.push({ command, status: 'outdated' });
-			continue;
-		}
-
-		for (const { id, type, permission } of entries) permissions.set(id, { id, type, permission });
-		if (permissions.size > MaximumCommandPermissions) {
-			results.push({ command, status: 'full' });
+		// If Discord can't be reached, the rest would only fail too, and the user needs to know what was already changed:
+		if (failed) {
+			results.push({ command, status: 'failed' });
 			continue;
 		}
 
 		try {
-			await guild.commands.permissions.set({ command, token, permissions: [...permissions.values()] });
-			results.push({ command, status: 'applied' });
+			results.push({ command, status: await applyToCommand(guild, token, command, entries) });
 		} catch (error) {
-			if (!(error instanceof DiscordAPIError)) throw error;
-			container.logger.warn(`[COMMAND-PERMISSIONS] Discord rejected ${command} in ${guild.id}: ${error.code} ${error.message}`);
-			results.push({ command, status: 'rejected' });
+			container.logger.error(`[COMMAND-PERMISSIONS] Failed to change ${command} in ${guild.id}:`, error);
+			results.push({ command, status: 'failed' });
+			failed = true;
 		}
 	}
 
 	return results;
+}
+
+async function applyToCommand(
+	guild: Guild,
+	token: string,
+	command: Snowflake,
+	changes: readonly CommandPermissionChange[]
+): Promise<CommandPermissionsResult['status']> {
+	// Discord only takes the whole list, so it has to be read right before each write to not undo somebody else's changes:
+	const existing = await guild.commands.permissions.fetch({});
+	const current = existing.get(command) ?? [];
+
+	// Somebody changed the permissions after the preview, so what the user agreed to may no longer be right:
+	const version = getVersion(current, existing.get(guild.client.application.id) ?? []);
+	if (changes.some((change) => change.version !== version)) return 'outdated';
+
+	const permissions = new Map(current.map((entry) => [entry.id, entry]));
+	for (const { id, type, permission } of changes) permissions.set(id, { id, type, permission });
+	if (permissions.size > MaximumCommandPermissions) return 'full';
+
+	try {
+		await guild.commands.permissions.set({ command, token, permissions: [...permissions.values()] });
+		return 'applied';
+	} catch (error) {
+		if (!(error instanceof DiscordAPIError)) throw error;
+		container.logger.warn(`[COMMAND-PERMISSIONS] Discord rejected ${command} in ${guild.id}: ${error.code} ${error.message}`);
+		return 'rejected';
+	}
+}
+
+/**
+ * Identifies everything in Discord that decides who can use a command: its own permissions and the ones for all of Skyra.
+ */
+function getVersion(command: readonly ApplicationCommandPermissions[], application: readonly ApplicationCommandPermissions[]) {
+	const serialize = (permissions: readonly ApplicationCommandPermissions[]) =>
+		permissions.map(({ id, type, permission }) => `${type}:${id}:${permission}`).sort();
+	return createHash('sha256')
+		.update(JSON.stringify([serialize(command), serialize(application)]))
+		.digest('base64url');
+}
+
+async function fetchUserName(guild: Guild, id: Snowflake) {
+	try {
+		return (await guild.client.users.fetch(id)).username;
+	} catch {
+		return id;
+	}
 }
 
 /**
@@ -354,6 +407,7 @@ function getOverlaps(
 	guildId: Snowflake,
 	skyra: SkyraPermissions,
 	target: Target,
+	targets: readonly Target[],
 	permission: boolean,
 	permissions: readonly ApplicationCommandPermissions[],
 	verdicts: ReadonlyMap<Snowflake, readonly (Verdict | null)[]>
@@ -367,11 +421,23 @@ function getOverlaps(
 	const isAllowedOver = (allowed: Snowflake, denied: Snowflake) =>
 		verdicts.get(allowed)?.every((verdict) => skyra.isAllowedOver(allowed, verdict, denied)) ?? false;
 
-	return [...new Set([...skyra.roles, ...current.keys()])].filter((id) => {
+	const isDeniedInSkyra = (id: Snowflake) => verdicts.get(id)?.some((verdict) => verdict?.permission === false) ?? false;
+
+	const roles = [...new Set([...skyra.roles, ...current.keys()])].filter((id) => {
 		if (id === target.id || id === guildId) return false;
 
-		const planned = getPermission(verdicts.get(id));
-		if (permission) return current.get(id) === false && !(planned === false && isAllowedOver(target.id, id));
-		return (current.get(id) === true || planned === true) && !isAllowedOver(id, target.id);
+		if (!permission) return current.get(id) === true && !isAllowedOver(id, target.id);
+		return isDeniedInSkyra(id) ? !isAllowedOver(target.id, id) : current.get(id) === false;
 	});
+	if (!permission) return roles;
+
+	const users = targets.filter(
+		({ id, type, roles }) =>
+			type === ApplicationCommandPermissionType.User &&
+			roles.includes(target.id) &&
+			isDeniedInSkyra(id) &&
+			getPermission(verdicts.get(id)) === null &&
+			!permissions.some((entry) => entry.id === id)
+	);
+	return [...roles, ...users.map((user) => user.id)];
 }

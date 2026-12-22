@@ -54,17 +54,17 @@ impl Bot {
 			match bot.set_reaction_role(guild, &reaction, is_added).await {
 				// Someone who leaves loses their reactions' roles anyway.
 				Ok(()) | Err(ModerationError::NotMember) => {}
-				Err(ModerationError::Forbidden) if is_added => bot.explain_reaction(&reaction),
+				Err(ModerationError::Forbidden) if is_added => bot.explain_reaction(guild, &reaction),
 				Err(error) => tracing::warn!(%guild, %error, "could not change the role of a reaction"),
 			}
 		});
 	}
 
 	/// Tells the member that Skyra may not give the role, for a moment.
-	fn explain_reaction(self: &Arc<Self>, reaction: &GatewayReaction) {
+	fn explain_reaction(self: &Arc<Self>, guild: GuildId, reaction: &GatewayReaction) {
 		let (channel, user) = (reaction.channel_id, reaction.user_id);
 		// One is enough when many react.
-		if !self.notices.lock().insert(channel) {
+		if !self.can_write(guild, channel) || !self.notices.lock().insert(channel) {
 			return;
 		}
 		let bot = Arc::clone(self);

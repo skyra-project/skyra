@@ -324,7 +324,7 @@ impl Bot {
 
 	/// Tells the member, for a moment.
 	fn alert(self: &Arc<Self>, scene: &Scene<'_>, infractions: &[&Infraction]) {
-		if !self.can(scene.guild, scene.channel, Permissions::SEND_MESSAGES) {
+		if !self.can_write(scene.guild, scene.channel) {
 			return;
 		}
 		let text = render::alert(scene.user, infractions);
@@ -406,6 +406,16 @@ impl Bot {
 
 	/// Whether Skyra has a permission where it happened. Discord decides when
 	/// she does not know.
+	/// Whether Skyra may send messages in a channel or thread.
+	pub fn can_write(&self, guild: GuildId, channel: Id<ChannelMarker>) -> bool {
+		let is_thread = self
+			.store
+			.read(guild, |guild| guild.channels.get(&channel).is_some_and(|channel| channel.kind.is_thread()));
+		let needed =
+			if is_thread == Some(true) { Permissions::SEND_MESSAGES_IN_THREADS } else { Permissions::SEND_MESSAGES };
+		self.can(guild, channel, needed)
+	}
+
 	pub fn can(&self, guild: GuildId, channel: Id<ChannelMarker>, permission: Permissions) -> bool {
 		self.store
 			.read(guild, |guild| {

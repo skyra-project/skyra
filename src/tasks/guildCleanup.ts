@@ -80,14 +80,16 @@ export class UserTask extends Task {
 		const before = new Date(Date.now() - RetentionTime);
 		const confirmedBefore = this.#getConfirmedDate(before);
 		const due = removals.filter((removal) => removal.removedAt < before && !isPresent(removal.guildId));
-		const unconfirmed = due.filter((removal) => removal.removedAt >= confirmedBefore);
+		const [confirmed, unconfirmed] = partition(due, (removal) => removal.removedAt < confirmedBefore);
 		const isHeldBack = unconfirmed.length > UnconfirmedLimit;
 
 		// Save the next run first, otherwise a restart in the middle of this one would start another:
 		await schedule.reschedule(id, Date.now() + days(1));
 
+		// The unconfirmed ones go first, otherwise they would pile up while there are many confirmed ones:
+		const queue = isHeldBack ? confirmed : [...unconfirmed, ...confirmed];
 		const [failedBefore, others] = partition(
-			due.filter((removal) => !isHeldBack || removal.removedAt < confirmedBefore).map((removal) => removal.guildId),
+			queue.map((removal) => removal.guildId),
 			(guildId) => this.#failed.has(guildId)
 		);
 

@@ -1,4 +1,5 @@
 mod access;
+mod audit;
 mod automod;
 mod bot;
 mod commands;

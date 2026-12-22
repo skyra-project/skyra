@@ -310,12 +310,13 @@ async fn a_long_timeout_is_due_before_discord_ends_it(pool: PgPool) {
 
 #[sqlx::test]
 async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
-	let database = Database::new(pool);
+	let database = Database::new(pool.clone());
 	let new = case(5, CaseKind::Kick);
 	let data = UnfinishedCase {
 		moderator_id: new.moderator_id,
 		kind: new.kind as i16,
 		undo: false,
+		ends: None,
 		duration: None,
 		reason: None,
 		extra_data: None,
@@ -324,7 +325,20 @@ async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
 	database.begin_action(&action).await.unwrap();
 	assert!(database.interrupted_actions(new.created_at, 10).await.unwrap().is_empty());
 	assert_eq!(database.interrupted_actions(new.created_at + Duration::MINUTE, 10).await.unwrap().len(), 1);
+	// It could not be looked into, and something else happened since.
+	let later = UnfinishedAction { created_at: new.created_at + Duration::HOUR, ..action.clone() };
+	database.begin_action(&later).await.unwrap();
 	database.create_case(new).await.unwrap();
+	assert!(database.unfinished_action(GUILD, new.user_id).await.unwrap().is_some());
+	database.create_case(NewCase { created_at: later.created_at, ..new }).await.unwrap();
+	assert_eq!(database.unfinished_action(GUILD, new.user_id).await.unwrap(), None);
+
+	// One that cannot be read does not hide the others.
+	database.begin_action(&action).await.unwrap();
+	sqlx::query(r#"UPDATE "unfinished_action" SET "data" = '{}'"#).execute(&pool).await.unwrap();
+	database.begin_action(&UnfinishedAction { user_id: Id::new(6), ..later }).await.unwrap();
+	let now = new.created_at + Duration::DAY;
+	assert_eq!(database.interrupted_actions(now, 10).await.unwrap().len(), 1);
 	assert_eq!(database.unfinished_action(GUILD, new.user_id).await.unwrap(), None);
 }
 

@@ -14,6 +14,7 @@ use twilight_gateway::{Event, EventTypeFlags, MessageSender};
 use twilight_http::Client;
 use twilight_model::{
 	gateway::payload::{incoming::GuildCreate, outgoing::RequestGuildMembers},
+	guild::Permissions,
 	id::{
 		Id,
 		marker::{GuildMarker, UserMarker},
@@ -104,6 +105,14 @@ impl Bot {
 	/// Call this once, before the shards start.
 	pub fn set_shards(&self, shards: Vec<MessageSender>) {
 		self.shards.set(shards).expect("the shards start once");
+	}
+
+	/// Whether Skyra has a permission, or may have it.
+	pub fn has_permission(&self, guild: Id<GuildMarker>, permission: Permissions) -> bool {
+		let has = self.store.read(guild, |guild| {
+			guild.me.as_ref().is_none_or(|me| guild.permissions(self.me, &me.roles).contains(permission))
+		});
+		has.unwrap_or(true)
 	}
 
 	/// Handles an event on the shard's task, so it must not wait for anything.

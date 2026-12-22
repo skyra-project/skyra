@@ -142,14 +142,22 @@ pub fn notice(notice: Notice) -> String {
 	shorten(&format!("{text}\n-# You can turn these messages off with `/moderation-dm`."), 2000)
 }
 
+/// How every reason of an action begins in Discord's audit log.
+const AUDIT_PREFIX: &str = "[Action] ";
+
 /// The reason in Discord's audit log.
 pub fn audit_reason(kind: CaseKind, lift: bool, reason: Option<&str>) -> String {
-	let action = format!("[Action] {}", title(kind, lift, false));
+	let action = format!("{AUDIT_PREFIX}{}", title(kind, lift, false));
 	match reason {
 		// A header cannot have line breaks.
 		Some(reason) => shorten(&format!("{action} | Reason: {reason}").replace(['\r', '\n'], " "), MAXIMUM_REASON),
 		None => action,
 	}
+}
+
+/// Whether Skyra wrote a reason of Discord's audit log for an action.
+pub fn is_audit_reason(reason: &str) -> bool {
+	reason.starts_with(AUDIT_PREFIX)
 }
 
 /// The reason of the case that ends a timed one.

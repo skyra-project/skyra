@@ -247,11 +247,14 @@ impl Database {
 		if !new.undo {
 			schedule_end(&mut transaction, &case).await?;
 		}
-		sqlx::query(r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2"#)
-			.bind(ids::text(new.guild_id))
-			.bind(ids::text(new.user_id))
-			.execute(&mut *transaction)
-			.await?;
+		sqlx::query(
+			r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2 AND "created_at" = $3"#,
+		)
+		.bind(ids::text(new.guild_id))
+		.bind(ids::text(new.user_id))
+		.bind(utc(new.created_at))
+		.execute(&mut *transaction)
+		.await?;
 		transaction.commit().await?;
 		Ok(CreatedCase { case, completed })
 	}
@@ -356,6 +359,21 @@ impl Database {
 		.bind(ids::text(channel))
 		.bind(ids::text(message))
 		.bind(image)
+		.bind(case.created_at.map(utc))
+		.execute(&self.pool)
+		.await
+		.map(drop)
+	}
+
+	/// Changes what Skyra has to remember about a case.
+	pub async fn set_case_data(&self, case: &Case, data: &Value) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "moderation" SET "extra_data" = $3
+			WHERE "guild_id" = $1 AND "case_id" = $2 AND "created_at" IS NOT DISTINCT FROM $4"#,
+		)
+		.bind(ids::text(case.guild_id))
+		.bind(case.id)
+		.bind(Json(data))
 		.bind(case.created_at.map(utc))
 		.execute(&self.pool)
 		.await

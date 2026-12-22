@@ -2,7 +2,7 @@
 //! direct message, the case and the moderation log.
 
 use std::{
-	collections::{BTreeSet, HashMap},
+	collections::{BTreeSet, HashMap, HashSet},
 	sync::Arc,
 	time::Duration as StdDuration,
 };
@@ -18,7 +18,7 @@ use tokio::{sync::OwnedMutexGuard, time::sleep};
 use twilight_http::{api_error::ApiError, error::ErrorType, request::AuditLogReason};
 use twilight_model::{
 	channel::message::MessageFlags,
-	guild::{Member, Permissions},
+	guild::{Member, Permissions, audit_log::AuditLogEventType},
 	http::attachment::Attachment,
 	id::{
 		Id,
@@ -42,6 +42,9 @@ const RECENT: Duration = Duration::seconds(10);
 
 /// Marks a case that lifted something while the user was away.
 const AWAY: &str = "away";
+
+/// When Discord ends the timeout of a case.
+pub const TIMES: &str = "until";
 
 /// The nickname that a case set. Older cases lack it.
 const NEW_NAME: &str = "newName";
@@ -309,14 +312,19 @@ pub fn error_code(error: &twilight_http::Error) -> Option<u64> {
 
 /// Makes the actions on a user wait for each other.
 #[derive(Debug, Default)]
-pub struct Targets(Mutex<HashMap<(GuildId, UserId), Lock>>);
+pub struct Targets {
+	locks: Mutex<HashMap<(GuildId, UserId), Lock>>,
+	/// Those whose unfinished action is known to have happened, because only its
+	/// case could not be saved.
+	done: Mutex<HashSet<(GuildId, UserId)>>,
+}
 
 type Lock = Arc<tokio::sync::Mutex<()>>;
 
 impl Targets {
 	pub async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
 		let lock = {
-			let mut locks = self.0.lock();
+			let mut locks = self.locks.lock();
 			locks.retain(|_, lock| Arc::strong_count(lock) > 1);
 			Arc::clone(locks.entry((guild, user)).or_default())
 		};
@@ -347,26 +355,33 @@ impl Bot {
 
 	async fn run(self: Arc<Self>, mut request: Request) -> Result<Outcome> {
 		let lock = self.targets.lock(request.guild, request.user).await;
-		self.finish_interrupted(request.guild, request.user).await?;
+		match self.finish_interrupted(request.guild, request.user).await {
+			// It stays for later, in case Skyra is allowed to look again.
+			Err(error) if !error.is_outage() => {
+				tracing::warn!(guild = %request.guild, %error, "could not look into an interrupted action");
+			}
+			result => result?,
+		}
 		let created_at = OffsetDateTime::now_utc();
 		let context = self.prepare_action(&request).await?;
 		let mut extra_data = remembered(&request, &context);
 
-		// The schedule already remembers what ends, and saving a case is all that
-		// happens for the others.
+		// Saving a case is all that happens for the others.
 		let is_away = matches!(request.action, Action::Timeout | Action::VoiceMute) && context.member.is_none();
-		let is_remembered = request.ends.is_none() && request.action != Action::Warning && !is_away;
+		let is_remembered = request.action != Action::Warning && !is_away;
 		if is_remembered {
 			let data = UnfinishedCase {
 				moderator_id: request.moderator.unwrap_or(self.me),
 				kind: request.action.kind() as i16,
 				undo: request.lift,
+				ends: request.ends,
 				duration: request.duration.and_then(|duration| duration.whole_milliseconds().try_into().ok()),
 				reason: request.reason.clone(),
 				extra_data: extra_data.clone(),
 			};
 			let action = UnfinishedAction { guild_id: request.guild, user_id: request.user, created_at, data };
 			self.database.begin_action(&action).await?;
+			self.targets.done.lock().remove(&(request.guild, request.user));
 		}
 
 		let mut notified = None;
@@ -389,10 +404,16 @@ impl Bot {
 			return Err(error);
 		}
 
-		let case = self
-			.finish(&request, &context.roles, extra_data, created_at)
-			.await
-			.map_err(|error| if is_remembered { ModerationError::NotRecorded(error) } else { error.into() })?;
+		let case = self.finish(&request, &context.roles, extra_data, created_at).await.map_err(|error| {
+			if !is_remembered {
+				return error.into();
+			}
+			// A softban only lifts the ban if there still is one of hers.
+			if !matches!(request.action, Action::Softban { .. }) {
+				self.targets.done.lock().insert((request.guild, request.user));
+			}
+			ModerationError::NotRecorded(error)
+		})?;
 		// The case comes first: without it, the end of an action runs again.
 		if !request.action.removes() || request.lift {
 			(notified, _) = self.notify(&request).await;
@@ -414,8 +435,9 @@ impl Bot {
 	/// Completes or drops what a crash or an outage interrupted. The caller
 	/// holds the lock of the user.
 	pub async fn finish_interrupted(self: &Arc<Self>, guild: GuildId, user: UserId) -> Result<()> {
-		let Some(UnfinishedAction { created_at, data, .. }) = self.database.unfinished_action(guild, user).await?
-		else {
+		let unfinished = self.database.unfinished_action(guild, user).await?;
+		let Some(UnfinishedAction { created_at, data, .. }) = unfinished else {
+			self.targets.done.lock().remove(&(guild, user));
 			return Ok(());
 		};
 		let action =
@@ -430,30 +452,30 @@ impl Bot {
 			moderator: Some(data.moderator_id),
 			action,
 			lift: data.undo,
-			ends: None,
+			ends: data.ends,
 			duration: data.duration.map(Duration::milliseconds),
 			reason: data.reason,
 			evidence: None,
 			message: DirectMessage::None,
 		};
-		let mut roles = self.roles(&request).await?;
 		// The setting may have changed since.
-		if let Some(role) = data.extra_data.as_ref().and_then(role_of) {
-			roles.retain(|other| *other != role);
-			roles.insert(0, role);
-		}
-		if !self.has_happened(&request, &roles).await? {
+		let roles = self.roles(&request, data.extra_data.as_ref().and_then(role_of)).await?;
+		let is_done = self.targets.done.lock().contains(&(guild, user))
+			|| self.has_happened(&request, &roles, data.extra_data.as_ref()).await?
+			|| (request.ends.is_some() && self.was_ended(&request, &roles, created_at).await?);
+		if !is_done {
 			return Ok(self.database.forget_action(guild, user).await?);
 		}
 		tracing::info!(%guild, "completed an interrupted action");
 		let case = self.finish(&request, &roles, data.extra_data, created_at).await?;
+		self.targets.done.lock().remove(&(guild, user));
 		let bot = Arc::clone(self);
 		self.tasks.spawn(async move { bot.announce(case, None, None).await });
 		Ok(())
 	}
 
 	/// Asks Discord whether an action is in effect that was not before.
-	async fn has_happened(&self, request: &Request, roles: &[RoleId]) -> Result<bool> {
+	async fn has_happened(&self, request: &Request, roles: &[RoleId], extra_data: Option<&Value>) -> Result<bool> {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		if matches!(action, Action::Ban { .. } | Action::Softban { .. }) {
 			return Ok(self.is_banned(guild, user).await? != lift);
@@ -463,6 +485,10 @@ impl Bot {
 		};
 		let holds = || roles.iter().any(|role| member.roles.contains(role));
 		Ok(match action {
+			// A moderator may have given another one since.
+			Action::Timeout if !lift && !times_of(extra_data).is_empty() => {
+				member.communication_disabled_until.is_some_and(|until| times_of(extra_data).contains(&until.as_secs()))
+			}
 			Action::Timeout => is_timed_out(&member) != lift,
 			Action::VoiceMute => member.mute != lift,
 			Action::VoiceKick => !self.is_in_voice(guild, user).await?,
@@ -475,6 +501,33 @@ impl Bot {
 			Action::Mute => !roles.is_empty() && !holds(),
 			Action::Ban { .. } | Action::Softban { .. } | Action::Kick | Action::Warning => false,
 		})
+	}
+
+	/// Whether Skyra ended an action that is active again, because someone else
+	/// did the same since. Ending it a second time would lift that.
+	async fn was_ended(&self, request: &Request, roles: &[RoleId], since: OffsetDateTime) -> Result<bool> {
+		let Request { guild, user, ref action, .. } = *request;
+		let role = roles.first().copied();
+		let (kind, key, given) = match action {
+			Action::Ban { .. } => {
+				// Hers always have a reason that she wrote.
+				let ban = self.http.ban(guild, user).await?.model().await?;
+				return Ok(!ban.reason.is_some_and(|reason| render::is_audit_reason(&reason)));
+			}
+			Action::VoiceMute => (AuditLogEventType::MemberUpdate, "mute", false),
+			Action::Nickname(_) => (AuditLogEventType::MemberUpdate, "nick", false),
+			Action::RoleRemove(_) => (AuditLogEventType::MemberRoleUpdate, "", true),
+			_ => (AuditLogEventType::MemberRoleUpdate, "", false),
+		};
+		// The clocks may differ a little.
+		let since = since - Duration::MINUTE;
+		let was_ended = self.is_in_audit_log(guild, user, kind, since, |entry| {
+			let is_same =
+				if key.is_empty() { role.is_some_and(|role| entry.has_role(role, given)) } else { entry.has(key) };
+			entry.user_id == Some(self.me) && is_same
+		});
+		// Without the audit log, it more likely did not happen.
+		Ok(was_ended.await?.unwrap_or(false))
 	}
 
 	/// `None` when the user is not in the guild.
@@ -496,8 +549,9 @@ impl Bot {
 		}
 	}
 
-	/// The roles that an action gives or takes, the most important first.
-	async fn roles(&self, request: &Request) -> Result<Vec<RoleId>> {
+	/// The roles that an action gives or takes, the most important first. An
+	/// action that already began `used` the role that the setting had then.
+	async fn roles(&self, request: &Request, used: Option<RoleId>) -> Result<Vec<RoleId>> {
 		let settings = self.settings.get(request.guild).await?;
 		Ok(match request.action {
 			Action::RoleAdd(role) | Action::RoleRemove(role) => vec![role],
@@ -506,7 +560,7 @@ impl Bot {
 				let latest =
 					self.database.latest_case(request.guild, request.user, request.action.kind(), None).await?;
 				let given = latest.filter(Case::is_open).and_then(|case| role_of(case.extra_data.as_ref()?));
-				let current = restriction.role(&settings);
+				let current = used.or_else(|| restriction.role(&settings));
 				if current.is_none() && !request.lift {
 					return Err(ModerationError::RoleNotConfigured);
 				}
@@ -522,10 +576,7 @@ impl Bot {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		let settings = self.settings.get(guild).await?;
 		let permission = action.permission();
-		let has_permission = self.store.read(guild, |guild| {
-			guild.me.as_ref().is_none_or(|me| guild.permissions(self.me, &me.roles).contains(permission))
-		});
-		if has_permission == Some(false) {
+		if !self.has_permission(guild, permission) {
 			return Err(ModerationError::MissingPermission(permission));
 		}
 		if *action == Action::Timeout && !lift && request.duration.is_none_or(|duration| !duration.is_positive()) {
@@ -541,7 +592,7 @@ impl Bot {
 			None => None,
 		};
 
-		let mut roles = self.roles(request).await?;
+		let mut roles = self.roles(request, None).await?;
 		let mut problem = None;
 		// Without the muted role, those that the mute took still have to come back.
 		// Of the two roles of a restriction, the one to take may be gone.
@@ -723,7 +774,7 @@ impl Bot {
 		let mut has_happened = Ok(false);
 		for wait in [1, 3] {
 			sleep(StdDuration::from_secs(wait)).await;
-			has_happened = self.has_happened(request, &context.roles).await;
+			has_happened = self.has_happened(request, &context.roles, extra_data.as_ref()).await;
 			if let Ok(true) = has_happened {
 				return Ok(());
 			}
@@ -748,7 +799,7 @@ impl Bot {
 				http.remove_guild_member(guild, user).reason(&reason).await?;
 			}
 			Action::Timeout => {
-				let until = request.duration.filter(|_| !lift).map(timeout_until);
+				let until = times_of(extra_data.as_ref()).last().filter(|_| !lift).map(|until| timestamp(*until));
 				update.communication_disabled_until(until).await?;
 			}
 			Action::Warning => {}
@@ -1140,6 +1191,7 @@ impl Bot {
 fn remembered(request: &Request, context: &Context) -> Option<Value> {
 	Some(match &request.action {
 		Action::Timeout | Action::VoiceMute if context.member.is_none() => json!({ AWAY: true }),
+		Action::Timeout if !request.lift => json!({ TIMES: [timeout_until(request.duration?)] }),
 		Action::Nickname(nickname) if !request.lift => json!({ "oldName": context.old_name, NEW_NAME: nickname }),
 		Action::Nickname(nickname) => json!({ "oldName": nickname }),
 		Action::RoleAdd(role) | Action::RoleRemove(role) => json!({ "role": role }),
@@ -1150,6 +1202,17 @@ fn remembered(request: &Request, context: &Context) -> Option<Value> {
 
 fn role_of(extra_data: &Value) -> Option<RoleId> {
 	extra_data.get("role")?.as_str()?.parse().ok()
+}
+
+/// When the timeout that Skyra set ends at Discord, in seconds. There are two
+/// while she sets a long one again, because either may be the current one.
+pub fn times_of(extra_data: Option<&Value>) -> Vec<i64> {
+	let times = extra_data.and_then(|data| data.get(TIMES)?.as_array());
+	times.into_iter().flatten().filter_map(Value::as_i64).collect()
+}
+
+pub fn timestamp(seconds: i64) -> Timestamp {
+	Timestamp::from_secs(seconds).expect("the time is not far away")
 }
 
 fn is_timed_out(member: &Member) -> bool {
@@ -1171,11 +1234,10 @@ async fn retry(attempt: &mut u64, error: &aether_db::Error) -> bool {
 
 /// When a timeout ends, or the latest that Discord takes. The scheduler sets a
 /// longer one again before that.
-pub fn timeout_until(duration: Duration) -> Timestamp {
+pub fn timeout_until(duration: Duration) -> i64 {
 	// The clocks may differ a little.
 	let duration = duration.min(MAXIMUM_TIMEOUT - Duration::MINUTE);
-	let until = OffsetDateTime::now_utc() + duration;
-	Timestamp::from_secs(until.unix_timestamp()).expect("the time is not far away")
+	(OffsetDateTime::now_utc() + duration).unix_timestamp()
 }
 
 fn seconds(duration: Duration) -> u32 {

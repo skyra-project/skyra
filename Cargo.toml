@@ -37,6 +37,7 @@ twilight-gateway         = "0.18.0"
 twilight-http            = "0.18.0"
 twilight-model           = "0.18.0"
 twilight-util            = { version = "0.18.0", features = ["builder", "permission-calculator"] }
+unicode-normalization    = "0.1.26"
 url                      = "2.5"
 word-match               = { git = "https://github.com/skyra-project/word-match", branch = "refactor/library-crate" }
 

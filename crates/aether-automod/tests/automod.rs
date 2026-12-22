@@ -193,6 +193,11 @@ fn invites() {
 		assert_eq!(find(content), [], "{content}");
 	}
 
+	let many = "//a.b ".repeat(3000);
+	assert_eq!(find(&many), []);
+	let many = format!("{many}discord.gg");
+	assert_eq!(find(&many), [(String::new(), false)]);
+
 	let is_allowed = |target: InviteTarget| target.is_allowed(&settings, GUILD);
 	assert!(is_allowed(InviteTarget::Invalid));
 	assert!(is_allowed(InviteTarget::Guild(GUILD)));

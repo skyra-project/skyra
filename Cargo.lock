@@ -41,6 +41,7 @@ dependencies = [
  "percent-encoding",
  "regex",
  "twilight-model",
+ "unicode-normalization",
  "url",
  "word-match",
 ]

@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 use aether_db::GuildSettings;
 use regex::Regex;
 use twilight_model::id::{Id, marker::GuildMarker};
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 use crate::links;
@@ -12,6 +13,14 @@ static INVITE: LazyLock<Regex> = LazyLock::new(|| {
 	Regex::new(r"(?i)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)(?::\d*)?[/\\]")
 		.expect("a valid pattern")
 });
+
+static DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
+	Regex::new(r"discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com").expect("a valid pattern")
+});
+
+/// Browsers ignore these in a host.
+static IGNORABLE: LazyLock<Regex> =
+	LazyLock::new(|| Regex::new(r"\p{Default_Ignorable_Code_Point}").expect("a valid pattern"));
 
 /// An invite in a message.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +58,9 @@ impl InviteTarget {
 
 /// The invites in a text that are not allowed by their code, without repeats.
 pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
+	if !has_domain(content) {
+		return vec![];
+	}
 	let content = &*links::clean(content);
 	let plain = INVITE.captures_iter(content).map(|captures| {
 		let (_, [host]) = captures.extract();
@@ -73,6 +85,16 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 		}
 	}
 	invites
+}
+
+/// Whether a text has the domain of an invite, however it is written.
+fn has_domain(content: &str) -> bool {
+	let text = content.replace(['\t', '\n', '\r', '\u{c}', '\\'], "");
+	let decoded = percent_encoding::percent_decode_str(&text).decode_utf8_lossy();
+	[&*text, &*decoded].into_iter().any(|text| {
+		let text = text.nfkd().collect::<String>().replace('\u{3002}', ".").to_lowercase();
+		DOMAIN.is_match(&IGNORABLE.replace_all(&text, ""))
+	})
 }
 
 /// The invite, and the one before an underscore in the middle. Markdown may also

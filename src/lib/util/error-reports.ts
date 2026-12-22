@@ -40,17 +40,32 @@ function cleanValues(text: string): string {
 	const message = stackIndex === -1 ? text : text.slice(0, stackIndex);
 	const stack = stackIndex === -1 ? '' : text.slice(stackIndex);
 
-	return (
-		cleanQuotes(cleanLinks(message))
-			// PostgreSQL's details, e.g. `Key (id)=(1234)`. Without the closing parenthesis, the rest is part of the value:
-			.replace(/=\((?:[^]*\)|[^]*)/, '=(<value>)') + cleanLinks(stack)
-	);
+	return cleanQuotesAndDetails(cleanLinks(message)) + cleanLinks(stack);
 }
 
 function cleanLinks(text: string): string {
 	return text
 		.replaceAll(UrlRegExp, (url) => (url.startsWith(DiscordApiUrl) ? url.split('?', 1)[0] : '<url>'))
 		.replaceAll(TokenRegExp, '/$1/$2/<token>');
+}
+
+function cleanQuotesAndDetails(text: string): string {
+	// PostgreSQL's details, e.g. `Key (id)=(1234)`:
+	const start = text.indexOf('=(');
+	const firstQuote = text.indexOf('"');
+	const lastQuote = text.lastIndexOf('"');
+	if (start === -1 || lastQuote < start) return cleanDetails(cleanQuotes(text));
+
+	// Either can be part of the other's value, so remove everything from the first to the last of them:
+	const end = text.lastIndexOf(')');
+	const isCut = countQuotes(text) % 2 === 1 || (start < firstQuote && end < lastQuote);
+	const rest = isCut ? '' : cleanDetails(text.slice(Math.max(end, lastQuote) + 1));
+	return `${text.slice(0, Math.min(start, firstQuote))}<value>${rest}`;
+}
+
+function cleanDetails(text: string): string {
+	// Without the closing parenthesis, the rest is part of the value:
+	return text.replace(/=\((?:[^]*\)|[^]*)/, '=(<value>)');
 }
 
 function cleanQuotes(text: string): string {

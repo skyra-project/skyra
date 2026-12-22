@@ -17,6 +17,13 @@ describe('error-reports', () => {
 			['Value "first\u2029second" is not valid', 'Value <value> is not valid'],
 			['Value "cut before the end\nsecond', 'Value <value>'],
 			['Key (name)=(cut before the end', 'Key (name)=(<value>)'],
+			['Key (name)=(first) second "third) already exists.', 'Key (name)<value>'],
+			['Key (name)=(first) "second" third) already exists.', 'Key (name)<value> already exists.'],
+			['Value "first=(second) third" is not valid', 'Value <value> is not valid'],
+			[
+				'unique constraint "users"\nDETAIL: Key (name)=(first) already exists.',
+				'unique constraint <value>\nDETAIL: Key (name)=(<value>) already exists.'
+			],
 			[
 				'Invalid Form Body\na[X]: Value "first" is wrong\nb[Y]: Value "second" is wrong',
 				'Invalid Form Body\na[X]: Value <value> is wrong\nb[Y]: Value <value> is wrong'

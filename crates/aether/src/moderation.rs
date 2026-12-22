@@ -667,7 +667,7 @@ impl Bot {
 	}
 
 	/// The case to end, if its time is over and it is what keeps the action
-	/// active. A later one may last longer.
+	/// active. A later one may last longer, also if someone else did it.
 	async fn ending(&self, guild: GuildId, user: UserId, action: &Action, id: i32) -> Result<Case> {
 		// A moderator may have changed it since it was read.
 		let case = self.database.case(guild, id).await?.filter(Case::is_open).ok_or(ModerationError::NotActive)?;
@@ -679,6 +679,10 @@ impl Bot {
 			&& latest.is_open()
 			&& latest.id != id
 		{
+			return Err(ModerationError::NotActive);
+		}
+		if self.was_replaced(action, &case).await? {
+			tracing::info!(%guild, case = id, "left an action alone that someone else did again");
 			return Err(ModerationError::NotActive);
 		}
 		Ok(case)
@@ -1171,7 +1175,7 @@ fn remembered(request: &Request, context: &Context) -> Option<Value> {
 	})
 }
 
-fn role_of(extra_data: &Value) -> Option<RoleId> {
+pub fn role_of(extra_data: &Value) -> Option<RoleId> {
 	extra_data.get("role")?.as_str()?.parse().ok()
 }
 
@@ -1182,7 +1186,7 @@ fn is_timed_out(member: &Member) -> bool {
 
 /// Waits before saving something again. It already happened, so a short outage
 /// of the database must not lose it. Returns `false` after a few times.
-async fn retry(attempt: &mut u64, error: &aether_db::Error) -> bool {
+pub async fn retry(attempt: &mut u64, error: &aether_db::Error) -> bool {
 	tracing::warn!(%error, attempt, "could not save an action");
 	*attempt += 1;
 	if *attempt > 2 {

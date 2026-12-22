@@ -1,4 +1,5 @@
 use aether_db::{Case, CaseFlags, CaseKind};
+use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use twilight_model::{
 	channel::message::Component,
@@ -10,8 +11,48 @@ use super::{Card, Tone, at, duration, escape, moderator, person, quoted, shorten
 /// The longest reason that Discord takes for its audit log.
 const MAXIMUM_REASON: usize = 512;
 
+/// How every reason of an action begins in Discord's audit log.
+const AUDIT_PREFIX: &str = "[Action] ";
+
 /// In Discord's audit log, for a role given to someone who came back.
 pub const CAME_BACK: &str = "Came back, and gets this role again";
+
+/// Who did something without Skyra.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum By {
+	User(Id<UserMarker>),
+	/// Discord's AutoMod.
+	AutoMod,
+	/// Skyra may not view the audit log.
+	Unknown,
+}
+
+impl By {
+	const KEY: &str = "by";
+
+	/// What the case has to remember. The user is its moderator.
+	pub fn to_json(self) -> Option<Value> {
+		match self {
+			Self::User(_) => None,
+			Self::AutoMod => Some(json!({ Self::KEY: "automod" })),
+			Self::Unknown => Some(json!({ Self::KEY: "unknown" })),
+		}
+	}
+}
+
+/// Who is behind a case.
+pub fn author(case: &Case) -> String {
+	match case.extra_data.as_ref().and_then(|data| data.get(By::KEY)?.as_str()) {
+		Some("automod") => "Discord's AutoMod".to_owned(),
+		Some(_) => "someone else (I can't view the audit log)".to_owned(),
+		None => moderator(case.moderator_id),
+	}
+}
+
+/// The reason of a case for what Discord's AutoMod did.
+pub fn rule(name: &str) -> String {
+	format!("Rule: {name}")
+}
 
 /// The message about a case in the moderation log. `image` is the name of the
 /// attached one.
@@ -85,7 +126,7 @@ fn describe(case: &Case, user: &str) -> Card {
 		facts,
 		quote: case.reason.clone(),
 		image: None,
-		footer: format!("Case {} · by {} · {}", case.id, moderator(case.moderator_id), at(created_at, 'f')),
+		footer: format!("Case {} · by {} · {}", case.id, author(case), at(created_at, 'f')),
 	}
 }
 
@@ -144,12 +185,17 @@ pub fn notice(notice: Notice) -> String {
 
 /// The reason in Discord's audit log.
 pub fn audit_reason(kind: CaseKind, lift: bool, reason: Option<&str>) -> String {
-	let action = format!("[Action] {}", title(kind, lift, false));
+	let action = format!("{AUDIT_PREFIX}{}", title(kind, lift, false));
 	match reason {
 		// A header cannot have line breaks.
 		Some(reason) => shorten(&format!("{action} | Reason: {reason}").replace(['\r', '\n'], " "), MAXIMUM_REASON),
 		None => action,
 	}
+}
+
+/// Whether Skyra wrote a reason of Discord's audit log for an action.
+pub fn is_audit_reason(reason: &str) -> bool {
+	reason.starts_with(AUDIT_PREFIX)
 }
 
 /// The reason of the case that ends a timed one.

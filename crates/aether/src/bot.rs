@@ -47,6 +47,8 @@ pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
 	.union(EventTypeFlags::MEMBER_UPDATE)
 	.union(EventTypeFlags::MEMBER_REMOVE)
 	.union(EventTypeFlags::MEMBER_CHUNK)
+	.union(EventTypeFlags::BAN_ADD)
+	.union(EventTypeFlags::BAN_REMOVE)
 	.union(EventTypeFlags::GUILD_AUDIT_LOG_ENTRY_CREATE)
 	.union(EventTypeFlags::VOICE_STATE_UPDATE)
 	.union(EventTypeFlags::MESSAGE_CREATE)
@@ -161,7 +163,7 @@ impl Bot {
 
 	/// Handles an event on the shard's task, so it must not wait for anything.
 	pub fn handle(self: &Arc<Self>, event: &Event) {
-		self.store.apply(event);
+		let before = self.store.apply(event);
 		match event {
 			Event::GuildCreate(event) => {
 				if let GuildCreate::Available(guild) = &**event {
@@ -195,8 +197,14 @@ impl Bot {
 					self.audit(guild, event);
 				}
 			}
-			Event::VoiceStateUpdate(event) if event.mute && event.channel_id.is_some() => {
+			Event::BanAdd(event) => self.ban_changed(event.guild_id, event.user.id, false),
+			Event::BanRemove(event) => self.ban_changed(event.guild_id, event.user.id, true),
+			Event::MemberUpdate(event) => self.timeout_changed(event, &before),
+			Event::VoiceStateUpdate(event) if event.channel_id.is_some() => {
 				let Some(guild) = event.guild_id else { return };
+				if !event.mute {
+					return self.voice_unmuted(guild, event.user_id);
+				}
 				let (bot, user) = (Arc::clone(self), event.user_id);
 				tokio::spawn(async move {
 					if let Err(error) = bot.end_voice_mute(guild, user).await {

@@ -204,7 +204,9 @@ impl Database {
 		lock_guild(&mut transaction, new.guild_id).await?;
 
 		let mut completed = match new.completes {
-			Some(completes) => complete_open(&mut transaction, new.guild_id, new.user_id, completes).await?,
+			Some(completes) => {
+				complete_open(&mut transaction, new.guild_id, new.user_id, completes, new.created_at).await?
+			}
 			None => vec![],
 		};
 		if let Some(id) = new.ends.filter(|id| !completed.contains(id)) {
@@ -247,13 +249,32 @@ impl Database {
 		if !new.undo {
 			schedule_end(&mut transaction, &case).await?;
 		}
-		sqlx::query(r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2"#)
-			.bind(ids::text(new.guild_id))
-			.bind(ids::text(new.user_id))
-			.execute(&mut *transaction)
-			.await?;
+		sqlx::query(
+			r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2 AND "created_at" = $3"#,
+		)
+		.bind(ids::text(new.guild_id))
+		.bind(ids::text(new.user_id))
+		.bind(utc(new.created_at))
+		.execute(&mut *transaction)
+		.await?;
 		transaction.commit().await?;
 		Ok(CreatedCase { case, completed })
+	}
+
+	/// Completes the open cases that someone replaced or lifted without a case,
+	/// if they began before `time`.
+	pub async fn complete_cases(
+		&self,
+		guild: Id<GuildMarker>,
+		user: Id<UserMarker>,
+		completes: Completes<'_>,
+		time: OffsetDateTime,
+	) -> Result<Vec<i32>> {
+		let mut transaction = self.pool.begin().await?;
+		lock_guild(&mut transaction, guild).await?;
+		let completed = complete_open(&mut transaction, guild, user, completes, time).await?;
+		transaction.commit().await?;
+		Ok(completed)
 	}
 
 	pub async fn case(&self, guild: Id<GuildMarker>, id: i32) -> Result<Option<Case>> {
@@ -476,12 +497,14 @@ async fn complete_open(
 	guild: Id<GuildMarker>,
 	user: Id<UserMarker>,
 	completes: Completes<'_>,
+	time: OffsetDateTime,
 ) -> Result<Vec<i32>> {
 	let completed = sqlx::query_scalar(
 		r#"UPDATE "moderation" SET "metadata" = "metadata" | $1
 		WHERE "guild_id" = $2 AND "user_id" = $3 AND "type" = ANY($4)
 			AND "duration" > 0 AND "metadata" & $5 = 0
 			AND ($6::text IS NULL OR "extra_data"->>'role' = $6)
+			AND ("created_at" IS NULL OR "created_at" <= $7)
 		RETURNING "case_id""#,
 	)
 	.bind(CaseFlags::COMPLETED.bits())
@@ -490,6 +513,7 @@ async fn complete_open(
 	.bind(completes.kinds.iter().map(|kind| *kind as i16).collect::<Vec<_>>())
 	.bind(CLOSED.bits())
 	.bind(completes.role.map(ids::text))
+	.bind(utc(time))
 	.fetch_all(&mut *connection)
 	.await?;
 	unschedule(connection, guild, &completed).await?;

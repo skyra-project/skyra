@@ -392,7 +392,7 @@ fn case_line(case: &Case, shows_user: bool) -> String {
 	if let Some(reason) = one_line(case.reason.as_deref()) {
 		line = format!("{line}\n> {}", shorten(&reason, 150));
 	}
-	let by = format!("by {}", moderator(case.moderator_id));
+	let by = format!("by {}", super::moderation::author(case));
 	match case.user_id.filter(|_| shows_user) {
 		Some(user) => format!("{line}\n-# {} · {by}", moderator(user)),
 		None => format!("{line}\n-# {by}"),

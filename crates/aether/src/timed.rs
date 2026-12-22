@@ -9,6 +9,7 @@ use tokio::{
 	time::{Instant, MissedTickBehavior, interval},
 };
 use twilight_http::request::AuditLogReason;
+use twilight_model::id::{Id, marker::UserMarker};
 
 use crate::{
 	bot::Bot,
@@ -161,12 +162,11 @@ impl Bot {
 			Ok(Some(member)) if member.communication_disabled_until.is_none() => {
 				return self.complete(row, &case).await;
 			}
-			Ok(Some(_)) => {
-				let reason = render::audit_reason(CaseKind::Timeout, false, case.reason.as_deref());
-				let until = Some(timeout_until(end - now));
-				let request = self.http.update_guild_member(case.guild_id, user).communication_disabled_until(until);
-				request.reason(&reason).await.map(drop).map_err(ModerationError::from)
-			}
+			Ok(Some(_)) => match self.was_replaced(&Action::Timeout, &case).await {
+				Ok(true) => return self.complete(row, &case).await,
+				Ok(false) => self.set_timeout(&case, user, end - now).await,
+				Err(error) => Err(error),
+			},
 			Ok(None) => Err(ModerationError::NotMember),
 			Err(error) => Err(error),
 		};
@@ -179,6 +179,13 @@ impl Bot {
 			}
 		};
 		self.database.postpone_task(row, next).await
+	}
+
+	async fn set_timeout(&self, case: &Case, user: Id<UserMarker>, rest: Duration) -> Result<(), ModerationError> {
+		let reason = render::audit_reason(CaseKind::Timeout, false, case.reason.as_deref());
+		let request = self.http.update_guild_member(case.guild_id, user);
+		request.communication_disabled_until(Some(timeout_until(rest))).reason(&reason).await?;
+		Ok(())
 	}
 
 	/// Tries to complete what was interrupted, and waits longer each time.

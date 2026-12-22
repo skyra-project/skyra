@@ -7,7 +7,7 @@ use twilight_model::{
 	gateway::payload::incoming::MemberAdd,
 	guild::{
 		Permissions,
-		audit_log::{AuditLogChange, AuditLogEntry, AuditLogEventType},
+		audit_log::{AuditLogChange, AuditLogEntry},
 	},
 	id::{
 		Id,
@@ -81,20 +81,9 @@ impl Bot {
 		self.set_role(guild, user, role, true, render::FIRST_ROLE).await
 	}
 
-	/// Handles what someone did, on another task. Called on the shard's task.
-	pub fn audit(self: &Arc<Self>, guild: GuildId, entry: &AuditLogEntry) {
-		// Skyra knows what she does.
-		if entry.user_id == Some(self.me) {
-			return;
-		}
-		let Some(user) = entry.target_id.map(|id| id.cast::<UserMarker>()) else { return };
-		if entry.action_type == AuditLogEventType::MemberRoleUpdate {
-			self.role_given(guild, user, entry);
-		}
-	}
-
-	/// Takes the other roles of a set from a member who was given one of them.
-	fn role_given(self: &Arc<Self>, guild: GuildId, user: UserId, entry: &AuditLogEntry) {
+	/// Takes the other roles of a set from a member who was given one of them,
+	/// on another task.
+	pub fn role_given(self: &Arc<Self>, guild: GuildId, user: UserId, entry: &AuditLogEntry) {
 		if self.settings.cached(guild).is_some_and(|settings| settings.roles_unique_role_sets.is_empty()) {
 			return;
 		}

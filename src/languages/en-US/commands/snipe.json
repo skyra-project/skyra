@@ -3,5 +3,5 @@
 	"description": "Retrieve the last recently deleted message from a channel",
 	"messageEmpty": "There are no sniped messages in this channel.",
 	"embedTitle": "Sniped Message",
-	"removalNotice": "-# This command is going away and won't be replaced. It stops working on {{date}}."
+	"removalNotice": "-# {{command}} is going away and won't be replaced. It stops working on {{date}}."
 }

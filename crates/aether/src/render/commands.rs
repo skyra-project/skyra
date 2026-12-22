@@ -434,7 +434,7 @@ fn one_line(text: Option<&str>) -> Option<String> {
 	(!line.is_empty()).then_some(line)
 }
 
-fn row(components: Vec<Component>) -> Component {
+pub(super) fn row(components: Vec<Component>) -> Component {
 	Component::ActionRow(ActionRow { components, id: None })
 }
 
@@ -442,15 +442,15 @@ fn row(components: Vec<Component>) -> Component {
 pub(super) fn pages(page: i64, count: i64, id: impl Fn(i64) -> String) -> Option<Component> {
 	(count > 1).then(|| {
 		row(vec![
-			button("Previous", (page > 0).then(|| id(page - 1))),
-			button(&format!("{} of {count}", page + 1), None),
-			button("Next", (page + 1 < count).then(|| id(page + 1))),
+			button("Previous", (page > 0).then(|| id(page - 1)), ButtonStyle::Secondary),
+			button(&format!("{} of {count}", page + 1), None, ButtonStyle::Secondary),
+			button("Next", (page + 1 < count).then(|| id(page + 1)), ButtonStyle::Secondary),
 		])
 	})
 }
 
 /// Without an ID, it cannot be pressed.
-fn button(label: &str, id: Option<String>) -> Component {
+pub(super) fn button(label: &str, id: Option<String>, style: ButtonStyle) -> Component {
 	Component::Button(Button {
 		disabled: id.is_none(),
 		// Every button of a message needs its own.
@@ -459,7 +459,7 @@ fn button(label: &str, id: Option<String>) -> Component {
 		id: None,
 		label: Some(label.to_owned()),
 		sku_id: None,
-		style: ButtonStyle::Secondary,
+		style,
 		url: None,
 	})
 }

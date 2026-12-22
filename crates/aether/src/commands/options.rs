@@ -7,7 +7,7 @@ use twilight_model::{
 		InteractionDataResolved, InteractionMember,
 		application_command::{CommandData, CommandDataOption, CommandOptionValue},
 	},
-	channel::Attachment,
+	channel::{Attachment, ChannelType},
 	guild::Permissions,
 	id::{
 		Id,
@@ -81,6 +81,10 @@ impl Options {
 			CommandOptionValue::Channel(id) => Some(*id),
 			_ => None,
 		}
+	}
+
+	pub fn channel_kind(&self, name: &str) -> Option<ChannelType> {
+		Some(self.resolved.as_ref()?.channels.get(&self.channel(name)?)?.kind)
 	}
 
 	/// What whoever used the command can do in a channel.

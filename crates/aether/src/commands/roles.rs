@@ -102,7 +102,7 @@ pub fn definitions() -> Vec<Command> {
 impl Invocation {
 	/// Discord lets a server give the command to anyone, so the permission has
 	/// to be checked again. The one in a channel is not about giving roles.
-	fn require(&self, permissions: Permissions) -> Result {
+	pub(super) fn require(&self, permissions: Permissions) -> Result {
 		let has = self.bot.store.read(self.guild()?, |guild| guild.permissions(self.user.id, &self.roles));
 		let missing = permissions - has.ok_or_else(|| Failure::Told(render_commands::not_ready()))?;
 		if missing.is_empty() { Ok(()) } else { Err(Failure::Told(render::missing_permissions(missing))) }

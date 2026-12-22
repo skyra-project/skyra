@@ -3,6 +3,7 @@
 
 use std::{
 	collections::{BTreeSet, HashMap, HashSet},
+	hash::Hash,
 	sync::Arc,
 	time::Duration as StdDuration,
 };
@@ -316,7 +317,7 @@ impl ModerationError {
 
 /// Whether Discord answered that it did nothing. After a timeout or an error on
 /// its side, it may have done it anyway.
-fn is_refusal(error: &twilight_http::Error) -> bool {
+pub fn is_refusal(error: &twilight_http::Error) -> bool {
 	matches!(error.kind(), ErrorType::Response { status, .. } if status.get() / 100 == 4)
 }
 
@@ -343,25 +344,39 @@ pub fn error_code(error: &twilight_http::Error) -> Option<u64> {
 	}
 }
 
+/// Makes what is about the same thing wait for each other.
+#[derive(Debug)]
+pub struct Locks<K>(Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>);
+
+impl<K> Default for Locks<K> {
+	fn default() -> Self {
+		Self(Mutex::default())
+	}
+}
+
+impl<K: Eq + Hash> Locks<K> {
+	pub async fn lock(&self, key: K) -> OwnedMutexGuard<()> {
+		let lock = {
+			let mut locks = self.0.lock();
+			locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+			Arc::clone(locks.entry(key).or_default())
+		};
+		lock.lock_owned().await
+	}
+}
+
 /// Makes the actions on a user wait for each other.
 #[derive(Debug, Default)]
 pub struct Targets {
-	locks: Mutex<HashMap<(GuildId, UserId), Lock>>,
+	locks: Locks<(GuildId, UserId)>,
 	/// The unfinished actions, by their start, that are known to have happened,
 	/// because only their case could not be saved.
 	done: Mutex<HashSet<(GuildId, UserId, OffsetDateTime)>>,
 }
 
-type Lock = Arc<tokio::sync::Mutex<()>>;
-
 impl Targets {
 	pub async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
-		let lock = {
-			let mut locks = self.locks.lock();
-			locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-			Arc::clone(locks.entry((guild, user)).or_default())
-		};
-		lock.lock_owned().await
+		self.locks.lock((guild, user)).await
 	}
 }
 

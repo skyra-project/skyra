@@ -24,7 +24,7 @@ use twilight_model::{
 use crate::{
 	automod::Invites,
 	logs::Logs,
-	moderation::{Targets, error_code},
+	moderation::{Locks, Targets, error_code},
 };
 
 /// The events that anything reads. The others are not even parsed.
@@ -73,6 +73,8 @@ pub struct Bot {
 	pub invites: Invites,
 	pub logs: Logs,
 	pub targets: Targets,
+	/// One lockdown changes at a time in each guild.
+	pub lockdowns: Locks<Id<GuildMarker>>,
 	/// The guilds whose members are being renamed.
 	pub dehoisting: Mutex<HashSet<Id<GuildMarker>>>,
 	/// What a stopping process waits for.
@@ -108,6 +110,7 @@ impl Bot {
 				invites: Invites::default(),
 				logs: Logs::default(),
 				targets: Targets::default(),
+				lockdowns: Locks::default(),
 				dehoisting: Mutex::default(),
 				tasks: TaskTracker::new(),
 				shards: OnceLock::new(),

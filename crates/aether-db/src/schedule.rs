@@ -22,7 +22,7 @@ pub struct ScheduleRow {
 	pub data: Json<Value>,
 }
 
-/// The `data` of every `moderationEnd…` row.
+/// The `data` of every `moderationEnd…` row, other than of lockdowns.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModerationTask {
 	#[serde(rename = "caseID")]
@@ -42,12 +42,13 @@ pub struct ModerationTask {
 }
 
 impl Database {
-	/// The moderation actions to end at `now`, oldest first. Other rows are of
-	/// the TypeScript bot.
+	/// The moderation actions to end at `now`, oldest first. Lockdowns have no
+	/// case, see [`Self::due_lockdowns`]. Other rows are of the TypeScript bot.
 	pub async fn due_moderation_tasks(&self, now: OffsetDateTime, limit: i64) -> Result<Vec<ScheduleRow>> {
 		sqlx::query_as(
 			r#"SELECT "id", "task_id", "time", "recurring", "data" FROM "schedule"
-			WHERE "time" <= $1 AND "task_id" LIKE 'moderationEnd%' ORDER BY "time", "id" LIMIT $2"#,
+			WHERE "time" <= $1 AND "task_id" LIKE 'moderationEnd%' AND "task_id" <> 'moderationEndLockdown'
+			ORDER BY "time", "id" LIMIT $2"#,
 		)
 		.bind(cases::utc(now))
 		.bind(limit)

@@ -5,6 +5,7 @@ mod automod;
 mod case;
 mod conf;
 mod dehoist;
+mod lockdown;
 mod moderation;
 mod options;
 mod prune;
@@ -35,7 +36,7 @@ use twilight_util::builder::command::{BooleanBuilder, CommandBuilder};
 
 use crate::{
 	bot::Bot,
-	render::{commands as render, shorten},
+	render::{commands as render, plain_card, shorten},
 };
 
 /// How long the buttons of a message work.
@@ -68,6 +69,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	let mut commands = moderation::definitions().into_iter().map(|command| ("Moderation", command)).collect::<Vec<_>>();
 	commands.push(("Moderation", case::definition()));
 	commands.push(("Moderation", dehoist::definition()));
+	commands.push(("Moderation", lockdown::definition()));
 	commands.push(("Moderation", prune::definition()));
 	commands.push(("Moderation", slowmode::definition()));
 	commands.push(("Management", conf::definition()));
@@ -119,6 +121,8 @@ pub struct Invocation {
 	/// In the channel.
 	permissions: Permissions,
 	reply: Reply,
+	/// Whether the answer changes a card, which cannot become plain text.
+	is_card: bool,
 }
 
 /// What Skyra answers.
@@ -179,7 +183,19 @@ impl Invocation {
 		Ok(())
 	}
 
-	async fn answer(&mut self, answer: Answer) -> Result {
+	/// Keeps the message that a button is on until the answer changes it.
+	async fn defer_update(&mut self) -> Result {
+		self.respond(InteractionResponseType::DeferredUpdateMessage, None).await?;
+		(self.reply, self.is_card) = (Reply::Deferred { public: false }, true);
+		Ok(())
+	}
+
+	async fn answer(&mut self, mut answer: Answer) -> Result {
+		if let Content::Text(text) = &mut answer.content
+			&& self.is_card
+		{
+			answer.content = Content::Card(plain_card(std::mem::take(text)));
+		}
 		let client = self.bot.http.interaction(self.application);
 		if let Reply::Deferred { public } = self.reply {
 			if public && !answer.public {
@@ -277,6 +293,7 @@ impl Bot {
 					.and_then(|member| member.permissions)
 					.unwrap_or(Permissions::empty()),
 				reply: Reply::None,
+				is_card: false,
 			};
 			let name = match &interaction.data {
 				Some(InteractionData::ApplicationCommand(data)) => data.name.clone(),
@@ -314,6 +331,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 				"case" => case::run(invocation, &options).await,
 				"conf" => conf::run(invocation, &options).await,
 				"dehoist" => dehoist::run(invocation).await,
+				"lockdown" => lockdown::run(invocation, &options).await,
 				"prune" => prune::run(invocation, &options).await,
 				"reaction-roles" => roles::reaction_roles(invocation, &options).await,
 				"role-sets" => roles::role_sets(invocation, &options).await,
@@ -350,6 +368,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			}
 			match data.custom_id.split_once(':') {
 				Some(("case", id)) => case::press(invocation, id, &data.values).await,
+				Some(("lockdown", id)) => lockdown::press(invocation, id).await,
 				Some(("reaction-roles", id)) => roles::press(invocation, id).await,
 				_ => Err(Failure::Told(render::expired())),
 			}

@@ -1,4 +1,4 @@
-//! Ends the actions that have a duration.
+//! Ends the actions and lockdowns that have a duration.
 
 use std::{sync::Arc, time::Duration as StdDuration};
 
@@ -18,7 +18,7 @@ use twilight_model::{
 use crate::{
 	bot::Bot,
 	moderation::{Action, DirectMessage, ModerationError, Request, TIMES, timeout_until, times_of, timestamp},
-	render::moderation as render,
+	render::{lockdown::ENDED, moderation as render},
 };
 
 /// How often to look for actions to end.
@@ -56,6 +56,22 @@ pub async fn run(bot: Arc<Bot>) {
 				ends.collect::<JoinSet<_>>().join_all().await;
 			}
 			Err(error) => tracing::error!(%error, "could not read the timed actions"),
+		}
+		match bot.database.due_lockdowns(OffsetDateTime::now_utc(), BATCH).await {
+			Ok(lockdowns) => {
+				let is_starting = started.elapsed() < STARTING;
+				let ends = lockdowns.into_iter().map(|lockdown| {
+					let bot = Arc::clone(&bot);
+					async move {
+						let id = lockdown.id;
+						if let Err(error) = bot.end_lockdown(lockdown, is_starting, ENDED).await {
+							tracing::error!(row = id, %error, "could not update a lockdown");
+						}
+					}
+				});
+				ends.collect::<JoinSet<_>>().join_all().await;
+			}
+			Err(error) => tracing::error!(%error, "could not read the lockdowns"),
 		}
 		match bot.database.interrupted_actions(OffsetDateTime::now_utc(), BATCH).await {
 			Ok(actions) => {

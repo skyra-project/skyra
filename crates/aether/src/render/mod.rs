@@ -6,6 +6,7 @@
 
 pub mod automod;
 pub mod commands;
+pub mod lockdown;
 pub mod logs;
 pub mod moderation;
 mod permissions;
@@ -160,6 +161,11 @@ fn unfurled(url: String) -> UnfurledMediaItem {
 
 fn text(content: String) -> Component {
 	Component::TextDisplay(TextDisplay { content, id: None })
+}
+
+/// Plain text for a message that is a card already.
+pub fn plain_card(content: String) -> Vec<Component> {
+	vec![text(content)]
 }
 
 fn card(tone: Tone, components: Vec<Component>) -> Vec<Component> {

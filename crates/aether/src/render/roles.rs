@@ -25,6 +25,7 @@ use crate::roles::Setup;
 /// The reasons in the audit log.
 pub const REACTION: &str = "Reaction role";
 pub const FIRST_ROLE: &str = "First role of new members";
+pub const PUBLIC_ROLE: &str = "Public role, by the member with /roles";
 pub const ONE_OF_SET: &str = "Members can only have one role of this set";
 
 pub fn setup_reason(user: &User) -> String {
@@ -80,6 +81,28 @@ pub fn refused(role: Id<RoleMarker>, reason: RoleRefusal) -> String {
 
 pub fn no_roles() -> String {
 	refusal("I didn't find a role of this server in `roles`.", "Mention them, like `@Red @Blue`.")
+}
+
+pub fn no_public_roles() -> String {
+	refusal("This server has no public roles.", "An administrator can add some with `/conf set roles.public`.")
+}
+
+pub fn not_public() -> String {
+	refusal("That isn't a public role of this server.", "Use `/roles list` to see them.")
+}
+
+pub fn public_roles(public: &[Id<RoleMarker>]) -> Vec<Component> {
+	let footer = "-# Get or drop one with `/roles toggle`.".to_owned();
+	card(Tone::Blue, vec![text("**Public roles**".to_owned()), text(roles(public)), text(footer)])
+}
+
+pub fn public_role_given(role: Id<RoleMarker>, taken: &[Id<RoleMarker>]) -> String {
+	let answer = format!("{TICK} You now have <@&{role}>.");
+	if taken.is_empty() { answer } else { format!("{answer}\n-# You no longer have {}.", roles(taken)) }
+}
+
+pub fn public_role_dropped(role: Id<RoleMarker>) -> String {
+	format!("{TICK} You no longer have <@&{role}>.")
 }
 
 pub fn unknown_set(name: &str) -> String {

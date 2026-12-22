@@ -130,6 +130,7 @@ impl Bot {
 	}
 }
 
-fn first_role(settings: &GuildSettings, is_bot: bool) -> Option<RoleId> {
+/// The role that new members get.
+pub fn first_role(settings: &GuildSettings, is_bot: bool) -> Option<RoleId> {
 	settings.roles_initial.or(if is_bot { settings.roles_initial_bots } else { settings.roles_initial_humans })
 }

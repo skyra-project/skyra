@@ -6,6 +6,7 @@ mod case;
 mod conf;
 mod moderation;
 mod options;
+mod public_roles;
 mod roles;
 
 use std::sync::Arc;
@@ -66,6 +67,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	commands.push(("Management", conf::definition()));
 	commands.extend(automod::definitions().into_iter().map(|command| ("Management", command)));
 	commands.extend(roles::definitions().into_iter().map(|command| ("Management", command)));
+	commands.push(("Management", public_roles::definition()));
 	commands.push((
 		"Moderation",
 		CommandBuilder::new(
@@ -286,6 +288,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 				"conf" => conf::run(invocation, &options).await,
 				"reaction-roles" => roles::reaction_roles(invocation, &options).await,
 				"role-sets" => roles::role_sets(invocation, &options).await,
+				"roles" => public_roles::run(invocation, &options).await,
 				"setup" => roles::setup(invocation, &options).await,
 				"sticky-roles" => roles::sticky_roles(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
@@ -303,6 +306,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			let choices = match &*name {
 				"automod-words" => automod::complete(invocation, &options).await?,
 				"conf" => conf::complete(invocation, &options).await?,
+				"roles" => public_roles::complete(invocation, &options).await?,
 				"reaction-roles" | "role-sets" => roles::complete(invocation, &name, &options).await?,
 				_ => Vec::new(),
 			};

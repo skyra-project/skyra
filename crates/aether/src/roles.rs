@@ -77,9 +77,7 @@ impl Bot {
 		if !is_added {
 			return self.set_role(guild, user, role, false, render::REACTION).await;
 		}
-		let sets = settings.roles_unique_role_sets.iter().filter(|set| set.roles.contains(&role));
-		let others = sets.flat_map(|set| set.roles.iter().copied()).filter(|other| *other != role);
-		let mut others = others.collect::<HashSet<_>>();
+		let mut others = others_of_sets(&settings, role);
 		if !others.is_empty() {
 			// The event may be older than another reaction's change.
 			let member = self.http.guild_member(guild, user).await?.model().await?;
@@ -106,6 +104,12 @@ impl Bot {
 			}
 		});
 	}
+}
+
+/// The roles that nobody can have together with this one.
+pub fn others_of_sets(settings: &GuildSettings, role: RoleId) -> HashSet<RoleId> {
+	let sets = settings.roles_unique_role_sets.iter().filter(|set| set.roles.contains(&role));
+	sets.flat_map(|set| set.roles.iter().copied()).filter(|other| *other != role).collect()
 }
 
 #[derive(Debug, thiserror::Error)]

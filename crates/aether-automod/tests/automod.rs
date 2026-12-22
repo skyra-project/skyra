@@ -62,6 +62,12 @@ fn links() {
 		"www.señor.comer",
 		"https://cdn.my_site.wild.com",
 		"<@123> <:name:456> <t:1:R>",
+		"awww.so cute",
+		"//console.log(user.name)",
+		"`https://{window.location.host}/ws`",
+		"https://allowed.com/web/*/https://other.com",
+		"https://allowed.com/~user?u=https://other.com",
+		"{\"url\":\"https://allowed.com\",\"name\":\"file.py\"}",
 	];
 	let blocked = [
 		"https://evil.com",
@@ -134,6 +140,7 @@ fn links() {
 		"__https://bücher.com__x",
 		"[x](https://allowed.com\\\u{85}@evil.com)",
 		"https://a+\u{301}b.evil.com",
+		"{\"a\":\"https://allowed.com\",\"b\":\"https://evil.com\"}",
 	];
 	for content in allowed {
 		assert_eq!(flagged(&settings, content), [], "{content}");
@@ -141,7 +148,7 @@ fn links() {
 	for content in blocked {
 		assert_eq!(flagged(&settings, content), [Filter::Links], "{content}");
 	}
-	assert_eq!(flagged(&settings, &"[a](<https://allowed.com>) ".repeat(60)), [Filter::Links]);
+	assert_eq!(flagged(&settings, &"//a.b ".repeat(3000)), [Filter::Links]);
 }
 
 #[test]
@@ -177,6 +184,8 @@ fn invites() {
 		"https://discord.gg。/code",
 		"__discord.gg/code__",
 		"_discord.gg/code_",
+		"https://discord.gg/skyra/../code",
+		"discord.gg/code/..",
 	];
 	for content in written {
 		assert_eq!(find(content), [("code".into(), true)], "{content}");

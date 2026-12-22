@@ -1,6 +1,6 @@
 import { deleteSettingsCached } from '#lib/database';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
-import { days, minutes } from '#utils/common';
+import { days, minutes, seconds } from '#utils/common';
 import { isMainClient } from '#utils/functions';
 import { chunk, isNullishOrEmpty } from '@sapphire/utilities';
 import { envIsDefined, envParseString } from '@skyra/env-utilities';
@@ -154,11 +154,12 @@ export class UserTask extends Task {
 		const where = { guildSubscription: { none: {} } };
 		for (const { id, subscriptionId } of await prisma.twitchSubscription.findMany({ where })) {
 			try {
+				const token = await fetchBearer();
 				await prisma.$transaction(
 					async (trx) => {
 						// If a guild started using it in the meantime, keep it. If Twitch fails, this is undone:
 						const { count } = await trx.twitchSubscription.deleteMany({ where: { id, ...where } });
-						if (count) await this.#deleteTwitchSubscription(subscriptionId);
+						if (count) await this.#deleteTwitchSubscription(subscriptionId, token);
 					},
 					{ timeout: minutes(1) }
 				);
@@ -171,12 +172,13 @@ export class UserTask extends Task {
 	/**
 	 * Deletes a subscription at Twitch. Unlike `removeEventSubscription`, this throws if the request fails.
 	 */
-	async #deleteTwitchSubscription(subscriptionId: string) {
+	async #deleteTwitchSubscription(subscriptionId: string, token: string) {
 		const url = new URL(`${BaseUrlHelix}/eventsub/subscriptions`);
 		url.searchParams.append('id', subscriptionId);
 
-		const headers = { 'Client-ID': envParseString('TWITCH_CLIENT_ID'), Authorization: `Bearer ${await fetchBearer()}` };
-		const response = await fetch(url, { method: 'DELETE', headers });
+		const headers = { 'Client-ID': envParseString('TWITCH_CLIENT_ID'), Authorization: `Bearer ${token}` };
+		// The row is locked until this ends, so stop well before the transaction does:
+		const response = await fetch(url, { method: 'DELETE', headers, signal: AbortSignal.timeout(seconds(10)) });
 		// A 404 means that it was already deleted:
 		if (!response.ok && response.status !== 404) throw new Error(`Failed to delete a Twitch subscription: ${response.status}`);
 	}

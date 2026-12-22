@@ -371,3 +371,40 @@ async fn only_users_who_opt_out_of_dms_have_a_row(pool: PgPool) {
 	assert!(database.moderation_dm(user).await.unwrap());
 	assert_eq!(sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM "user""#).fetch_one(&pool).await.unwrap(), 0);
 }
+
+#[sqlx::test]
+async fn deletes_everything_about_a_removed_guild(pool: PgPool) {
+	let database = Database::new(pool.clone());
+	let other = Id::new(7);
+	let now = OffsetDateTime::now_utc();
+	for guild in [GUILD, other] {
+		let id = guild.to_string();
+		let ban = NewCase { guild_id: guild, duration: Some(Duration::DAY), ..case(5, CaseKind::Ban) };
+		database.create_case(ban).await.unwrap();
+		for query in [
+			r#"INSERT INTO "guilds" ("id") VALUES ($1)"#,
+			r#"INSERT INTO "unfinished_action" ("guild_id", "user_id", "created_at", "check_at", "data")
+			VALUES ($1, '5', now(), now(), '{}')"#,
+			r#"INSERT INTO "schedule" ("task_id", "time", "data")
+			VALUES ('moderationEndLockdown', now(), jsonb_build_object('guildId', $1))"#,
+		] {
+			sqlx::query(query).bind(&id).execute(&pool).await.unwrap();
+		}
+	}
+	let mut stored = database.stored_guilds().await.unwrap();
+	stored.sort_unstable();
+	assert_eq!(stored, [other, GUILD]);
+
+	let removed = now - Duration::days(31);
+	database.record_removals(&[GUILD], removed, true).await.unwrap();
+	assert!(!database.delete_guild(GUILD, removed, || true).await.unwrap(), "it is too early");
+	assert!(!database.delete_guild(GUILD, now, || false).await.unwrap(), "Skyra came back");
+	assert_eq!(database.stored_guilds().await.unwrap().len(), 2);
+	assert_eq!(database.removals().await.unwrap().len(), 1);
+
+	assert!(database.delete_guild(GUILD, now, || true).await.unwrap());
+	assert_eq!(database.stored_guilds().await.unwrap(), [other]);
+	assert_eq!(scheduled(&pool).await.len(), 2);
+	assert_eq!(database.removals().await.unwrap(), []);
+	assert!(!database.delete_guild(other, now, || true).await.unwrap(), "it was never removed");
+}

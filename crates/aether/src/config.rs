@@ -1,6 +1,7 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// What the process reads from its environment.
 pub struct Config {
@@ -10,6 +11,9 @@ pub struct Config {
 	pub snapshot: Option<PathBuf>,
 	/// Without it, the website has no dashboard.
 	pub api: Option<Api>,
+	/// The removals of servers recorded before this are confirmed, however many
+	/// there are.
+	pub cleanup_confirmed_before: Option<OffsetDateTime>,
 	/// A plain HTTP server that stands in for Discord's API, for tests.
 	pub api_proxy: Option<String>,
 	/// A WebSocket server that stands in for Discord's gateway, for tests.
@@ -39,10 +43,21 @@ impl Config {
 			token: required("DISCORD_TOKEN")?,
 			snapshot: optional("SNAPSHOT_PATH").map(Into::into),
 			api: Api::from_env()?,
+			cleanup_confirmed_before: confirmed_before()?,
 			api_proxy: optional("DISCORD_API_PROXY"),
 			gateway_proxy: optional("DISCORD_GATEWAY_PROXY"),
 		})
 	}
+}
+
+fn confirmed_before() -> Result<Option<OffsetDateTime>> {
+	const NAME: &str = "GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE";
+	let Some(time) = optional(NAME) else { return Ok(None) };
+	let time = OffsetDateTime::parse(&time, &Rfc3339)
+		.with_context(|| format!("{NAME} is not a time such as 2027-01-31T12:00:00Z"))?;
+	// It would also confirm those that are yet to be recorded.
+	ensure!(time <= OffsetDateTime::now_utc(), "{NAME} is in the future");
+	Ok(Some(time))
 }
 
 pub fn database_url() -> Result<String> {

@@ -2,13 +2,14 @@
 
 Skyra's bot process, written in Rust.
 
-| Variable        |                                                                                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DISCORD_TOKEN` | Required.                                                                                                                                               |
-| `DATABASE_URL`  | Required. A PostgreSQL 15 database of its own, see below.                                                                                               |
-| `SNAPSHOT_PATH` | Where a stopping process leaves its gateway sessions and server data for the next one, to not miss events. It has no members, voice states or messages. |
-| `API_ADDRESS`   | The address and port of the API for the website, such as `127.0.0.1:8283`. Without it, there is none. It must not be reachable from outside.            |
-| `API_SECRET`    | Required with `API_ADDRESS`. At least 32 characters, the same as the website's `SKYRA_API_SECRET`.                                                      |
+| Variable                                |                                                                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DISCORD_TOKEN`                         | Required.                                                                                                                                               |
+| `DATABASE_URL`                          | Required. A PostgreSQL 15 database of its own, see below.                                                                                               |
+| `SNAPSHOT_PATH`                         | Where a stopping process leaves its gateway sessions and server data for the next one, to not miss events. It has no members, voice states or messages. |
+| `API_ADDRESS`                           | The address and port of the API for the website, such as `127.0.0.1:8283`. Without it, there is none. It must not be reachable from outside.            |
+| `API_SECRET`                            | Required with `API_ADDRESS`. At least 32 characters, the same as the website's `SKYRA_API_SECRET`.                                                      |
+| `GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE` | See below.                                                                                                                                              |
 
 Run `aether migrate` once before the first start and after an update that changes the database. Aether refuses to start until then.
 
@@ -19,3 +20,9 @@ Run `aether register <application ID>` to tell Discord about the commands, once 
 Aether uses the same tables as the TypeScript bot, so it can take over that bot's database once the bot has stopped for good. **They must never use one database at the same time.** Each remembers settings, case numbers and scheduled tasks, so they would undo each other's changes, fail to create cases, and end the same punishment twice. Nothing in the database tells them apart, so Aether cannot detect this.
 
 Two Aether processes cannot share a database either.
+
+## It deletes old data
+
+30 days after Skyra was removed from a server, everything about it is deleted from the database, unless she was invited back. Servers that she left while Aether wasn't running count from the first daily check.
+
+If more than 100 servers are due at once, something may be wrong, so nothing is deleted and an error is logged. If it is expected, set `GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE` to a time after they were recorded, such as `2027-01-31T12:00:00Z`, and restart.

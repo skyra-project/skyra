@@ -8,6 +8,7 @@ use aether_automod::Automod;
 use aether_db::{Database, GuildSettings, SettingsStore};
 use aether_store::{Guild, Retention, Store};
 use parking_lot::Mutex;
+use time::OffsetDateTime;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use twilight_gateway::{Event, EventTypeFlags, MessageSender};
@@ -137,6 +138,11 @@ impl Bot {
 		self.arriving.lock().insert(shard, guilds);
 	}
 
+	/// Whether every shard has said which guilds it has.
+	pub fn is_connected(&self) -> bool {
+		self.shards.get().is_some_and(|shards| shards.len() == self.arriving.lock().len())
+	}
+
 	/// Whether Skyra is certainly not in a guild.
 	pub fn is_missing(&self, guild: Id<GuildMarker>) -> bool {
 		let Some(shards) = self.shards.get() else { return false };
@@ -176,7 +182,9 @@ impl Bot {
 		match event {
 			Event::GuildCreate(event) => {
 				if let GuildCreate::Available(guild) = &**event {
-					self.arrived(guild.id);
+					if !self.arrived(guild.id) {
+						self.guild_changed(guild.id, true);
+					}
 					self.prepare(guild.id);
 				}
 			}
@@ -184,6 +192,7 @@ impl Bot {
 				self.arrived(event.id);
 				self.settings.evict(event.id);
 				self.automod.evict(event.id);
+				self.guild_changed(event.id, false);
 			}
 			Event::ChannelDelete(event) => {
 				if let Some(guild) = event.guild_id {
@@ -219,10 +228,26 @@ impl Bot {
 		self.log(event, before);
 	}
 
-	fn arrived(&self, guild: Id<GuildMarker>) {
-		for guilds in self.arriving.lock().values_mut() {
-			guilds.remove(&guild);
-		}
+	/// Returns whether its shard was waiting for it. Otherwise, Skyra was just
+	/// invited.
+	fn arrived(&self, guild: Id<GuildMarker>) -> bool {
+		self.arriving.lock().values_mut().any(|guilds| guilds.remove(&guild))
+	}
+
+	/// Remembers when Skyra was removed from a guild, for the cleanup.
+	fn guild_changed(self: &Arc<Self>, guild: Id<GuildMarker>, is_joined: bool) {
+		let bot = Arc::clone(self);
+		self.tasks.spawn(async move {
+			let result = if is_joined {
+				bot.database.forget_removals(&[guild]).await
+			} else {
+				bot.database.record_removals(&[guild], OffsetDateTime::now_utc(), true).await
+			};
+			// The daily cleanup finds it as well.
+			if let Err(error) = result {
+				tracing::warn!(%guild, %error, "could not save whether Skyra is in a guild");
+			}
+		});
 	}
 
 	/// Loads a guild's settings, which decide what is kept about its members.

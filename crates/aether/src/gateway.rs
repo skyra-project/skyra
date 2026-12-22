@@ -14,6 +14,7 @@ use twilight_model::gateway::event::GatewayEventDeserializer;
 
 use crate::{
 	bot::{Bot, EVENTS},
+	cleanup,
 	config::Config,
 	snapshot::{self, Sessions, ShardSession},
 	timed,
@@ -72,6 +73,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 	tracing::info!(total, resumed, "started the shards");
 
 	let mut timed = tokio::spawn(timed::run(Arc::clone(&bot)));
+	let mut cleanup = tokio::spawn(cleanup::run(Arc::clone(&bot), config.cleanup_confirmed_before));
 	let mut sweep = time::interval(Duration::from_secs(60));
 	let mut stopped = Vec::new();
 	tokio::pin!(shutdown);
@@ -84,6 +86,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 				bot.invites.sweep();
 			}
 			result = &mut timed => result?,
+			result = &mut cleanup => result?,
 			// Discord refused the token, the intents or the shard count.
 			Some(shard) = shards.join_next() => {
 				stopped.push(shard?);
@@ -94,6 +97,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 
 	tracing::info!("stopping");
 	timed.abort();
+	cleanup.abort();
 	stop.send_replace(true);
 	stopped.extend(shards.join_all().await);
 	// An action in progress still needs its case.

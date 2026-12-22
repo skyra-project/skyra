@@ -4,6 +4,7 @@
 mod cases;
 mod ids;
 mod lockdowns;
+mod removals;
 mod schedule;
 pub mod settings;
 mod unfinished;

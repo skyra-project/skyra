@@ -4,6 +4,7 @@ mod audit;
 mod automod;
 mod bot;
 mod by_hand;
+mod cleanup;
 mod commands;
 mod config;
 mod gateway;

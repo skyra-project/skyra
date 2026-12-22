@@ -156,13 +156,13 @@ export class UserCommand extends SkyraSubcommand {
 				return interaction.reply({ content, flags: MessageFlags.Ephemeral });
 			}
 
-			// Imported entries have no creation date to count the duration from:
-			if (entry.createdAt === null) {
-				const content = t(Root.TimeNotAllowedInUndatedEntries, { caseId: entry.id });
-				return interaction.reply({ content, flags: MessageFlags.Ephemeral });
-			}
-
 			if (duration !== 0) {
+				// Imported entries have no creation date to count the duration from:
+				if (entry.createdAt === null) {
+					const content = t(Root.TimeNotAllowedInUndatedEntries, { caseId: entry.id });
+					return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+				}
+
 				const next = entry.createdAt + duration;
 				if (next <= Date.now()) {
 					const content = t(Root.TimeTooEarly, {

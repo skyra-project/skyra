@@ -146,6 +146,8 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		// HTTPError is only thrown for 5xx, and AbortError when the request times out:
 		if (error instanceof HTTPError) return true;
 		if (error instanceof Prisma.PrismaClientInitializationError) return true;
+		// The first query after losing the connection throws this one:
+		if (error instanceof Prisma.PrismaClientUnknownRequestError) return true;
 		if (error instanceof Prisma.PrismaClientKnownRequestError) return DatabaseErrors.includes(error.code);
 		return error instanceof Error && (error.name === 'AbortError' || NetworkErrors.includes((error as NodeJS.ErrnoException).code));
 	}

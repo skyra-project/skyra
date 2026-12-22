@@ -45,8 +45,9 @@ export class UserListener extends Listener {
 			duration,
 			reason: context?.reason
 		});
-		await moderation.insert(entry);
+		// Complete the previous entry first, otherwise the last one would be the new entry:
 		await ModerationActions.timeout.completeLastModerationEntryFromUser({ guild, userId: user.id });
+		await moderation.insert(entry);
 	}
 
 	#getTimeout(member: GuildMember) {

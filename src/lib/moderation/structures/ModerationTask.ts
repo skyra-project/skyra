@@ -7,7 +7,7 @@ import type { ModerationManager } from '#lib/moderation/managers/ModerationManag
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { hours, minutes, seconds } from '#utils/common';
 import { getLogPrefix, getModeration } from '#utils/functions';
-import type { SchemaKeys } from '#utils/moderationConstants';
+import { TypeVariation, type SchemaKeys } from '#utils/moderationConstants';
 import { Prisma } from '@prisma/client';
 import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
@@ -105,13 +105,19 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	}
 
 	/**
-	 * Whether there is a newer entry for the same role, in which case that one decides when the role is removed.
+	 * Whether there is a newer entry for the same role or ban, in which case that one decides when it is undone.
 	 */
 	async #isReplaced(guild: Guild, entry: ModerationManager.Entry) {
-		if (!(getAction(entry.type) instanceof RoleModerationAction)) return false;
+		const isBan = entry.type === TypeVariation.Ban;
+		if (!isBan && !(getAction(entry.type) instanceof RoleModerationAction)) return false;
 
+		// Skip the bans from the same minute, as `guildBanAdd` may have recorded this one again, without its duration:
+		const minimumTime = isBan ? (entry.createdAt ?? 0) + minutes(1) : 0;
 		const entries = await getModeration(guild).fetch({ userId: entry.userId });
-		return [...entries.values()].some((other) => other.id > entry.id && other.type === entry.type && !other.isUndo() && !other.isArchived());
+		return [...entries.values()].some(
+			(other) =>
+				other.id > entry.id && other.type === entry.type && (other.createdAt ?? 0) >= minimumTime && !other.isUndo() && !other.isArchived()
+		);
 	}
 
 	#finish(data: ModerationData<T>): PartialResponseValue {

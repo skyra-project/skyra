@@ -7,13 +7,15 @@ use twilight_model::id::{
 use crate::{Filter, Punishment, SoftAction, Source};
 
 /// The filters that have a [`Rule`] and read messages.
-pub const MESSAGE_FILTERS: [Filter; 7] = [
+pub const MESSAGE_FILTERS: [Filter; 9] = [
 	Filter::Attachments,
 	Filter::Capitals,
+	Filter::Emojis,
 	Filter::Invites,
 	Filter::Links,
 	Filter::Messages,
 	Filter::Newlines,
+	Filter::Spoilers,
 	Filter::Words,
 ];
 
@@ -72,6 +74,17 @@ impl<'a> Rule<'a> {
 				selfmod_capitals_threshold_maximum,
 				selfmod_capitals_threshold_duration
 			),
+			Filter::Emojis => rule!(
+				settings,
+				selfmod_emojis_enabled,
+				selfmod_emojis_ignored_roles,
+				selfmod_emojis_ignored_channels,
+				selfmod_emojis_soft_action,
+				selfmod_emojis_hard_action,
+				selfmod_emojis_hard_action_duration,
+				selfmod_emojis_threshold_maximum,
+				selfmod_emojis_threshold_duration
+			),
 			Filter::Invites => rule!(
 				settings,
 				selfmod_invites_enabled,
@@ -126,6 +139,17 @@ impl<'a> Rule<'a> {
 				selfmod_reactions_hard_action_duration,
 				selfmod_reactions_threshold_maximum,
 				selfmod_reactions_threshold_duration
+			),
+			Filter::Spoilers => rule!(
+				settings,
+				selfmod_spoilers_enabled,
+				selfmod_spoilers_ignored_roles,
+				selfmod_spoilers_ignored_channels,
+				selfmod_spoilers_soft_action,
+				selfmod_spoilers_hard_action,
+				selfmod_spoilers_hard_action_duration,
+				selfmod_spoilers_threshold_maximum,
+				selfmod_spoilers_threshold_duration
 			),
 			Filter::Words => rule!(
 				settings,

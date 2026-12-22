@@ -1,0 +1,20 @@
+-- The filters for messages with many emojis or spoilers.
+ALTER TABLE "guilds"
+    ADD COLUMN "selfmod.emojis.enabled" BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN "selfmod.emojis.ignored-roles" VARCHAR(19)[] NOT NULL DEFAULT ARRAY[]::VARCHAR(19)[],
+    ADD COLUMN "selfmod.emojis.ignored-channels" VARCHAR(19)[] NOT NULL DEFAULT ARRAY[]::VARCHAR(19)[],
+    ADD COLUMN "selfmod.emojis.maximum" SMALLINT NOT NULL DEFAULT 20,
+    ADD COLUMN "selfmod.emojis.soft-action" SMALLINT NOT NULL DEFAULT 0,
+    ADD COLUMN "selfmod.emojis.hard-action" SMALLINT NOT NULL DEFAULT 0,
+    ADD COLUMN "selfmod.emojis.hard-action-duration" BIGINT,
+    ADD COLUMN "selfmod.emojis.threshold-maximum" SMALLINT NOT NULL DEFAULT 10,
+    ADD COLUMN "selfmod.emojis.threshold-duration" INTEGER NOT NULL DEFAULT 60000,
+    ADD COLUMN "selfmod.spoilers.enabled" BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN "selfmod.spoilers.ignored-roles" VARCHAR(19)[] NOT NULL DEFAULT ARRAY[]::VARCHAR(19)[],
+    ADD COLUMN "selfmod.spoilers.ignored-channels" VARCHAR(19)[] NOT NULL DEFAULT ARRAY[]::VARCHAR(19)[],
+    ADD COLUMN "selfmod.spoilers.maximum" SMALLINT NOT NULL DEFAULT 5,
+    ADD COLUMN "selfmod.spoilers.soft-action" SMALLINT NOT NULL DEFAULT 0,
+    ADD COLUMN "selfmod.spoilers.hard-action" SMALLINT NOT NULL DEFAULT 0,
+    ADD COLUMN "selfmod.spoilers.hard-action-duration" BIGINT,
+    ADD COLUMN "selfmod.spoilers.threshold-maximum" SMALLINT NOT NULL DEFAULT 10,
+    ADD COLUMN "selfmod.spoilers.threshold-duration" INTEGER NOT NULL DEFAULT 60000;

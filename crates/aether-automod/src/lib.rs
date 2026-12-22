@@ -25,12 +25,14 @@ use twilight_model::id::{
 pub enum Filter {
 	Attachments,
 	Capitals,
+	Emojis,
 	Invites,
 	Links,
 	Mentions,
 	Messages,
 	Newlines,
 	Reactions,
+	Spoilers,
 	Words,
 }
 

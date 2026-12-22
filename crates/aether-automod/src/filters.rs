@@ -1,6 +1,22 @@
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
 use aether_db::GuildSettings;
+use regex::Regex;
+
+/// A custom emoji, a flag, a keycap, or one of Unicode with all that is joined
+/// to it. Symbols such as `©` only count when they are shown as an emoji.
+static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
+	const PICTURE: &str = r"(?:\p{Emoji_Presentation}\x{FE0F}?|\p{Extended_Pictographic}\x{FE0F})\p{Emoji_Modifier}?|\p{Extended_Pictographic}\p{Emoji_Modifier}";
+	let joined = r"(?:\x{200D}\p{Extended_Pictographic}\x{FE0F}?\p{Emoji_Modifier}?)*";
+	let pattern = format!(
+		r"<a?:\w+:\d+>|\p{{Regional_Indicator}}{{2}}|[0-9#*]\x{{FE0F}}?\x{{20E3}}|(?:{PICTURE})(?:{joined}|[\x{{E0020}}-\x{{E007F}}]+)"
+	);
+	Regex::new(&pattern).expect("the pattern is valid")
+});
+
+/// Discord shows no spoilers in code, where `||` is an operator.
+static SPOILER: LazyLock<Regex> =
+	LazyLock::new(|| Regex::new(r"(?s)```.*?```|`[^`]+`|(\|\|.+?\|\|)").expect("the pattern is valid"));
 
 /// Only letters that have a case count, so spaces and emojis neither hide
 /// capitals nor make a message long enough.
@@ -16,8 +32,19 @@ pub fn capitals(content: &str, settings: &GuildSettings) -> bool {
 }
 
 pub fn newlines(text: &str, maximum: i16) -> bool {
-	let maximum = usize::try_from(maximum).unwrap_or(0);
-	maximum > 0 && text.split('\n').count() > maximum
+	exceeds(text.split('\n').count(), maximum)
+}
+
+pub fn emojis(text: &str, maximum: i16) -> bool {
+	exceeds(EMOJI.find_iter(text).count(), maximum)
+}
+
+pub fn spoilers(text: &str, maximum: i16) -> bool {
+	exceeds(SPOILER.captures_iter(text).filter(|found| found.get(1).is_some()).count(), maximum)
+}
+
+fn exceeds(count: usize, maximum: i16) -> bool {
+	maximum > 0 && usize::try_from(maximum).is_ok_and(|maximum| count > maximum)
 }
 
 /// The text with each range replaced, such as to censor or to highlight the
@@ -32,4 +59,20 @@ pub fn replace(text: &str, ranges: &[Range<usize>], replacement: impl Fn(&str) -
 	}
 	output.push_str(&text[last..]);
 	output
+}
+
+#[test]
+fn counts_what_is_shown() {
+	let count = |text| EMOJI.find_iter(text).count();
+	assert_eq!(count("<:blob:123456789012345678> <a:wave:123456789012345678> 😀😀"), 4);
+	// A family, a skin tone, a heart, the flags of Spain and Scotland, a keycap.
+	assert_eq!(count("👨‍👩‍👧‍👦 👍🏽 ✌🏽 ❤️ 🇪🇸 🏴󠁧󠁢󠁳󠁣󠁴󠁿 1️⃣"), 7);
+	assert_eq!(count("❤️‍🔥 🏳️‍🌈 🧑🏽‍🚀"), 3);
+	assert_eq!(count("123 #1 © ™ ❤ 日本 :smile:"), 0);
+
+	assert!(spoilers("||h||||e||||y||", 2));
+	assert!(!spoilers("||h||||e||||y||", 3));
+	assert!(!spoilers("```\na || b || c || d\n``` `a || b || c`", 1));
+	assert!(spoilers("||a\nb|| ||c||", 1));
+	assert!(!spoilers("||||||||", 1) && !emojis("😀", 0));
 }

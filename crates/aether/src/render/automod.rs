@@ -22,6 +22,7 @@ pub fn alert(user: Id<UserMarker>, infractions: &[&Infraction]) -> String {
 	let lines = infractions.iter().map(|infraction| match infraction.filter {
 		Filter::Attachments => "attachments are not allowed here.",
 		Filter::Capitals => "please don't write in capitals.",
+		Filter::Emojis => "please use fewer emojis.",
 		Filter::Invites => "invite links are not allowed here.",
 		Filter::Links => "that link is not allowed here.",
 		Filter::Mentions if infraction.hard.is_some() => "you mentioned too many people.",
@@ -29,6 +30,7 @@ pub fn alert(user: Id<UserMarker>, infractions: &[&Infraction]) -> String {
 		Filter::Messages => "please don't repeat the same message.",
 		Filter::Newlines => "please send shorter messages.",
 		Filter::Reactions => "that reaction is not allowed here.",
+		Filter::Spoilers => "please use fewer spoilers.",
 		Filter::Words => "that word is not allowed here.",
 	});
 	lines.map(|line| format!("<@{user}>, {line}")).collect::<Vec<_>>().join("\n")
@@ -151,12 +153,14 @@ fn name(filter: Filter) -> &'static str {
 	match filter {
 		Filter::Attachments => "attachment filter",
 		Filter::Capitals => "capitals filter",
+		Filter::Emojis => "emoji filter",
 		Filter::Invites => "invite filter",
 		Filter::Links => "link filter",
 		Filter::Mentions => "mention spam",
 		Filter::Messages => "repeated message filter",
 		Filter::Newlines => "line filter",
 		Filter::Reactions => "reaction filter",
+		Filter::Spoilers => "spoiler filter",
 		Filter::Words => "word filter",
 	}
 }

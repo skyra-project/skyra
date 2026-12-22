@@ -77,10 +77,16 @@ impl Automod {
 				// They cannot be added in an edit.
 				Filter::Attachments => message.attachments > 0 && !message.edited,
 				Filter::Capitals => filters::capitals(message.content, settings),
+				Filter::Emojis => {
+					message.text().is_some_and(|text| filters::emojis(text, settings.selfmod_emojis_maximum))
+				}
 				Filter::Links => links::has_blocked(message.content, &settings.selfmod_links_allowed),
 				Filter::Messages => self.is_repeated(guild, settings, message),
 				Filter::Newlines => {
 					message.text().is_some_and(|text| filters::newlines(text, settings.selfmod_newlines_maximum))
+				}
+				Filter::Spoilers => {
+					message.text().is_some_and(|text| filters::spoilers(text, settings.selfmod_spoilers_maximum))
 				}
 				Filter::Words => match self.find_words(guild, settings, message) {
 					Some(found) => {

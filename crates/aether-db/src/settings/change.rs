@@ -26,12 +26,14 @@ impl GuildSettings {
 		let punishments = punishments! { self:
 			"selfmodAttachmentsHardAction", "selfmodAttachmentsHardActionDuration" => selfmod_attachments_hard_action, selfmod_attachments_hard_action_duration;
 			"selfmodCapitalsHardAction", "selfmodCapitalsHardActionDuration" => selfmod_capitals_hard_action, selfmod_capitals_hard_action_duration;
+			"selfmodEmojisHardAction", "selfmodEmojisHardActionDuration" => selfmod_emojis_hard_action, selfmod_emojis_hard_action_duration;
 			"selfmodFilterHardAction", "selfmodFilterHardActionDuration" => selfmod_filter_hard_action, selfmod_filter_hard_action_duration;
 			"selfmodInvitesHardAction", "selfmodInvitesHardActionDuration" => selfmod_invites_hard_action, selfmod_invites_hard_action_duration;
 			"selfmodLinksHardAction", "selfmodLinksHardActionDuration" => selfmod_links_hard_action, selfmod_links_hard_action_duration;
 			"selfmodMessagesHardAction", "selfmodMessagesHardActionDuration" => selfmod_messages_hard_action, selfmod_messages_hard_action_duration;
 			"selfmodNewlinesHardAction", "selfmodNewlinesHardActionDuration" => selfmod_newlines_hard_action, selfmod_newlines_hard_action_duration;
 			"selfmodReactionsHardAction", "selfmodReactionsHardActionDuration" => selfmod_reactions_hard_action, selfmod_reactions_hard_action_duration;
+			"selfmodSpoilersHardAction", "selfmodSpoilersHardActionDuration" => selfmod_spoilers_hard_action, selfmod_spoilers_hard_action_duration;
 		};
 		for (action_key, duration_key, action, duration) in punishments {
 			// Older settings may lack a duration, which must not block other changes.

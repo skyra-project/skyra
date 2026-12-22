@@ -26,14 +26,16 @@ struct Filter {
 	what: &'static str,
 }
 
-const FILTERS: [Filter; 8] = [
+const FILTERS: [Filter; 10] = [
 	Filter { name: "attachments", key: "attachments", title: "Attachment filter", what: "attachments" },
 	Filter { name: "capitals", key: "capitals", title: "Capitals filter", what: "messages in capitals" },
+	Filter { name: "emojis", key: "emojis", title: "Emoji filter", what: "messages with many emojis" },
 	Filter { name: "invites", key: "invites", title: "Invite filter", what: "invites to other servers" },
 	Filter { name: "links", key: "links", title: "Link filter", what: "links" },
 	Filter { name: "newlines", key: "newlines", title: "Line filter", what: "messages with many lines" },
 	Filter { name: "reactions", key: "reactions", title: "Reaction filter", what: "blocked reactions" },
 	Filter { name: "spam", key: "messages", title: "Spam filter", what: "repeated messages" },
+	Filter { name: "spoilers", key: "spoilers", title: "Spoiler filter", what: "messages with many spoilers" },
 	Filter { name: "words", key: "filter", title: "Word filter", what: "blocked words" },
 ];
 

@@ -5,9 +5,9 @@ import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { minutes } from '#utils/common';
 import { BrandingColors } from '#utils/constants';
-import { getEmojiId, getEmojiObject, getEmojiString, getEmojiTextFormat } from '#utils/functions';
+import { getEmojiId, getEmojiObject, getEmojiString, getEmojiTextFormat, resolveEmojiId } from '#utils/functions';
 import { LongLivingReactionCollector } from '#utils/LongLivingReactionCollector';
-import { assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
+import { assertMemberManageableRoles, assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
 import { parseMessageReference } from '#utils/resolvers';
 import { getColor, sendLoadingMessage } from '#utils/util';
 import { channelMention, hideLinkEmbed, hyperlink, roleMention } from '@discordjs/builders';
@@ -84,19 +84,30 @@ export class UserCommand extends SkyraSubcommand {
 		const emoji = getEmojiObject(interaction.options.getString('emoji', true).trim());
 		if (!emoji) throw t(Root.ReactionRolesInvalidEmoji);
 
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 		const target = await this.resolveTarget(interaction, t);
 		const reactionRole: ReactionRole = { emoji: getEmojiString(emoji), ...target, role: role.id };
-		return this.reply(interaction, await this.addEntry(interaction.guild, t, reactionRole));
+		return interaction.editReply({ content: await this.addEntry(interaction.guild, t, reactionRole) });
 	}
 
 	public async chatInputRemove(interaction: SkyraSubcommand.Interaction) {
 		const id = interaction.options.getString('reaction-role', true);
 		const t = getSupportedUserLanguageT(interaction);
-		return this.reply(interaction, await this.removeEntry(interaction.guild, t, (entry) => this.getEntryId(entry) === id));
+		const content = await this.removeEntry(
+			interaction.guild,
+			t,
+			(entry) => this.getEntryId(entry) === id,
+			(entry) => assertMemberManageableRoles(interaction, [entry.role])
+		);
+		return this.reply(interaction, content);
 	}
 
 	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
-		await writeSettings(interaction.guild, { reactionRoles: [] });
+		await writeSettings(interaction.guild, ({ reactionRoles }) => {
+			const roleIds = reactionRoles.map((entry) => entry.role);
+			assertMemberManageableRoles(interaction, roleIds);
+			return { reactionRoles: [] };
+		});
 		return this.reply(interaction, getSupportedUserLanguageT(interaction)(Root.ManageReactionRolesReset));
 	}
 
@@ -172,6 +183,10 @@ export class UserCommand extends SkyraSubcommand {
 		const selected = interaction.options.getChannel('channel');
 		if (!parameter) {
 			if (!selected) throw t(Root.ReactionRolesNoTarget);
+			const members = [interaction.member, await interaction.guild.members.fetchMe()];
+			if (!members.every((member) => selected.permissionsFor(member).has(PermissionFlagsBits.ViewChannel))) {
+				throw t(Root.ReactionRolesMissingPermissions, { channel: channelMention(selected.id) });
+			}
 			return { channel: selected.id, message: null };
 		}
 
@@ -189,7 +204,16 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	private async addEntry(guild: Guild, t: TFunction, entry: ReactionRole) {
-		await writeSettings(guild, (settings) => ({ reactionRoles: settings.reactionRoles.concat(entry) }));
+		await writeSettings(guild, ({ reactionRoles }) => {
+			// Only the first entry for a reaction is ever used in a message, or in a channel:
+			const emojiId = resolveEmojiId(entry.emoji);
+			const duplicated = reactionRoles.some(
+				({ channel, emoji, message }) => channel === entry.channel && message === entry.message && resolveEmojiId(emoji) === emojiId
+			);
+			if (duplicated) this.error(Root.ReactionRolesDuplicated);
+
+			return { reactionRoles: reactionRoles.concat(entry) };
+		});
 
 		const emoji = getEmojiTextFormat(entry.emoji);
 		return entry.message
@@ -197,13 +221,15 @@ export class UserCommand extends SkyraSubcommand {
 			: t(Root.ManageReactionRolesAddChannel, { emoji, channel: channelMention(entry.channel) });
 	}
 
-	private async removeEntry(guild: Guild, t: TFunction, predicate: (entry: ReactionRole) => boolean) {
+	private async removeEntry(guild: Guild, t: TFunction, predicate: (entry: ReactionRole) => boolean, assert?: (entry: ReactionRole) => void) {
 		using trx = await writeSettingsTransaction(guild);
-		const index = trx.settings.reactionRoles.findIndex(predicate);
-		if (index === -1) this.error(Root.ManageReactionRolesRemoveNotExists);
+		const entry = trx.settings.reactionRoles.find(predicate);
+		if (!entry) this.error(Root.ManageReactionRolesRemoveNotExists);
+		assert?.(entry);
 
-		const entry = trx.settings.reactionRoles[index];
-		await trx.write({ reactionRoles: trx.settings.reactionRoles.toSpliced(index, 1) }).submit();
+		// The same reaction role may have been added more than once:
+		const id = this.getEntryId(entry);
+		await trx.write({ reactionRoles: trx.settings.reactionRoles.filter((other) => this.getEntryId(other) !== id) }).submit();
 		return t(Root.ManageReactionRolesRemove, { emoji: getEmojiTextFormat(entry.emoji), url: this.getUrl(entry, guild) });
 	}
 

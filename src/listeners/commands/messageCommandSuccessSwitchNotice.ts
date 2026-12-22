@@ -1,7 +1,7 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { SkyraArgs } from '#lib/structures';
 import { hours } from '#utils/common';
-import { getChatInputCommandName } from '#utils/slash-commands';
+import { getChatInputCommandName, getMessageCommandRemovalDate } from '#utils/slash-commands';
 import { ApplyOptions } from '@sapphire/decorators';
 import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { Events, Listener, type Command, type MessageCommandSuccessPayload } from '@sapphire/framework';
@@ -10,8 +10,8 @@ import { inlineCode, time, TimestampStyles } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Shared;
 
-/** The day message commands stop working. */
-const RemovalDate = new Date('2027-01-28T12:00:00Z');
+/** The day message commands only work with a mention. */
+const PrefixRemovalDate = new Date('2027-01-09T12:00:00Z');
 
 /** The message commands whose slash command has a different name. */
 const Replacements = new Map([
@@ -23,6 +23,7 @@ const Replacements = new Map([
 	['restrictemoji', 'restrict emoji'],
 	['restrictreaction', 'restrict reaction'],
 	['restrictvoice', 'restrict voice'],
+	['setignorechannels', 'conf set'],
 	['setimagelogs', 'conf set'],
 	['setmemberaddlogs', 'conf set'],
 	['setmemberremovelogs', 'conf set'],
@@ -49,7 +50,6 @@ const Removed = new Set([
 	'manage-command-auto-delete',
 	'manage-command-channel',
 	'permissionnodes',
-	'setignorechannels',
 	'setprefix',
 	'tictactoe',
 	'trivia',
@@ -66,21 +66,23 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 		if (result === null) return;
 		if (!message.channel.isSendable() || !canSendMessages(message.channel)) return;
 
-		const content = this.#getContent(command, payload.args as SkyraArgs);
-		if (!content) return;
+		const args = payload.args as SkyraArgs;
+		const notice = this.#getContent(command, args);
+		if (!notice) return;
 
 		const ratelimit = this.#ratelimits.acquire(message.channelId);
 		if (ratelimit.limited) return;
 
 		ratelimit.consume();
-		await message.channel.send({ content, allowedMentions: { parse: [] } });
+		const prefixNotice = args.t(Root.PrefixNotice, { date: time(PrefixRemovalDate, TimestampStyles.LongDate) });
+		await message.channel.send({ content: `${prefixNotice}\n${notice}`, allowedMentions: { parse: [] } });
 	}
 
 	#getContent(command: Command, { t }: SkyraArgs) {
 		// These already do nothing but point to their slash command:
 		if (command.name === 'whois' || command.detailedDescription === Root.SlashOnlyDetailedDescription) return null;
 
-		const date = time(RemovalDate, TimestampStyles.LongDate);
+		const date = getMessageCommandRemovalDate();
 		if (Removed.has(command.name)) return t(Root.SwitchNoticeRemoved, { date });
 
 		const name = Replacements.get(command.name) ?? getChatInputCommandName(command);

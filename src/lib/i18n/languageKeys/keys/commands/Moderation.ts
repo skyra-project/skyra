@@ -85,7 +85,7 @@ export const GuildBansEmpty = T('errors:guildBansEmpty');
 export const GuildBansNotFound = T('errors:guildBansNotFound');
 export const GuildMemberNotVoicechannel = T('errors:guildMemberNotVoicechannel');
 export const ModerationFailed = FT<{ users: string; count: number }>('commands/moderation:moderationFailed');
-export const ModerationDmFooter = T('commands/moderation:moderationDmFooter');
+export const ModerationDmCommandFooter = T('commands/moderation:moderationDmCommandFooter');
 export const ModerationDmDescription = FT<{ guild: string; title: string; reason: string | null; duration: number | null }>(
 	'commands/moderation:moderationDmDescription'
 );
@@ -240,6 +240,9 @@ export const OptionsSlowmodeChannel = 'commands/moderation:optionsSlowmodeChanne
 export const ChatInputDehoist = 'commands/moderation:chatInputDehoist';
 export const ChatInputModerationDm = 'commands/moderation:chatInputModerationDm';
 export const OptionsModerationDmEnabled = 'commands/moderation:optionsModerationDmEnabled';
+export const SlowmodeAuditLog = FT<{ user: string }>('commands/moderation:slowmodeAuditLog');
+export const SlowmodeChannelReset = FT<{ channel: string }>('commands/moderation:slowmodeChannelReset');
+export const SlowmodeChannelSet = FT<{ channel: string; cooldown: number }>('commands/moderation:slowmodeChannelSet');
 export const SlowmodeInvalidChannel = T('commands/moderation:slowmodeInvalidChannel');
 export const SlowmodeNotManageable = FT<{ channel: string }>('commands/moderation:slowmodeNotManageable');
 export const SlowmodeMissingPermissions = FT<{ channel: string }>('commands/moderation:slowmodeMissingPermissions');
@@ -261,4 +264,5 @@ export const PruneFilterLinks = T('commands/moderation:pruneFilterLinks');
 export const PruneFilterSkyra = T('commands/moderation:pruneFilterSkyra');
 export const PruneBeforeAndAfter = T('commands/moderation:pruneBeforeAndAfter');
 export const PruneInvalidMessage = T('commands/moderation:pruneInvalidMessage');
+export const PruneMessageNotFound = T('commands/moderation:pruneMessageNotFound');
 export const PruneOtherChannel = T('commands/moderation:pruneOtherChannel');

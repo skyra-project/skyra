@@ -12,6 +12,7 @@ mod lockdown;
 mod logs;
 mod members;
 mod moderation;
+mod names;
 mod render;
 mod roles;
 mod settings;

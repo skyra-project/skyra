@@ -24,6 +24,8 @@ use crate::roles::Setup;
 
 /// The reasons in the audit log.
 pub const REACTION: &str = "Reaction role";
+/// In Discord's audit log.
+pub const NEW_NAME: &str = "The name of a new member was hard to type or moved them up";
 pub const FIRST_ROLE: &str = "First role of new members";
 pub const PUBLIC_ROLE: &str = "Public role, by the member with /roles";
 pub const ONE_OF_SET: &str = "Members can only have one role of this set";

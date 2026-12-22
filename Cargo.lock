@@ -31,6 +31,8 @@ dependencies = [
  "twilight-http",
  "twilight-model",
  "twilight-util",
+ "unicode-normalization",
+ "word-match",
 ]
 
 [[package]]

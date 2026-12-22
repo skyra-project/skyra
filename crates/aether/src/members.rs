@@ -3,10 +3,11 @@
 use std::{sync::Arc, time::Duration};
 
 use aether_db::GuildSettings;
+use twilight_http::request::AuditLogReason;
 use twilight_model::{
 	gateway::payload::incoming::MemberAdd,
 	guild::{
-		Permissions,
+		Member, Permissions,
 		audit_log::{AuditLogChange, AuditLogEntry},
 	},
 	id::{
@@ -15,7 +16,7 @@ use twilight_model::{
 	},
 };
 
-use crate::{bot::Bot, moderation::ModerationError, render::roles as render};
+use crate::{bot::Bot, moderation::ModerationError, names, render::roles as render};
 
 type GuildId = Id<GuildMarker>;
 type RoleId = Id<RoleMarker>;
@@ -31,6 +32,13 @@ impl Bot {
 		self.keep_trying(guild, "could not continue the punishments of a member", move |bot| async move {
 			bot.welcome_back(guild, user).await
 		});
+		if !is_bot && self.settings.cached(guild).is_none_or(|settings| new_name(&settings, &event.member).is_some()) {
+			let member = event.member.clone();
+			self.keep_trying(guild, "could not change the name of a new member", move |bot| {
+				let member = member.clone();
+				async move { bot.rename(guild, &member).await }
+			});
+		}
 		let has_first_role = |settings: &GuildSettings| first_role(settings, is_bot).is_some();
 		if self.settings.cached(guild).is_none_or(|settings| has_first_role(&settings)) {
 			self.keep_trying(guild, "could not give the first role", move |bot| async move {
@@ -64,6 +72,23 @@ impl Bot {
 				tokio::time::sleep(Duration::from_secs(wait)).await;
 			}
 		});
+	}
+
+	/// Gives a new member a nickname if the server does not want their name.
+	async fn rename(&self, guild: GuildId, member: &Member) -> Result<()> {
+		let settings = self.settings.get(guild).await?;
+		if new_name(&settings, member).is_none() || !self.has_permission(guild, Permissions::MANAGE_NICKNAMES) {
+			return Ok(());
+		}
+		let user = member.user.id;
+		let _lock = self.targets.lock(guild, user).await;
+		// A moderator may have been faster.
+		let Some(member) = self.member(guild, user).await? else { return Ok(()) };
+		if let Some(name) = new_name(&settings, &member) {
+			let request = self.http.update_guild_member(guild, user).nick(Some(&name));
+			request.reason(render::NEW_NAME).await?;
+		}
+		Ok(())
 	}
 
 	async fn give_first_role(&self, guild: GuildId, user: UserId, is_bot: bool) -> Result<()> {
@@ -128,6 +153,17 @@ impl Bot {
 		}
 		Ok(())
 	}
+}
+
+/// The nickname that a new member needs. One that somebody chose stays.
+fn new_name(settings: &GuildSettings, member: &Member) -> Option<String> {
+	if member.nick.is_some() {
+		return None;
+	}
+	let shown = names::shown(member);
+	let cleaned = settings.names_clean.then(|| names::clean(shown, &member.user.name)).flatten();
+	let lowered = settings.names_dehoist.then(|| names::lower(cleaned.as_deref().unwrap_or(shown))).flatten();
+	lowered.or(cleaned)
 }
 
 /// The role that new members get.

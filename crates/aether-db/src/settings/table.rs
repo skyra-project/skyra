@@ -136,6 +136,8 @@ settings! {
 	messages_moderation_reason_display: bool = true => "messages.moderation-reason-display", Boolean;
 	messages_moderation_message_display: bool = true => "messages.moderation-message-display", Boolean;
 	messages_moderator_name_display: bool = true => "messages.moderator-name-display", Boolean;
+	names_clean: bool => "names.clean", Boolean;
+	names_dehoist: bool => "names.dehoist", Boolean;
 	sticky_roles: List<StickyRoles> => "sticky-roles", Structured;
 	reaction_roles: List<ReactionRole> => "reaction-roles", Structured;
 	roles_admin: List<RoleId> => "roles.admin", Role;

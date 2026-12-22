@@ -147,7 +147,7 @@ pub fn is_channel_of(kind: Kind, channel: ChannelType) -> bool {
 
 /// Checks the entries that the setting does not have yet. Those it has may be
 /// about a channel or role that was deleted, and must not block other changes.
-/// A value of the wrong type is left to [`Key`].
+/// A value of the wrong type, or one that is too long, is left to [`Key`].
 fn check(
 	key: &'static Key,
 	current: &Value,
@@ -160,7 +160,9 @@ fn check(
 	};
 	let known = known.iter().collect::<HashSet<_>>();
 	let mut added = entries.iter().filter(|entry| !known.contains(entry));
-	added.try_for_each(|entry| entry.as_str().map_or(Ok(()), &check)).map_err(|problem| InvalidValue { key, problem })
+	added
+		.try_for_each(|entry| entry.as_str().filter(|text| key.check_length(text).is_ok()).map_or(Ok(()), &check))
+		.map_err(|problem| InvalidValue { key, problem })
 }
 
 fn check_word_entry(text: &str) -> Result<(), Problem> {

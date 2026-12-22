@@ -6,21 +6,23 @@
 //!
 //! - In lower case, as v6 only knows some of the capitals of other scripts.
 //! - With more look-alike letters, for words of three Latin letters or more.
-//! - For ranges of other scripts such as `[а-я]`, only what has a letter of
-//!   another script. With look-alikes, that range has most of the Latin letters.
+//! - For ranges of other scripts such as `[а-я]`, only what has a letter of the
+//!   range. With look-alikes, it has most of the Latin letters, and letters of
+//!   any script look like those.
 //!
 //! The matcher sees most emojis as two letters or more. In a group such as
 //! `[😀😁]`, one of them would match many other emojis, so those words become one
 //! word for each emoji.
 
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	ops::{Range, RangeInclusive},
 	sync::LazyLock,
+	time::{Duration, Instant},
 };
 
 use regex::Regex;
-use word_match::{BudgetExceeded, DEFAULT_BUDGET, Mode, WordErrorCode, WordSet, fold_confusables};
+use word_match::{BudgetExceeded, DEFAULT_BUDGET, Mode, WordErrorCode, WordMatch, WordSet, fold_confusables};
 
 use crate::filters::EMOJI;
 
@@ -31,6 +33,11 @@ const FOUND: usize = 25;
 /// How many letters are too few to look for more look-alikes. They would be in
 /// many words of other scripts.
 const SHORT: usize = 2;
+/// How long looking for more may take, once the budget of one search is spent.
+/// A debug build takes many times as long.
+const LONGEST: Duration = Duration::from_millis(if cfg!(debug_assertions) { 1000 } else { 30 });
+/// The length of the pieces of a text that takes too long as a whole.
+const PIECE: usize = 256;
 /// The end of the usual Latin letters.
 const LAST_LATIN: char = '\u{24F}';
 
@@ -38,7 +45,8 @@ const LAST_LATIN: char = '\u{24F}';
 pub enum WordProblem {
 	/// It has nothing to look for, such as `**`, or would find every space.
 	Empty,
-	/// It has a range such as `[z-a]` or `[😀-😁]`.
+	/// It has a range such as `[z-a]` or `[😀-😁]`. v6 made `[a-R]` of `[а-я]`,
+	/// and nothing says what it was.
 	Range,
 }
 
@@ -53,7 +61,7 @@ pub fn check_word(word: &str) -> Result<(), WordProblem> {
 	if is_reversed || readings(word).is_none() {
 		return Err(WordProblem::Range);
 	}
-	let is_unused = words.words.size() == 0 && words.ranges.size() == 0;
+	let is_unused = words.words.size() == 0 && words.ranges.iter().all(|ranges| ranges.words.size() == 0);
 	let finds_spaces = words.find("  \u{A0} ").is_ok_and(|found| !found.is_empty());
 	if is_unused || finds_spaces { Err(WordProblem::Empty) } else { Ok(()) }
 }
@@ -62,7 +70,7 @@ pub fn check_word(word: &str) -> Result<(), WordProblem> {
 /// v6 saved it as `KoT`.
 pub fn is_same_word(a: &str, b: &str) -> bool {
 	let key = |word: &str| fold_v6(&word.to_lowercase()).to_lowercase();
-	// v6 made `[a-R]` of `[а-я]`, which blocks nothing.
+	// The `[a-R]` that v6 made of `[а-я]` blocks nothing.
 	key(a) == key(b) && readings(a).is_some() == readings(b).is_some()
 }
 
@@ -71,24 +79,36 @@ pub fn is_same_word(a: &str, b: &str) -> bool {
 pub(crate) struct Words {
 	/// As v6 has them.
 	words: WordSet,
-	/// Those with ranges of other scripts, with the look-alikes of each range.
-	ranges: WordSet,
-	/// The letters of those ranges.
+	/// Those with ranges of other scripts, by script, so that those of one do not
+	/// get in the way of another.
+	ranges: Vec<RangeWords>,
+}
+
+/// Words with ranges of one script, with the look-alikes of each range.
+#[derive(Debug)]
+struct RangeWords {
+	words: WordSet,
+	/// The ranges of each word.
+	own: Vec<Vec<RangeInclusive<char>>>,
+	/// The letters that a part of a text needs one of to be read, in order.
 	letters: Vec<RangeInclusive<char>>,
 }
 
 impl Words {
 	/// Leaves out the words that cannot be used, which older settings may have.
 	pub fn compile<'a>(list: impl Iterator<Item = &'a str>) -> Self {
-		let (mut words, mut ranges, mut letters) = (Vec::new(), Vec::new(), Vec::new());
+		let mut words = Vec::new();
+		let mut ranges = BTreeMap::<Vec<u32>, Vec<Spread>>::new();
 		for word in list.filter_map(readings).flatten() {
 			let old = fold_v6(&word);
 			if let Some(spread) = spread(&word) {
 				// v6 makes Latin letters of such a range. Then only a letter next to
 				// it can keep it from matching English.
-				let is_safe = spread.is_kept || has_other_letter(&spread.around);
-				ranges.push(spread.word);
-				letters.extend(spread.ranges);
+				let is_safe = spread.is_kept || has_other_letter(&fold_v6(&spread.around));
+				ranges
+					.entry(spread.ranges.iter().map(|range| script(*range.end())).collect())
+					.or_default()
+					.push(spread);
 				if !is_safe {
 					continue;
 				}
@@ -97,28 +117,20 @@ impl Words {
 				words.push(old);
 			}
 		}
-		let compile = |words| WordSet::compile::<Vec<String>>(words, Mode::Folded, DEFAULT_BUDGET).set;
-		letters.sort_unstable_by_key(|range| *range.start());
-		letters.dedup_by(|next, previous| {
-			let is_shared = next.start() <= previous.end();
-			if is_shared {
-				*previous = *previous.start()..=*previous.end().max(next.end());
-			}
-			is_shared
-		});
-		Self { words: compile(words), ranges: compile(ranges), letters }
+		Self { words: compile(words), ranges: ranges.into_values().map(RangeWords::new).collect() }
 	}
 
 	/// Where the words are, in order and without overlaps.
 	pub fn find(&self, text: &str) -> Result<Vec<Range<usize>>, BudgetExceeded> {
+		let mut search = Search { started: Instant::now(), is_cut: false, found: Vec::new() };
 		let old = Reading::new(text, |letter, output| push_v6(output, letter));
-		let mut found = old.find(&self.words, FOUND)?.map(|found| old.origin(found)).collect::<Vec<_>>();
-		if text.is_ascii() {
-			return Ok(found);
+		search.run(&old, &self.words, FOUND, |_| true);
+		if !text.is_ascii() {
+			self.find_more(text, &old, &mut search);
 		}
-		let more = self.find_more(text, &old, &mut found);
-		if found.is_empty() {
-			more?;
+		let Search { is_cut, mut found, .. } = search;
+		if is_cut && found.is_empty() {
+			return Err(BudgetExceeded);
 		}
 
 		found.sort_unstable_by_key(|found| (found.start, found.end));
@@ -134,11 +146,11 @@ impl Words {
 	}
 
 	/// What v6 does not find.
-	fn find_more(&self, text: &str, old: &Reading, found: &mut Vec<Range<usize>>) -> Result<(), BudgetExceeded> {
+	fn find_more(&self, text: &str, old: &Reading, search: &mut Search) {
 		let lower =
 			Reading::new(text, |letter, output| letter.to_lowercase().for_each(|letter| push_v6(output, letter)));
 		if lower.text.to_lowercase() != old.text.to_lowercase() {
-			found.extend(lower.find(&self.words, FOUND)?.map(|found| lower.origin(found)));
+			search.run(&lower, &self.words, FOUND, |_| true);
 		}
 
 		let more = Reading::new(text, |letter, output| {
@@ -151,40 +163,136 @@ impl Words {
 			}
 		});
 		if more.text != lower.text {
-			let is_long = |found: &Range<usize>| {
-				let found = &more.text[found.clone()];
+			let is_long = |found: &WordMatch| {
+				let found = &more.text[found.start as usize..found.end as usize];
 				found.is_ascii() && found.bytes().filter(u8::is_ascii_alphanumeric).count() > SHORT
 			};
 			// Short ones do not count, but must not hide the others.
-			let long = more.find(&self.words, 10 * FOUND)?.filter(is_long);
-			found.extend(long.map(|found| more.origin(found)));
+			search.run(&more, &self.words, 10 * FOUND, is_long);
 		}
 
-		if self.ranges.size() > 0 {
-			let mut other = Reading::default();
-			for part in text.split_inclusive(char::is_whitespace) {
-				let is_other = self.has_other_letter(part);
-				for letter in part.chars() {
-					other.push(letter, |letter, output| {
-						if is_other || !letter.is_alphanumeric() {
-							letter.to_lowercase().for_each(|letter| push_v6(output, letter));
-						} else {
-							// It is no word, and no gap in one.
-							output.push('_');
-						}
-					});
-				}
+		for ranges in &self.ranges {
+			ranges.find(text, search);
+		}
+	}
+}
+
+fn compile(words: impl IntoIterator<Item = impl AsRef<str>>) -> WordSet {
+	WordSet::compile(words, Mode::Folded, DEFAULT_BUDGET).set
+}
+
+impl RangeWords {
+	fn new(words: Vec<Spread>) -> Self {
+		let around =
+			words.iter().flat_map(|word| word.around.chars().chain(word.single.chars())).map(|letter| letter..=letter);
+		let around = around.filter(|letter| has_other_letter(letter.start().encode_utf8(&mut [0; 4])));
+		let mut letters = words.iter().flat_map(|word| word.ranges.iter().cloned()).chain(around).collect::<Vec<_>>();
+		letters.sort_unstable_by_key(|range| *range.start());
+		letters.dedup_by(|next, previous| {
+			let is_shared = next.start() <= previous.end();
+			if is_shared {
+				*previous = *previous.start()..=*previous.end().max(next.end());
 			}
-			found.extend(other.find(&self.ranges, FOUND)?.map(|found| other.origin(found)));
-		}
-		Ok(())
+			is_shared
+		});
+		let set = compile(words.iter().map(|word| &word.word));
+		Self { words: set, own: words.into_iter().map(|word| word.ranges).collect(), letters }
 	}
 
-	/// Whether it has a letter that is not Latin, or one of the ranges.
-	fn has_other_letter(&self, text: &str) -> bool {
-		let is_in_range = |letter: char| self.letters.iter().any(|range| range.contains(&letter));
-		has_other_letter(text) || text.chars().any(|letter| !letter.is_ascii() && is_in_range(letter))
+	fn find(&self, text: &str, search: &mut Search) {
+		if !has_letter(text, &self.letters) {
+			return;
+		}
+		let mut reading = Reading::default();
+		for part in text.split_inclusive(char::is_whitespace) {
+			let is_read = has_letter(part, &self.letters);
+			for letter in part.chars() {
+				reading.push(letter, |letter, output| match letter {
+					_ if is_read => letter.to_lowercase().for_each(|letter| push_v6(output, letter)),
+					// It is no word, and no gap in one.
+					_ if letter.is_alphanumeric() => output.push('_'),
+					_ => output.push(if letter.is_ascii() { letter } else { ' ' }),
+				});
+			}
+		}
+		// The rest of a part can be of another script.
+		let is_own = |found: &WordMatch| {
+			let origin = reading.origin(found.start as usize..found.end as usize);
+			has_letter(&text[origin], &self.own[found.word_index as usize])
+		};
+		search.run(&reading, &self.words, 10 * FOUND, is_own);
 	}
+}
+
+/// Whether a text has a letter of the ranges, or a capital of one.
+fn has_letter(text: &str, ranges: &[RangeInclusive<char>]) -> bool {
+	let mut letters = text.chars().flat_map(|letter| std::iter::once(letter).chain(letter.to_lowercase()));
+	letters.any(|letter| !letter.is_ascii() && ranges.iter().any(|range| range.contains(&letter)))
+}
+
+/// A number for the script of a letter. Large ones have one for each part.
+fn script(letter: char) -> u32 {
+	let code = match letter {
+		'\u{3400}'..='\u{9FFF}' => 0x3400,
+		'\u{AC00}'..='\u{D7FF}' => 0xAC00,
+		_ => u32::from(letter),
+	};
+	code >> 7
+}
+
+/// What is found in the readings of a text.
+struct Search {
+	started: Instant,
+	/// Whether something may be left to find.
+	is_cut: bool,
+	found: Vec<Range<usize>>,
+}
+
+impl Search {
+	fn run(&mut self, reading: &Reading, words: &WordSet, limit: usize, is_wanted: impl Fn(&WordMatch) -> bool) {
+		if words.size() == 0 {
+			return;
+		}
+		let mut add = |start: usize, found: Vec<WordMatch>| {
+			let found = found.into_iter().map(|found| WordMatch {
+				start: found.start + start as u32,
+				end: found.end + start as u32,
+				..found
+			});
+			let found = found.filter(&is_wanted);
+			self.found.extend(found.map(|found| reading.origin(found.start as usize..found.end as usize)));
+		};
+		if !self.is_cut {
+			if let Ok(found) = words.find_all(&reading.text, limit) {
+				self.is_cut = self.started.elapsed() > LONGEST;
+				return add(0, found);
+			}
+			self.is_cut = true;
+		}
+		// A word that goes on in the next piece is not found, but one piece cannot
+		// take the time of the others.
+		let mut start = 0;
+		while start < reading.text.len() && self.started.elapsed() < LONGEST {
+			let end = piece_end(&reading.text, start);
+			if let Ok(found) = words.find_all(&reading.text[start..end], limit) {
+				add(start, found);
+			}
+			start = end;
+		}
+	}
+}
+
+/// Where a piece of a text can end without a new border of a word.
+fn piece_end(text: &str, start: usize) -> usize {
+	let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+	let least = text.ceil_char_boundary(start + PIECE);
+	let rest = || text[least..].char_indices();
+	let space = rest().take_while(|(index, _)| *index < PIECE).find(|(_, letter)| letter.is_whitespace());
+	let end = space.or_else(|| {
+		let mut previous = true;
+		rest().find(|(_, letter)| !std::mem::replace(&mut previous, is_word(*letter)) && !previous)
+	});
+	end.map_or(text.len(), |(index, _)| least + index)
 }
 
 /// A text with some of its letters replaced.
@@ -209,11 +317,6 @@ impl Reading {
 		self.length += letter.len_utf8() as u32;
 		replace(letter, &mut self.text);
 		self.origins.resize(self.text.len(), (start, self.length));
-	}
-
-	fn find(&self, words: &WordSet, limit: usize) -> Result<impl Iterator<Item = Range<usize>>, BudgetExceeded> {
-		let found = words.find_all(&self.text, limit)?.into_iter();
-		Ok(found.map(|found| found.start as usize..found.end as usize))
 	}
 
 	/// Where something is in the original text.
@@ -271,8 +374,7 @@ fn has_other_letter(text: &str) -> bool {
 	OTHER.is_match(text)
 }
 
-/// The words to look for instead of one, or `None` if it cannot be used. An
-/// older `[z-a]` means `[a-z]`.
+/// The words to look for instead of one, or `None` if it cannot be used.
 fn readings(word: &str) -> Option<Vec<String>> {
 	if is_empty(word) {
 		return None;
@@ -286,12 +388,10 @@ fn readings(word: &str) -> Option<Vec<String>> {
 		let mut index = 0;
 		while let Some(&part) = group.get(index) {
 			if let Some(&[start, "-", end]) = group.get(index..index + 3) {
-				// v6 made `[a-R]` of `[а-я]`, and nothing says what it was.
-				let is_unclear = start > end && kind(start) != kind(end);
-				if is_emoji(start) || is_emoji(end) || is_unclear {
+				if is_emoji(start) || is_emoji(end) || start > end {
 					return None;
 				}
-				letters.extend([start.min(end), "-", start.max(end)]);
+				letters.extend([start, "-", end]);
 				index += 3;
 				continue;
 			}
@@ -317,18 +417,14 @@ fn readings(word: &str) -> Option<Vec<String>> {
 	Some(readings.into_iter().map(|reading| reading + rest).collect())
 }
 
-/// Whether it is a digit, a small letter, a capital or something else.
-fn kind(part: &str) -> [bool; 3] {
-	[u8::is_ascii_digit, u8::is_ascii_lowercase, u8::is_ascii_uppercase]
-		.map(|is_it| part.bytes().all(|byte| is_it(&byte)))
-}
-
 /// A word with ranges of other scripts.
 struct Spread {
 	/// With the Latin letters that look like each letter of the ranges.
 	word: String,
 	/// What is not in a group.
 	around: String,
+	/// What is in a group, but not in a range.
+	single: String,
 	ranges: Vec<RangeInclusive<char>>,
 	/// v6 leaves the ranges as they are.
 	is_kept: bool,
@@ -336,13 +432,13 @@ struct Spread {
 
 /// `None` if the word has no range of another script.
 fn spread(word: &str) -> Option<Spread> {
-	let (mut output, mut around, mut ranges) = (String::new(), String::new(), Vec::new());
+	let (mut output, mut around, mut single, mut ranges) = (String::new(), String::new(), String::new(), Vec::new());
 	let mut is_kept = true;
 	let is_look_alike = |letter: char| fold_v6(letter.encode_utf8(&mut [0; 4])) != letter.to_string();
 	let mut rest = word;
 	while let Some((before, group, after)) = split_group(rest) {
 		output += &fold_v6(before);
-		around += &fold_v6(before);
+		around += before;
 		// First what cannot be next to a hyphen.
 		let (mut hyphen, mut in_order, mut letters) = ("", String::new(), String::new());
 		let mut group = group.chars();
@@ -363,6 +459,7 @@ fn spread(word: &str) -> Option<Spread> {
 			} else if start == '-' {
 				hyphen = "-";
 			} else {
+				single.push(start);
 				push_v6(&mut letters, start);
 			}
 		}
@@ -373,8 +470,8 @@ fn spread(word: &str) -> Option<Spread> {
 		rest = after;
 	}
 	output += &fold_v6(rest);
-	around += &fold_v6(rest);
-	(!ranges.is_empty()).then_some(Spread { word: output, around, ranges, is_kept })
+	around += rest;
+	(!ranges.is_empty()).then_some(Spread { word: output, around, single, ranges, is_kept })
 }
 
 /// Whether it would match every message, or every one with a space.
@@ -455,6 +552,9 @@ fn finds_more_than_v6() {
 	] {
 		assert!(!finds(word, text), "{word} is not in {text}");
 	}
+	for word in ["[z-a]", "*[р-с]*", "*[p-c]*", "x[9-7]"] {
+		assert!(check_word(word).is_ok() == (word == "*[р-с]*") && !finds(word, "hello everyone x8 b"), "{word}");
+	}
 	// One that cannot be used does not take others with it.
 	let words = Words::compile(["*[a-R]*", "**", "bad"].into_iter());
 	assert_eq!(words.find("é bad bad"), Ok(vec![3..6, 7..10]));
@@ -462,4 +562,67 @@ fn finds_more_than_v6() {
 	assert_eq!(check_word("*[я-а]*"), Err(WordProblem::Range));
 	assert!(finds("*[y-э]*", "hey") && !finds("*[y-э]*", "café"));
 	assert!(is_same_word("KoT", "кот") && !is_same_word("*[a-R]*", "*[а-я]*"));
+}
+
+#[test]
+fn ranges_only_find_their_own_script() {
+	let ranges = [
+		("*[ا-ي]*", "ar"),
+		("*[א-ת]*", "he"),
+		("*[а-я]*", "ru uk"),
+		("*[а-яґєії]*", "ru uk"),
+		("*[а-я][а-я]*", "ru uk"),
+		("*[अ-ह]*", "hi"),
+		("*[ก-ฮ]*", "th"),
+		("*[가-힣]*", "ko"),
+		("*[一-龥]*", "zh ja"),
+		("*[α-ω]*", "el"),
+		("*[ぁ-ゖ]*", "ja"),
+	];
+	let texts = [
+		("ar", "مرحبا بالجميع، كيف حالكم اليوم؟ السعر ١٥ €"),
+		("he", "שלום לכולם, מה שלומכם היום? זה עולה 15 ₪"),
+		("ru", "Привет всем, как дела? Билет стоит 15 ₽ ❤️"),
+		("uk", "Привіт усім, як справи? Їжа коштує 15 ₴ 🎉"),
+		("hi", "सभी को नमस्ते, आप कैसे हैं? इसकी कीमत ₹15 है।"),
+		("th", "สวัสดีทุกคน วันนี้เป็นอย่างไรบ้าง ราคา 15 ฿"),
+		("ko", "여러분 안녕하세요, 오늘 어때요? 가격은 ₩15 입니다."),
+		("zh", "大家好,今天怎么样?票价是¥15。"),
+		("ja", "みなさんこんにちは、今日はどうですか?チケットは15円です。"),
+		("el", "Γεια σε όλους, τι κάνετε; Κοστίζει 15 €"),
+		("hy", "Բարև բոլորին, ինչպես եք այսօր։ Գինը 15 ֏ է"),
+		("ka", "გამარჯობა ყველას, როგორ ხართ დღეს? ფასი 15 ₾"),
+		("vi", "Chào mọi người, hôm nay thế nào? Giá là 15 ₫"),
+		(
+			"en",
+			"The café ticket is €15, £12 or $20 – I love you ❤️ ❌ wrong answer ✅ ™ ½ № ℹ️ 🅰️ Ⓜ️ 🇫🇷 ¯\\_(ツ)_/¯ ♂ → ∞",
+		),
+	];
+	let all = Words::compile(ranges.iter().map(|(word, _)| *word));
+	for (language, text) in texts {
+		for (word, languages) in ranges {
+			assert_eq!(finds(word, text), languages.contains(language), "{word} in {text}");
+			let mixed = format!("{text} iPhone15{}", text.split(' ').next().unwrap());
+			assert_eq!(finds(word, &mixed), languages.contains(language), "{word} in {mixed}");
+		}
+		let is_found = ranges.iter().any(|(_, languages)| languages.contains(language));
+		assert_eq!(!all.find(text).unwrap().is_empty(), is_found, "{text}");
+	}
+	let words = ["*[一-龥]*", "*[а-в]*", "*пид[а-я]р*", "*[ก-ฮ]*"];
+	let find = |text| Words::compile(words.into_iter()).find(text).unwrap();
+	assert_eq!(find("this is a пидoр ok"), [10..19]);
+}
+
+#[test]
+fn keeps_what_it_found_when_it_takes_too_long() {
+	let letter = |index: u32| char::from_u32(0x430 + index % 32).unwrap();
+	let list = (0..500).map(|index| String::from_iter(['ж', letter(index), letter(index / 32), 'ю']));
+	let list = list.chain(["жлоб".to_owned()]).collect::<Vec<_>>();
+	let words = Words::compile(list.iter().map(|word| &**word));
+	let dots = ".".repeat(3900);
+	for text in [format!("жлоб ж{dots}"), format!("ж{dots} жлоб")] {
+		assert_eq!(words.words.find_all(&fold_v6(&text), FOUND), Err(BudgetExceeded));
+		let found = words.find(&text).unwrap();
+		assert_eq!(found.iter().map(|found| &text[found.clone()]).collect::<Vec<_>>(), ["жлоб"]);
+	}
 }

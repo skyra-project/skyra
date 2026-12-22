@@ -3,6 +3,7 @@
 
 use std::{
 	collections::{HashMap, HashSet},
+	pin::pin,
 	sync::{
 		Arc,
 		atomic::{AtomicBool, Ordering},
@@ -317,14 +318,6 @@ impl Bot {
 		}
 		let mut infractions = report.infractions;
 		let invites = Automod::pending_invites(&settings, &view);
-		// A message that is deleted anyway must not wait for Discord for long.
-		let is_deleted = infractions.iter().any(|infraction| infraction.soft.contains(SoftAction::DELETE));
-		let longest = if is_deleted { SECOND } else { LONGEST_LOOKUP };
-		let is_blocked = timeout(longest, self.has_blocked_invite(guild, &settings, &invites)).await;
-		if is_blocked.unwrap_or(false) {
-			infractions.extend(self.automod.check_invites(guild, &settings, &view, now()));
-		}
-
 		let scene = Scene {
 			guild,
 			channel: message.channel_id,
@@ -334,6 +327,19 @@ impl Bot {
 			content: if content.is_empty() { view.embed.unwrap_or_default() } else { content },
 			reaction: None,
 		};
+		// What is already known is punished together. Asking Discord can take
+		// long, and what the other filters found must not wait for it.
+		let mut lookup = pin!(timeout(LONGEST_LOOKUP, self.has_blocked_invite(guild, &settings, &invites)));
+		let is_deleted = infractions.iter().any(|infraction| infraction.soft.contains(SoftAction::DELETE));
+		let mut is_blocked = timeout(if is_deleted { StdDuration::ZERO } else { SECOND }, &mut lookup).await.ok();
+		if is_blocked.is_none() {
+			self.punish(&settings, scene, &infractions).await;
+			infractions.clear();
+			is_blocked = Some(lookup.await);
+		}
+		if let Some(Ok(true)) = is_blocked {
+			infractions.extend(self.automod.check_invites(guild, &settings, &view, now()));
+		}
 		self.punish(&settings, scene, &infractions).await;
 	}
 

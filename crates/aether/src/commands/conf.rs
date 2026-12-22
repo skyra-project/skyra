@@ -109,7 +109,8 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 /// Whether two words of a list block the same, as older lists have `KoT` for
 /// `кот`.
 fn is_same(key: &Key, a: &Value, b: &Value) -> bool {
-	key.kind == Kind::Word && a.as_str().zip(b.as_str()).is_some_and(|(a, b)| is_same_word(a, b))
+	let is_same = |(a, b)| key.check_length(b).is_ok() && is_same_word(a, b);
+	key.kind == Kind::Word && a.as_str().zip(b.as_str()).is_some_and(is_same)
 }
 
 /// Shows one setting, those whose names start the same, or every one that was

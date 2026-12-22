@@ -204,10 +204,12 @@ impl Key {
 		if !is_valid {
 			return Err(Problem::Type { value: value.clone() });
 		}
-		match (self.kind.maximum_length(), value.as_str()) {
-			(Some(maximum), Some(value)) if value.chars().count() > maximum => {
-				Err(Problem::Length { value: value.to_owned(), maximum })
-			}
+		value.as_str().map_or(Ok(()), |text| self.check_length(text))
+	}
+
+	pub fn check_length(&self, text: &str) -> Result<(), Problem> {
+		match self.kind.maximum_length() {
+			Some(maximum) if text.chars().count() > maximum => Err(Problem::Length { value: text.to_owned(), maximum }),
 			_ => Ok(()),
 		}
 	}

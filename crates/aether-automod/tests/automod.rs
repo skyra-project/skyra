@@ -230,12 +230,12 @@ fn text_filters() {
 
 	let settings = GuildSettings {
 		selfmod_filter_enabled: true,
-		selfmod_filter_raw: strings(&["bad", "**", "* *", "x[9-7a-c]"]),
+		selfmod_filter_raw: strings(&["bad", "**", "* *", "y[9-7]", "x[7-9a-c]"]),
 		..GuildSettings::default()
 	};
 	assert_eq!(flagged(&settings, "! !"), []);
 	assert_eq!(flagged(&settings, "x8 xb"), [Filter::Words]);
-	assert_eq!(flagged(&settings, "x6"), []);
+	assert_eq!(flagged(&settings, "x6 y8"), []);
 	let settings = GuildSettings {
 		selfmod_filter_raw: strings(&["[😀😁]", "[a-😀]", "a[b😀]c", "[❤️🇫🇷👍🏽]"]),
 		..settings

@@ -8,7 +8,6 @@ use aether_automod::Automod;
 use aether_db::{Database, GuildSettings, SettingsStore};
 use aether_store::{Guild, Retention, Store};
 use parking_lot::Mutex;
-use time::OffsetDateTime;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use twilight_gateway::{Event, EventTypeFlags, MessageSender};
@@ -132,11 +131,9 @@ impl Bot {
 			Event::InteractionCreate(event) => self.interact(event),
 			Event::MemberAdd(event) => {
 				let (bot, guild, user) = (Arc::clone(self), event.guild_id, event.member.user.id);
-				let now = OffsetDateTime::now_utc().unix_timestamp();
-				let is_timed_out = event.member.communication_disabled_until.is_some_and(|until| until.as_secs() > now);
 				tokio::spawn(async move {
 					for wait in [5, 60, 600, 0] {
-						let Err(error) = bot.welcome_back(guild, user, is_timed_out).await else { return };
+						let Err(error) = bot.welcome_back(guild, user).await else { return };
 						tracing::warn!(%guild, %error, "could not continue the punishments of a member");
 						if !error.is_outage() {
 							return;

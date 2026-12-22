@@ -5,6 +5,7 @@ mod cases;
 mod ids;
 mod schedule;
 pub mod settings;
+mod unfinished;
 mod users;
 
 pub use cases::{Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, CreatedCase, MAXIMUM_TIMEOUT, NewCase};
@@ -15,6 +16,7 @@ use sqlx::{
 	migrate::{MigrateError, Migrator},
 	postgres::PgPoolOptions,
 };
+pub use unfinished::{UnfinishedAction, UnfinishedCase};
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 

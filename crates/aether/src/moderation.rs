@@ -9,7 +9,7 @@ use std::{
 
 use aether_db::{
 	Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, GuildSettings, MAXIMUM_TIMEOUT, NewCase,
-	settings::StickyRoles,
+	UnfinishedAction, UnfinishedCase, settings::StickyRoles,
 };
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -42,6 +42,9 @@ const RECENT: Duration = Duration::seconds(10);
 
 /// Marks a case that lifted something while the user was away.
 const AWAY: &str = "away";
+
+/// The nickname that a case set. Older cases lack it.
+const NEW_NAME: &str = "newName";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -99,6 +102,32 @@ impl Restriction {
 }
 
 impl Action {
+	/// The action of a case, from what [`Bot::remembered`] saved.
+	pub fn of(kind: CaseKind, lift: bool, extra_data: Option<&Value>) -> Option<Self> {
+		let text = |key| extra_data?.get(key)?.as_str();
+		let role = || text("role")?.parse().ok();
+		Some(match kind {
+			CaseKind::Ban => Self::Ban { delete_messages: Duration::ZERO },
+			CaseKind::Softban => Self::Softban { delete_messages: Duration::ZERO },
+			CaseKind::Kick => Self::Kick,
+			CaseKind::Timeout => Self::Timeout,
+			CaseKind::Warning => Self::Warning,
+			CaseKind::Mute => Self::Mute,
+			CaseKind::VoiceMute => Self::VoiceMute,
+			CaseKind::VoiceKick => Self::VoiceKick,
+			CaseKind::SetNickname => {
+				Self::Nickname(text(if lift { "oldName" } else { NEW_NAME }).map(ToOwned::to_owned))
+			}
+			CaseKind::RoleAdd => Self::RoleAdd(role()?),
+			CaseKind::RoleRemove => Self::RoleRemove(role()?),
+			CaseKind::RestrictedAttachment => Self::Restriction(Restriction::Attachment),
+			CaseKind::RestrictedEmbed => Self::Restriction(Restriction::Embed),
+			CaseKind::RestrictedEmoji => Self::Restriction(Restriction::Emoji),
+			CaseKind::RestrictedReaction => Self::Restriction(Restriction::Reaction),
+			CaseKind::RestrictedVoice => Self::Restriction(Restriction::Voice),
+		})
+	}
+
 	pub fn kind(&self) -> CaseKind {
 		match self {
 			Self::Ban { .. } => CaseKind::Ban,
@@ -197,6 +226,8 @@ pub struct Outcome {
 	pub case: Case,
 	/// Whether the direct message arrived. `None` when there was none to send.
 	pub notified: Option<bool>,
+	/// Whether there was an image that the moderation log does not have.
+	pub is_image_lost: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -221,6 +252,11 @@ pub enum ModerationError {
 	RoleAbove,
 	#[error("the action needs a duration")]
 	NoDuration,
+	#[error("the case does not end yet")]
+	NotDue,
+	#[error("Discord does not say whether it happened")]
+	Unclear(#[source] twilight_http::Error),
+	/// It is saved later.
 	#[error("it is done, but the case could not be saved")]
 	NotRecorded(#[source] aether_db::Error),
 	#[error(transparent)]
@@ -235,13 +271,17 @@ impl ModerationError {
 	/// Whether it can go away without anyone changing something.
 	pub fn is_outage(&self) -> bool {
 		match self {
-			Self::NotRecorded(_) | Self::Database(_) | Self::Unreadable(_) => true,
-			Self::Discord(error) => {
-				!matches!(error.kind(), ErrorType::Response { status, .. } if status.get() / 100 == 4)
-			}
+			Self::NotRecorded(_) | Self::Database(_) | Self::Unreadable(_) | Self::Unclear(_) => true,
+			Self::Discord(error) => !is_refusal(error),
 			_ => false,
 		}
 	}
+}
+
+/// Whether Discord answered that it did nothing. After a timeout or an error on
+/// its side, it may have done it anyway.
+fn is_refusal(error: &twilight_http::Error) -> bool {
+	matches!(error.kind(), ErrorType::Response { status, .. } if status.get() / 100 == 4)
 }
 
 type Result<T, E = ModerationError> = std::result::Result<T, E>;
@@ -274,7 +314,7 @@ pub struct Targets(Mutex<HashMap<(GuildId, UserId), Lock>>);
 type Lock = Arc<tokio::sync::Mutex<()>>;
 
 impl Targets {
-	async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
+	pub async fn lock(&self, guild: GuildId, user: UserId) -> OwnedMutexGuard<()> {
 		let lock = {
 			let mut locks = self.0.lock();
 			locks.retain(|_, lock| Arc::strong_count(lock) > 1);
@@ -288,10 +328,13 @@ impl Targets {
 struct Context {
 	/// `None` when the action does not need it, or when a lift finds nobody.
 	member: Option<Member>,
-	/// The role of a mute or a restriction.
-	role: Option<RoleId>,
-	/// The mute to lift.
-	mute: Option<Case>,
+	/// The role of the action. For restrictions also the one that the user got
+	/// before the setting changed.
+	roles: Vec<RoleId>,
+	/// The mutes to lift, newest first.
+	mutes: Vec<Case>,
+	/// The nickname to restore later.
+	old_name: Option<String>,
 }
 
 impl Bot {
@@ -302,36 +345,176 @@ impl Bot {
 		self.tasks.spawn(async move { bot.run(request).await }).await.expect("moderating does not panic")
 	}
 
-	async fn run(self: Arc<Self>, request: Request) -> Result<Outcome> {
-		let _lock = self.targets.lock(request.guild, request.user).await;
+	async fn run(self: Arc<Self>, mut request: Request) -> Result<Outcome> {
+		let lock = self.targets.lock(request.guild, request.user).await;
+		self.finish_interrupted(request.guild, request.user).await?;
+		let created_at = OffsetDateTime::now_utc();
 		let context = self.prepare_action(&request).await?;
+		let mut extra_data = remembered(&request, &context);
+
+		// The schedule already remembers what ends, and saving a case is all that
+		// happens for the others.
+		let is_away = matches!(request.action, Action::Timeout | Action::VoiceMute) && context.member.is_none();
+		let is_remembered = request.ends.is_none() && request.action != Action::Warning && !is_away;
+		if is_remembered {
+			let data = UnfinishedCase {
+				moderator_id: request.moderator.unwrap_or(self.me),
+				kind: request.action.kind() as i16,
+				undo: request.lift,
+				duration: request.duration.and_then(|duration| duration.whole_milliseconds().try_into().ok()),
+				reason: request.reason.clone(),
+				extra_data: extra_data.clone(),
+			};
+			let action = UnfinishedAction { guild_id: request.guild, user_id: request.user, created_at, data };
+			self.database.begin_action(&action).await?;
+		}
 
 		let mut notified = None;
 		let mut message = None;
 		if request.action.removes() && !request.lift {
 			(notified, message) = self.notify(&request).await;
 		}
-		let extra_data = match self.act(&request, &context).await {
-			Ok(extra_data) => extra_data,
-			Err(error) => {
-				// It would tell the user about something that did not happen.
-				if let Some((channel, message)) = message {
-					_ = self.http.delete_message(channel, message).await;
-				}
-				return Err(error);
+		if !is_away && let Err(error) = self.act(&request, &context, &mut extra_data).await {
+			// It would tell the user about something that did not happen.
+			if let Some((channel, message)) = message {
+				_ = self.http.delete_message(channel, message).await;
 			}
-		};
+			// After an unclear answer it may still happen, so it is looked up again.
+			if is_remembered
+				&& !error.is_outage()
+				&& let Err(error) = self.database.forget_action(request.guild, request.user).await
+			{
+				tracing::warn!(guild = %request.guild, %error, "could not forget an action that did not happen");
+			}
+			return Err(error);
+		}
 
-		let case = self.record(&request, extra_data).await?;
+		let case = self
+			.finish(&request, &context.roles, extra_data, created_at)
+			.await
+			.map_err(|error| if is_remembered { ModerationError::NotRecorded(error) } else { error.into() })?;
 		// The case comes first: without it, the end of an action runs again.
 		if !request.action.removes() || request.lift {
 			(notified, _) = self.notify(&request).await;
 		}
-		let bot = Arc::clone(&self);
-		let announced = case.clone();
-		let username = request.username.or_else(|| context.member.map(|member| member.user.name));
-		self.tasks.spawn(async move { bot.announce(announced, username, request.evidence).await });
-		Ok(Outcome { case, notified })
+		drop(lock);
+
+		let username = request.username.take().or_else(|| context.member.map(|member| member.user.name));
+		let evidence = request.evidence.take();
+		let is_image_lost = if evidence.is_some() {
+			!self.announce(case.clone(), username, evidence).await
+		} else {
+			let (bot, announced) = (Arc::clone(&self), case.clone());
+			self.tasks.spawn(async move { bot.announce(announced, username, None).await });
+			false
+		};
+		Ok(Outcome { case, notified, is_image_lost })
+	}
+
+	/// Completes or drops what a crash or an outage interrupted. The caller
+	/// holds the lock of the user.
+	pub async fn finish_interrupted(self: &Arc<Self>, guild: GuildId, user: UserId) -> Result<()> {
+		let Some(UnfinishedAction { created_at, data, .. }) = self.database.unfinished_action(guild, user).await?
+		else {
+			return Ok(());
+		};
+		let action =
+			CaseKind::from_i16(data.kind).and_then(|kind| Action::of(kind, data.undo, data.extra_data.as_ref()));
+		let Some(action) = action else {
+			return Ok(self.database.forget_action(guild, user).await?);
+		};
+		let request = Request {
+			guild,
+			user,
+			username: None,
+			moderator: Some(data.moderator_id),
+			action,
+			lift: data.undo,
+			ends: None,
+			duration: data.duration.map(Duration::milliseconds),
+			reason: data.reason,
+			evidence: None,
+			message: DirectMessage::None,
+		};
+		let mut roles = self.roles(&request).await?;
+		// The setting may have changed since.
+		if let Some(role) = data.extra_data.as_ref().and_then(role_of) {
+			roles.retain(|other| *other != role);
+			roles.insert(0, role);
+		}
+		if !self.has_happened(&request, &roles).await? {
+			return Ok(self.database.forget_action(guild, user).await?);
+		}
+		tracing::info!(%guild, "completed an interrupted action");
+		let case = self.finish(&request, &roles, data.extra_data, created_at).await?;
+		let bot = Arc::clone(self);
+		self.tasks.spawn(async move { bot.announce(case, None, None).await });
+		Ok(())
+	}
+
+	/// Asks Discord whether an action is in effect that was not before.
+	async fn has_happened(&self, request: &Request, roles: &[RoleId]) -> Result<bool> {
+		let Request { guild, user, ref action, lift, .. } = *request;
+		if matches!(action, Action::Ban { .. } | Action::Softban { .. }) {
+			return Ok(self.is_banned(guild, user).await? != lift);
+		}
+		let Some(member) = self.member(guild, user).await? else {
+			return Ok(lift || *action == Action::Kick);
+		};
+		let holds = || roles.iter().any(|role| member.roles.contains(role));
+		Ok(match action {
+			Action::Timeout => is_timed_out(&member) != lift,
+			Action::VoiceMute => member.mute != lift,
+			Action::VoiceKick => !self.is_in_voice(guild, user).await?,
+			Action::Nickname(nickname) => member.nick == *nickname,
+			Action::RoleAdd(_) => holds() != lift,
+			Action::RoleRemove(_) => holds() == lift,
+			// The new role, or for a lift any of them.
+			Action::Restriction(_) if !lift => roles.first().is_some_and(|role| member.roles.contains(role)),
+			Action::Restriction(_) => !holds(),
+			Action::Mute => !roles.is_empty() && !holds(),
+			Action::Ban { .. } | Action::Softban { .. } | Action::Kick | Action::Warning => false,
+		})
+	}
+
+	/// `None` when the user is not in the guild.
+	pub async fn member(&self, guild: GuildId, user: UserId) -> Result<Option<Member>> {
+		match self.http.guild_member(guild, user).await {
+			Ok(response) => Ok(Some(response.model().await?)),
+			Err(error) => match ModerationError::from(error) {
+				ModerationError::NotMember => Ok(None),
+				error => Err(error),
+			},
+		}
+	}
+
+	async fn is_in_voice(&self, guild: GuildId, user: UserId) -> Result<bool> {
+		match self.http.user_voice_state(guild, user).await {
+			Ok(response) => Ok(response.model().await?.channel_id.is_some()),
+			Err(error) if error_code(&error) == Some(10_065) => Ok(false),
+			Err(error) => Err(error.into()),
+		}
+	}
+
+	/// The roles that an action gives or takes, the most important first.
+	async fn roles(&self, request: &Request) -> Result<Vec<RoleId>> {
+		let settings = self.settings.get(request.guild).await?;
+		Ok(match request.action {
+			Action::RoleAdd(role) | Action::RoleRemove(role) => vec![role],
+			Action::Mute => settings.roles_muted.into_iter().collect(),
+			Action::Restriction(restriction) => {
+				let latest =
+					self.database.latest_case(request.guild, request.user, request.action.kind(), None).await?;
+				let given = latest.filter(Case::is_open).and_then(|case| role_of(case.extra_data.as_ref()?));
+				let current = restriction.role(&settings);
+				if current.is_none() && !request.lift {
+					return Err(ModerationError::RoleNotConfigured);
+				}
+				let given = given.filter(|given| Some(*given) != current);
+				current.into_iter().chain(given).collect()
+			}
+			_ => vec![],
+		})
 	}
 
 	/// Checks everything that can be known before acting.
@@ -353,99 +536,158 @@ impl Bot {
 			return Err(ModerationError::AlreadyActive);
 		}
 
-		if let Some(id) = request.ends
-			&& !self.is_last(guild, user, action, id).await?
-		{
-			return Err(ModerationError::NotActive);
-		}
-
-		let role = match action {
-			Action::Restriction(restriction) => {
-				Some(restriction.role(&settings).ok_or(ModerationError::RoleNotConfigured)?)
-			}
-			Action::RoleAdd(role) | Action::RoleRemove(role) => Some(*role),
-			Action::Mute => settings.roles_muted,
-			_ => None,
+		let ending = match request.ends {
+			Some(id) => Some(self.ending(guild, user, action, id).await?),
+			None => None,
 		};
-		if let Some(role) = role {
-			match self.check_role(guild, role) {
-				// The roles that the mute took still have to come back.
-				Err(ModerationError::RoleNotConfigured) if *action == Action::Mute => {}
-				result => result?,
+
+		let mut roles = self.roles(request).await?;
+		let mut problem = None;
+		// Without the muted role, those that the mute took still have to come back.
+		// Of the two roles of a restriction, the one to take may be gone.
+		roles.retain(|role| match self.check_role(guild, *role) {
+			Ok(()) => true,
+			Err(error) => {
+				if !matches!((&error, action), (ModerationError::RoleNotConfigured, Action::Mute)) {
+					problem.get_or_insert(error);
+				}
+				false
+			}
+		});
+		if let Some(problem) = problem {
+			let is_current =
+				|role| matches!(action, Action::Restriction(restriction) if restriction.role(&settings) == role);
+			let is_enough = match (&problem, lift) {
+				(ModerationError::RoleNotConfigured, true) => !roles.is_empty(),
+				(_, true) => false,
+				(_, false) => !roles.is_empty() && is_current(roles.first().copied()),
+			};
+			if !is_enough {
+				return Err(problem);
 			}
 		}
 
-		let is_ban = matches!(action, Action::Ban { .. } | Action::Softban { .. });
-		if is_ban {
-			if matches!(action, Action::Ban { .. }) && !lift && self.is_banned(guild, user).await? {
+		let mut context = Context { member: None, roles, mutes: vec![], old_name: None };
+		if matches!(action, Action::Ban { .. } | Action::Softban { .. }) {
+			// A softban would lift the ban.
+			if !lift && self.is_banned(guild, user).await? {
 				return Err(ModerationError::AlreadyActive);
 			}
-			return Ok(Context { member: None, role, mute: None });
+			return Ok(context);
 		}
 		if *action == Action::Warning && lift {
-			return Ok(Context { member: None, role, mute: None });
+			return Ok(context);
 		}
 
 		let gives_back =
 			lift && matches!(action, Action::Mute | Action::Restriction(_) | Action::Timeout | Action::VoiceMute);
-		let member = match self.http.guild_member(guild, user).await {
-			Ok(response) => Some(response.model().await?),
-			Err(error) => match ModerationError::from(error) {
-				// It would apply again when they come back.
-				ModerationError::NotMember if gives_back => None,
-				error => return Err(error),
-			},
-		};
-		let mute = match action {
-			Action::Mute => self.database.latest_case(guild, user, CaseKind::Mute, None).await?.filter(Case::is_open),
+		context.member = self.member(guild, user).await?;
+		// For these, it would apply again when they come back.
+		if context.member.is_none() && !gives_back {
+			return Err(ModerationError::NotMember);
+		}
+		if *action == Action::Mute {
+			context.mutes = self.current_mutes(guild, user).await?;
+		}
+		let latest = match action {
+			Action::Timeout | Action::VoiceMute if context.member.is_none() => {
+				self.database.latest_case(guild, user, action.kind(), None).await?
+			}
 			_ => None,
 		};
 
-		let is_sticky =
-			|role| settings.sticky_roles.iter().any(|sticky| sticky.user == user && sticky.roles.contains(&role));
-		let holds = |role: RoleId| match &member {
-			// A mute may have taken the role of a restriction.
-			Some(member) => member.roles.contains(&role) || (gives_back && is_sticky(role)),
-			None => is_sticky(role),
-		};
-		let is_active = match (action, &member) {
-			(Action::Timeout, Some(member)) => member
-				.communication_disabled_until
-				.is_some_and(|until| until.as_secs() > OffsetDateTime::now_utc().unix_timestamp()),
-			(Action::VoiceMute, Some(member)) => member.mute,
-			(Action::Nickname(nickname), Some(member)) => (member.nick == *nickname) != lift,
-			(Action::RoleRemove(role), Some(_)) => !holds(*role),
-			(Action::Timeout | Action::VoiceMute, None) => {
-				let latest = self.database.latest_case(guild, user, action.kind(), None).await?;
-				latest.is_some_and(|case| {
+		let is_active = {
+			let is_sticky =
+				|role| settings.sticky_roles.iter().any(|sticky| sticky.user == user && sticky.roles.contains(&role));
+			let holds = |role: RoleId| match &context.member {
+				// A mute may have taken the role of a restriction.
+				Some(member) => member.roles.contains(&role) || (gives_back && is_sticky(role)),
+				None => is_sticky(role),
+			};
+			let holds_any = || context.roles.iter().any(|role| holds(*role));
+			match (action, &context.member) {
+				(Action::Timeout, Some(member)) => is_timed_out(member),
+				(Action::VoiceMute, Some(member)) => member.mute,
+				(Action::Nickname(nickname), Some(member)) => {
+					// Someone may have chosen another one in the meantime.
+					match ending.as_ref().and_then(|case| case.extra_data.as_ref()?.get(NEW_NAME)) {
+						Some(given) => member.nick.as_deref() == given.as_str(),
+						None => (member.nick == *nickname) != lift,
+					}
+				}
+				(Action::RoleRemove(role), Some(_)) => !holds(*role),
+				(Action::Timeout | Action::VoiceMute, None) => latest.is_some_and(|case| {
 					case.is_open()
 						&& case.expires_at().is_none_or(|end| end > OffsetDateTime::now_utc() || request.ends.is_some())
-				})
+				}),
+				(Action::Mute, _) => !context.mutes.is_empty() || holds_any(),
+				(Action::Restriction(_), _) if !lift => context.roles.first().is_some_and(|role| holds(*role)),
+				(Action::RoleAdd(_) | Action::Restriction(_), _) => holds_any(),
+				_ => lift,
 			}
-			(Action::Mute, _) => mute.is_some() || role.is_some_and(holds),
-			(Action::RoleAdd(_) | Action::Restriction(_), _) => role.is_some_and(holds),
-			_ => lift,
 		};
-		if is_active == lift {
-			Ok(Context { member, role, mute })
-		} else if lift {
-			Err(ModerationError::NotActive)
-		} else {
-			Err(ModerationError::AlreadyActive)
+		if is_active != lift {
+			return Err(if lift { ModerationError::NotActive } else { ModerationError::AlreadyActive });
 		}
+		if matches!(action, Action::Nickname(_)) && !lift {
+			let nickname = context.member.as_ref().and_then(|member| member.nick.clone());
+			context.old_name = self.lasting_name(guild, user, nickname).await?;
+		}
+		Ok(context)
 	}
 
-	/// Whether a case is what keeps the action active. A later one may last
-	/// longer.
-	async fn is_last(&self, guild: GuildId, user: UserId, action: &Action, id: i32) -> Result<bool> {
-		let case = match action.completes() {
-			Some(Completes { role, .. }) => self.database.latest_case(guild, user, action.kind(), role).await?,
-			None => None,
-		};
-		match case {
-			Some(case) if case.is_open() => Ok(case.id == id),
-			_ => Ok(self.database.case(guild, id).await?.is_some_and(|case| case.is_open())),
+	/// The case to end, if its time is over and it is what keeps the action
+	/// active. A later one may last longer.
+	async fn ending(&self, guild: GuildId, user: UserId, action: &Action, id: i32) -> Result<Case> {
+		// A moderator may have changed it since it was read.
+		let case = self.database.case(guild, id).await?.filter(Case::is_open).ok_or(ModerationError::NotActive)?;
+		if case.expires_at().is_none_or(|end| end > OffsetDateTime::now_utc()) {
+			return Err(ModerationError::NotDue);
 		}
+		if let Some(Completes { role, .. }) = action.completes()
+			&& let Some(latest) = self.database.latest_case(guild, user, action.kind(), role).await?
+			&& latest.is_open()
+			&& latest.id != id
+		{
+			return Err(ModerationError::NotActive);
+		}
+		Ok(case)
+	}
+
+	/// What to call the user after a temporary nickname: what they are called
+	/// now, or if that is temporary too, what they were called before it.
+	async fn lasting_name(&self, guild: GuildId, user: UserId, current: Option<String>) -> Result<Option<String>> {
+		let latest = self.database.latest_case(guild, user, CaseKind::SetNickname, None).await?;
+		let Some(case) = latest.filter(|case| case.is_open() && case.duration.is_some()) else { return Ok(current) };
+		let Some(data) = case.extra_data else { return Ok(current) };
+		if data.get(NEW_NAME).is_some_and(|given| given.as_str() != current.as_deref()) {
+			return Ok(current);
+		}
+		Ok(data.get("oldName").and_then(Value::as_str).map(ToOwned::to_owned))
+	}
+
+	/// The mute that is active and those that it overlapped with, newest first.
+	/// Each may have taken roles.
+	async fn current_mutes(&self, guild: GuildId, user: UserId) -> Result<Vec<Case>> {
+		let filter = CaseFilter { user: Some(user), kind: Some(CaseKind::Mute), ..CaseFilter::default() };
+		let mut mutes = Vec::<Case>::new();
+		for case in self.database.cases(guild, filter, 100, 0).await? {
+			if case.flags.contains(CaseFlags::ARCHIVED) {
+				continue;
+			}
+			let is_current = match mutes.last() {
+				None => case.is_open(),
+				Some(next) => {
+					!case.flags.contains(CaseFlags::UNDO)
+						&& case.expires_at().zip(next.created_at).is_none_or(|(end, start)| end > start)
+				}
+			};
+			if !is_current {
+				break;
+			}
+			mutes.push(case);
+		}
+		Ok(mutes)
 	}
 
 	/// Whether Skyra can give and take a role.
@@ -471,63 +713,135 @@ impl Bot {
 		}
 	}
 
-	/// Does it, and returns what the case has to remember to undo it.
-	async fn act(&self, request: &Request, context: &Context) -> Result<Option<Value>> {
+	/// Does it. If Discord does not say whether it happened, this looks it up.
+	async fn act(&self, request: &Request, context: &Context, extra_data: &mut Option<Value>) -> Result<()> {
+		let error = match self.ask(request, context, extra_data).await {
+			Err(ModerationError::Discord(error)) if !is_refusal(&error) => error,
+			result => return result,
+		};
+		tracing::warn!(guild = %request.guild, %error, "an action has no clear answer");
+		let mut has_happened = Ok(false);
+		for wait in [1, 3] {
+			sleep(StdDuration::from_secs(wait)).await;
+			has_happened = self.has_happened(request, &context.roles).await;
+			if let Ok(true) = has_happened {
+				return Ok(());
+			}
+		}
+		Err(if has_happened.is_ok() { ModerationError::Discord(error) } else { ModerationError::Unclear(error) })
+	}
+
+	async fn ask(&self, request: &Request, context: &Context, extra_data: &mut Option<Value>) -> Result<()> {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		let http = &self.http;
 		let reason = render::audit_reason(action.kind(), lift, request.reason.as_deref());
-		let update = || http.update_guild_member(guild, user).reason(&reason);
+		let update = http.update_guild_member(guild, user).reason(&reason);
 
 		match action {
-			Action::Timeout | Action::VoiceMute if context.member.is_none() => {
-				return Ok(Some(json!({ AWAY: true })));
-			}
-			Action::Ban { delete_messages } if !lift => {
+			Action::Ban { delete_messages } | Action::Softban { delete_messages } if !lift => {
 				http.create_ban(guild, user).delete_message_seconds(seconds(*delete_messages)).reason(&reason).await?;
 			}
-			Action::Ban { .. } => {
+			Action::Ban { .. } | Action::Softban { .. } => {
 				http.delete_ban(guild, user).reason(&reason).await?;
-			}
-			Action::Softban { delete_messages } => {
-				http.create_ban(guild, user).delete_message_seconds(seconds(*delete_messages)).reason(&reason).await?;
-				self.end_softban(guild, user, &reason).await?;
 			}
 			Action::Kick => {
 				http.remove_guild_member(guild, user).reason(&reason).await?;
 			}
 			Action::Timeout => {
 				let until = request.duration.filter(|_| !lift).map(timeout_until);
-				update().communication_disabled_until(until).await?;
+				update.communication_disabled_until(until).await?;
 			}
 			Action::Warning => {}
 			Action::Mute => self.unmute(request, context, &reason).await?,
 			Action::VoiceMute => {
-				update().mute(!lift).await?;
+				update.mute(!lift).await?;
 			}
 			Action::VoiceKick => {
-				update().channel_id(None).await?;
+				update.channel_id(None).await?;
 			}
 			Action::Nickname(nickname) => {
-				update().nick(nickname.as_deref()).await?;
-				if !lift {
-					let old_name = context.member.as_ref().and_then(|member| member.nick.as_deref());
-					return Ok(Some(json!({ "oldName": old_name })));
+				let response = update.nick(nickname.as_deref()).await?;
+				// Discord may change it a little.
+				if let Some(data) = extra_data
+					&& !lift
+					&& let Ok(member) = response.model().await
+				{
+					data[NEW_NAME] = json!(member.nick);
 				}
 			}
 			Action::RoleAdd(role) | Action::RoleRemove(role) => {
 				let give = matches!(action, Action::RoleAdd(_)) != lift;
 				self.set_role(guild, user, *role, give, &reason).await?;
-				return Ok(Some(json!({ "role": role })));
 			}
 			Action::Restriction(_) => {
-				let role = context.role.expect("a restriction has a role");
-				if context.member.is_some() {
-					self.set_role(guild, user, role, !lift, &reason).await?;
+				// The first is the one to give. The others are taken when it is there.
+				let roles = if lift { &*context.roles } else { &context.roles[..1] };
+				if let Some(member) = &context.member {
+					for role in roles.iter().filter(|role| member.roles.contains(role) == lift) {
+						self.set_role(guild, user, *role, !lift, &reason).await?;
+					}
 				}
-				self.set_sticky(guild, user, role, !lift).await;
 			}
 		}
-		Ok(None)
+		Ok(())
+	}
+
+	/// Does what comes after an action, and saves its case. It can run again if
+	/// it fails.
+	async fn finish(
+		&self,
+		request: &Request,
+		roles: &[RoleId],
+		extra_data: Option<Value>,
+		created_at: OffsetDateTime,
+	) -> aether_db::Result<Case> {
+		let Request { guild, user, ref action, lift, .. } = *request;
+		let mut new = NewCase {
+			guild_id: guild,
+			user_id: user,
+			moderator_id: request.moderator.unwrap_or(self.me),
+			kind: action.kind(),
+			created_at,
+			undo: lift,
+			ends: request.ends,
+			duration: request.duration.filter(|_| !lift),
+			reason: request.reason.as_deref(),
+			extra_data: extra_data.as_ref(),
+			completes: action.completes(),
+		};
+		match action {
+			Action::Restriction(_) if !lift => {
+				if let [role, replaced @ ..] = roles {
+					let reason = render::audit_reason(action.kind(), true, None);
+					for role in replaced {
+						if let Err(error) = self.set_role(guild, user, *role, false, &reason).await {
+							tracing::warn!(%guild, %error, "could not take the earlier role of a restriction");
+						}
+					}
+					self.set_sticky(guild, user, Some(*role), replaced).await?;
+				}
+			}
+			Action::Restriction(_) | Action::Mute => {
+				self.set_sticky(guild, user, None, roles).await?;
+			}
+			Action::Softban { .. } => {
+				let reason = render::audit_reason(CaseKind::Softban, false, request.reason.as_deref());
+				if !self.end_softban(guild, user, &reason).await {
+					// The timed actions keep trying.
+					new.kind = CaseKind::Ban;
+					new.duration = Some(Duration::SECOND);
+				}
+			}
+			_ => {}
+		}
+		let mut attempt = 0;
+		loop {
+			match self.database.create_case(new).await {
+				Ok(created) => return Ok(created.case),
+				Err(error) if retry(&mut attempt, &error).await => {}
+				Err(error) => return Err(error),
+			}
+		}
 	}
 
 	async fn set_role(&self, guild: GuildId, user: UserId, role: RoleId, give: bool, reason: &str) -> Result<()> {
@@ -539,16 +853,16 @@ impl Bot {
 		Ok(())
 	}
 
-	/// The user stays banned if this fails, so it is tried a few times.
-	async fn end_softban(&self, guild: GuildId, user: UserId, reason: &str) -> Result<()> {
+	/// Returns whether the user is no longer banned.
+	async fn end_softban(&self, guild: GuildId, user: UserId, reason: &str) -> bool {
 		let mut attempt = 1;
 		loop {
 			match self.http.delete_ban(guild, user).reason(reason).await {
-				Ok(_) => return Ok(()),
-				Err(error) if error_code(&error) == Some(10_026) => return Ok(()),
+				Ok(_) => return true,
+				Err(error) if error_code(&error) == Some(10_026) => return true,
 				Err(error) if attempt == 3 => {
-					tracing::error!(%guild, %error, "a softban left the user banned");
-					return Err(error.into());
+					tracing::warn!(%guild, %error, "a softban left the user banned for now");
+					return false;
 				}
 				Err(_) => sleep(StdDuration::from_secs(attempt)).await,
 			}
@@ -556,23 +870,20 @@ impl Bot {
 		}
 	}
 
-	/// Takes the muted role and gives back the roles that the mute took.
+	/// Takes the muted role and gives back the roles that the mutes took.
 	async fn unmute(&self, request: &Request, context: &Context, reason: &str) -> Result<()> {
 		let Request { guild, user, .. } = *request;
 		if let Some(member) = &context.member {
-			let taken = context.mute.as_ref().and_then(|case| case.extra_data.as_ref()?.as_array());
-			let taken = taken.into_iter().flatten().filter_map(|role| role.as_str()?.parse::<RoleId>().ok());
-			let mut roles = member.roles.iter().copied().collect::<BTreeSet<_>>();
 			let lifted = self.lifted_restrictions(guild, user).await?;
+			let taken = context.mutes.iter().filter_map(|case| case.extra_data.as_ref()?.as_array());
+			let taken = taken.flatten().filter_map(|role| role.as_str()?.parse::<RoleId>().ok());
+			let mut roles = member.roles.iter().copied().collect::<BTreeSet<_>>();
 			roles.extend(taken.filter(|role| !lifted.contains(role) && self.check_role(guild, *role).is_ok()));
-			if let Some(role) = context.role {
-				roles.remove(&role);
+			for role in &context.roles {
+				roles.remove(role);
 			}
 			let roles = roles.into_iter().collect::<Vec<_>>();
 			self.http.update_guild_member(guild, user).roles(&roles).reason(reason).await?;
-		}
-		if let Some(role) = context.role {
-			self.set_sticky(guild, user, role, false).await;
 		}
 		Ok(())
 	}
@@ -582,22 +893,21 @@ impl Bot {
 		let settings = self.settings.get(guild).await?;
 		let mut lifted = Vec::new();
 		for restriction in Restriction::ALL {
-			let Some(role) = restriction.role(&settings) else { continue };
 			let kind = Action::Restriction(restriction).kind();
 			let latest = self.database.latest_case(guild, user, kind, None).await?;
-			if latest.is_some_and(|case| !case.is_open()) {
-				lifted.push(role);
+			if let Some(case) = latest.filter(|case| !case.is_open()) {
+				lifted.extend(restriction.role(&settings));
+				lifted.extend(case.extra_data.as_ref().and_then(role_of));
 			}
 		}
 		Ok(lifted)
 	}
 
 	/// Continues what applies to a member who left and came back.
-	pub async fn welcome_back(&self, guild: GuildId, user: UserId, is_timed_out: bool) -> Result<()> {
+	pub async fn welcome_back(&self, guild: GuildId, user: UserId) -> Result<()> {
 		let _lock = self.targets.lock(guild, user).await;
-		if is_timed_out {
-			self.settle(guild, user, CaseKind::Timeout).await?;
-		}
+		self.settle(guild, user, CaseKind::Timeout, true).await?;
+		self.settle(guild, user, CaseKind::VoiceMute, false).await?;
 		let settings = self.settings.get(guild).await?;
 		let sticky = settings.sticky_roles.iter().find(|sticky| sticky.user == user);
 		for role in sticky.into_iter().flat_map(|sticky| sticky.roles.iter().copied()) {
@@ -612,7 +922,7 @@ impl Bot {
 	/// does not allow before that.
 	pub async fn end_voice_mute(&self, guild: GuildId, user: UserId) -> Result<()> {
 		let _lock = self.targets.lock(guild, user).await;
-		if let Some(case) = self.settle(guild, user, CaseKind::VoiceMute).await?
+		if let Some(case) = self.settle(guild, user, CaseKind::VoiceMute, true).await?
 			&& case.is_open()
 			&& case.expires_at().is_some_and(|end| end <= OffsetDateTime::now_utc())
 		{
@@ -621,48 +931,67 @@ impl Bot {
 		Ok(())
 	}
 
-	/// Does what a moderator lifted while the user was away. Returns the latest
-	/// case.
-	async fn settle(&self, guild: GuildId, user: UserId, kind: CaseKind) -> Result<Option<Case>> {
+	/// Does what a moderator lifted while the user was away, unless it is gone
+	/// already. `can_lift` is whether Discord allows it now. Returns the latest
+	/// case if nothing is owed.
+	async fn settle(&self, guild: GuildId, user: UserId, kind: CaseKind, can_lift: bool) -> Result<Option<Case>> {
 		let Some(case) = self.database.latest_case(guild, user, kind, None).await? else { return Ok(None) };
 		let is_owed = case.flags.contains(CaseFlags::UNDO)
 			&& !case.flags.contains(CaseFlags::COMPLETED)
 			&& case.extra_data.as_ref().is_some_and(|data| data.get(AWAY).is_some());
-		if is_owed {
+		if !is_owed {
+			return Ok(Some(case));
+		}
+		let Some(member) = self.member(guild, user).await? else { return Ok(None) };
+		let is_active = if kind == CaseKind::Timeout { is_timed_out(&member) } else { member.mute };
+		if is_active {
+			if !can_lift {
+				return Ok(None);
+			}
 			let reason = render::audit_reason(kind, true, case.reason.as_deref());
 			let request = self.http.update_guild_member(guild, user).reason(&reason);
 			match kind {
 				CaseKind::Timeout => request.communication_disabled_until(None).await?,
 				_ => request.mute(false).await?,
 			};
-			match self.database.close_case(guild, case.id, CaseFlags::COMPLETED).await {
-				Err(CaseError::Database(error)) => return Err(error.into()),
-				_ => return Ok(None),
-			}
 		}
-		Ok(Some(case))
+		match self.database.close_case(guild, case.id, CaseFlags::COMPLETED).await {
+			Err(CaseError::Database(error)) => Err(error.into()),
+			_ => Ok(None),
+		}
 	}
 
-	/// Changes whether the user gets the role again when they come back. The
-	/// action already happened, so a failure is only logged.
-	async fn set_sticky(&self, guild: GuildId, user: UserId, role: RoleId, sticky: bool) {
-		let result = async {
-			let mut settings = self.settings.edit(guild).await?;
-			let mut entry = settings.sticky_roles.iter().find(|entry| entry.user == user).cloned();
-			if sticky {
-				let entry = entry.get_or_insert_with(|| StickyRoles { user, roles: [].into_iter().collect() });
-				entry.roles.add(role);
-			} else if let Some(entry) = &mut entry {
-				entry.roles.retain(|other| *other != role);
+	/// Changes which roles the user gets again when they come back.
+	async fn set_sticky(
+		&self,
+		guild: GuildId,
+		user: UserId,
+		give: Option<RoleId>,
+		take: &[RoleId],
+	) -> aether_db::Result<()> {
+		let mut attempt = 0;
+		loop {
+			let result = async {
+				let mut settings = self.settings.edit(guild).await?;
+				let entry = settings.sticky_roles.iter().find(|entry| entry.user == user).cloned();
+				if give.is_none() && entry.is_none() {
+					return Ok(());
+				}
+				let mut entry = entry.unwrap_or_else(|| StickyRoles { user, roles: [].into_iter().collect() });
+				entry.roles.retain(|role| !take.contains(role));
+				if let Some(role) = give {
+					entry.roles.add(role);
+				}
+				settings.sticky_roles.retain(|entry| entry.user != user);
+				if !entry.roles.is_empty() {
+					settings.sticky_roles.add(entry);
+				}
+				settings.save().await.map(drop)
+			};
+			match result.await {
+				Err(error) if retry(&mut attempt, &error).await => {}
+				result => return result,
 			}
-			settings.sticky_roles.retain(|entry| entry.user != user);
-			if let Some(entry) = entry.filter(|entry| !entry.roles.is_empty()) {
-				settings.sticky_roles.add(entry);
-			}
-			settings.save().await
-		};
-		if let Err(error) = result.await {
-			tracing::error!(%guild, %error, "could not save a sticky role");
 		}
 	}
 
@@ -711,40 +1040,11 @@ impl Bot {
 		Ok((channel, message))
 	}
 
-	/// Saves the case. The action already happened and may have an end to
-	/// schedule, so a short outage of the database must not lose it.
-	async fn record(&self, request: &Request, extra_data: Option<Value>) -> Result<Case> {
-		let new = NewCase {
-			guild_id: request.guild,
-			user_id: request.user,
-			moderator_id: request.moderator.unwrap_or(self.me),
-			kind: request.action.kind(),
-			undo: request.lift,
-			ends: request.ends,
-			duration: request.duration.filter(|_| !request.lift),
-			reason: request.reason.as_deref(),
-			extra_data: extra_data.as_ref(),
-			completes: request.action.completes(),
-		};
-		let mut attempt = 1;
-		loop {
-			match self.database.create_case(new).await {
-				Ok(created) => return Ok(created.case),
-				Err(error) if attempt == 3 => {
-					tracing::error!(guild = %request.guild, %error, "an action has no case");
-					return Err(ModerationError::NotRecorded(error));
-				}
-				Err(_) => sleep(StdDuration::from_secs(attempt * 2)).await,
-			}
-			attempt += 1;
-		}
-	}
-
-	/// Posts a case in the moderation log.
-	pub async fn announce(&self, case: Case, username: Option<String>, evidence: Option<Evidence>) {
+	/// Posts a case in the moderation log. Returns whether the image is there.
+	pub async fn announce(&self, case: Case, username: Option<String>, evidence: Option<Evidence>) -> bool {
 		let guild = case.guild_id;
-		let Ok(settings) = self.settings.get(guild).await else { return };
-		let Some(channel) = settings.channels_logs_moderation else { return };
+		let Ok(settings) = self.settings.get(guild).await else { return false };
+		let Some(channel) = settings.channels_logs_moderation else { return false };
 		let username = match username {
 			Some(username) => username,
 			None => self.username(case.user_id).await,
@@ -772,19 +1072,20 @@ impl Bot {
 				None
 			}
 		};
-		if let Some(message) = message
-			&& let Err(error) = self
-				.database
-				.set_case_log(guild, case.id, channel, message.id, message.attachments.first().map(|image| &*image.url))
-				.await
-		{
+		let Some(message) = message else { return false };
+		let image = message.attachments.first().map(|image| &*image.url);
+		if let Err(error) = self.database.set_case_log(&case, channel, message.id, image).await {
 			tracing::warn!(%guild, %error, "could not save where a case is logged");
 		}
+		image.is_some()
 	}
 
 	/// Shows a change of a case in the moderation log.
 	pub async fn update_log(&self, case: Case) {
-		let Some((channel, message)) = case.log else { return self.announce(case, None, None).await };
+		let Some((channel, message)) = case.log else {
+			self.announce(case, None, None).await;
+			return;
+		};
 		let username = self.username(case.user_id).await;
 		let image = case.image_url.as_deref().and_then(render::filename);
 		let components = render::log(&case, &username, image);
@@ -833,6 +1134,39 @@ impl Bot {
 				&& case.created_at.is_some_and(|created_at| OffsetDateTime::now_utc() - created_at < RECENT)
 		}))
 	}
+}
+
+/// What a case has to remember to undo the action.
+fn remembered(request: &Request, context: &Context) -> Option<Value> {
+	Some(match &request.action {
+		Action::Timeout | Action::VoiceMute if context.member.is_none() => json!({ AWAY: true }),
+		Action::Nickname(nickname) if !request.lift => json!({ "oldName": context.old_name, NEW_NAME: nickname }),
+		Action::Nickname(nickname) => json!({ "oldName": nickname }),
+		Action::RoleAdd(role) | Action::RoleRemove(role) => json!({ "role": role }),
+		Action::Restriction(_) => json!({ "role": context.roles.first()? }),
+		_ => return None,
+	})
+}
+
+fn role_of(extra_data: &Value) -> Option<RoleId> {
+	extra_data.get("role")?.as_str()?.parse().ok()
+}
+
+fn is_timed_out(member: &Member) -> bool {
+	let now = OffsetDateTime::now_utc().unix_timestamp();
+	member.communication_disabled_until.is_some_and(|until| until.as_secs() > now)
+}
+
+/// Waits before saving something again. It already happened, so a short outage
+/// of the database must not lose it. Returns `false` after a few times.
+async fn retry(attempt: &mut u64, error: &aether_db::Error) -> bool {
+	tracing::warn!(%error, attempt, "could not save an action");
+	*attempt += 1;
+	if *attempt > 2 {
+		return false;
+	}
+	sleep(StdDuration::from_secs(*attempt * 2)).await;
+	true
 }
 
 /// When a timeout ends, or the latest that Discord takes. The scheduler sets a

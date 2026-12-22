@@ -139,6 +139,8 @@ pub struct NewCase<'a> {
 	pub user_id: Id<UserMarker>,
 	pub moderator_id: Id<UserMarker>,
 	pub kind: CaseKind,
+	/// When the action began.
+	pub created_at: OffsetDateTime,
 	/// Whether this lifts the action instead of applying it.
 	pub undo: bool,
 	/// The case that this one ends.
@@ -195,8 +197,8 @@ const COLUMNS: &str = r#""case_id", "guild_id", "created_at", "duration", "extra
 const LOG_COLUMNS: &str = r#""image_url", "log_channel_id", "log_message_id""#;
 
 impl Database {
-	/// Creates a case, completes the ones it replaces and schedules its end, all
-	/// or nothing.
+	/// Creates a case, completes the ones it replaces, schedules its end and
+	/// forgets that the action was unfinished, all or nothing.
 	pub async fn create_case(&self, new: NewCase<'_>) -> Result<CreatedCase> {
 		let mut transaction = self.pool.begin().await?;
 		lock_guild(&mut transaction, new.guild_id).await?;
@@ -230,7 +232,7 @@ impl Database {
 		);
 		let row = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(new.guild_id))
-			.bind(utc(OffsetDateTime::now_utc()))
+			.bind(utc(new.created_at))
 			.bind(duration.map(milliseconds))
 			.bind(new.extra_data.map(Json))
 			.bind(ids::text(new.moderator_id))
@@ -245,6 +247,11 @@ impl Database {
 		if !new.undo {
 			schedule_end(&mut transaction, &case).await?;
 		}
+		sqlx::query(r#"DELETE FROM "unfinished_action" WHERE "guild_id" = $1 AND "user_id" = $2"#)
+			.bind(ids::text(new.guild_id))
+			.bind(ids::text(new.user_id))
+			.execute(&mut *transaction)
+			.await?;
 		transaction.commit().await?;
 		Ok(CreatedCase { case, completed })
 	}
@@ -330,11 +337,11 @@ impl Database {
 	}
 
 	/// Remembers the message about a case in the moderation log, and the image
-	/// that it holds.
+	/// that it holds. A deleted case may have left its number to another one,
+	/// which the time tells apart.
 	pub async fn set_case_log(
 		&self,
-		guild: Id<GuildMarker>,
-		id: i32,
+		case: &Case,
 		channel: Id<ChannelMarker>,
 		message: Id<MessageMarker>,
 		image: Option<&str>,
@@ -342,13 +349,14 @@ impl Database {
 		sqlx::query(
 			r#"UPDATE "moderation"
 			SET "log_channel_id" = $3, "log_message_id" = $4, "image_url" = COALESCE($5, "image_url")
-			WHERE "guild_id" = $1 AND "case_id" = $2"#,
+			WHERE "guild_id" = $1 AND "case_id" = $2 AND "created_at" IS NOT DISTINCT FROM $6"#,
 		)
-		.bind(ids::text(guild))
-		.bind(id)
+		.bind(ids::text(case.guild_id))
+		.bind(case.id)
 		.bind(ids::text(channel))
 		.bind(ids::text(message))
 		.bind(image)
+		.bind(case.created_at.map(utc))
 		.execute(&self.pool)
 		.await
 		.map(drop)

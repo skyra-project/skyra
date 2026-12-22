@@ -62,6 +62,13 @@ pub fn added(name: &str, channel: Id<ChannelMarker>, event: StreamEvent) -> Stri
 	format!("{TICK} I'll post in <#{channel}> when **{}** {}.", escape(name), when(event))
 }
 
+/// `text` with what Skyra cannot do about its mentions.
+pub fn without_ping(text: &str) -> String {
+	format!(
+		"{text}\n-# I can't notify everyone your message mentions. For that, I need the **Mention Everyone** permission there."
+	)
+}
+
 pub fn removed(name: &str, channel: Id<ChannelMarker>, event: StreamEvent) -> String {
 	format!("{TICK} I'll no longer post in <#{channel}> when **{}** {}.", escape(name), when(event))
 }

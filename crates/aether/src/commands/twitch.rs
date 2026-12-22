@@ -131,7 +131,12 @@ async fn add(invocation: &Invocation, options: &Options, twitch: &Twitch, stream
 	};
 	let is_new = bot.add_stream(twitch, &notification).await.map_err(failure)?;
 	let text = if is_new { render::added } else { render::exists }(&streamer.display_name, channel, event);
-	if is_new { Ok(text) } else { Err(Failure::Told(text)) }
+	if !is_new {
+		return Err(Failure::Told(text));
+	}
+	let has_ping = mentions.everyone || !mentions.roles.iter().all(is_mentionable);
+	let is_lost = has_ping && invocation.check_own_permissions(channel, Permissions::MENTION_EVERYONE).is_err();
+	Ok(if is_lost { render::without_ping(&text) } else { text })
 }
 
 fn target(options: &Options) -> Result<(Id<ChannelMarker>, StreamEvent)> {

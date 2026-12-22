@@ -65,7 +65,7 @@ export class ScheduleEntry<Type extends ScheduleEntry.TaskId = ScheduleEntry.Tas
 		try {
 			response = (await task.run({ ...(this.data ?? {}), id: this.id })) as PartialResponseValue | null;
 		} catch (error) {
-			container.client.emit(Events.TaskError, error, { piece: task, entity: this });
+			container.client.emit(Events.TaskError, error, { piece: task, entry: this });
 		}
 
 		this.#running = false;

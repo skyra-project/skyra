@@ -1,10 +1,19 @@
 import { readSettings } from '#lib/database';
+import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { getModeration } from '#utils/functions';
 import type { SchemaKeys } from '#utils/moderationConstants';
+import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
-import type { Guild, Snowflake } from 'discord.js';
+import { DiscordAPIError, RESTJSONErrorCodes, type Guild, type Snowflake } from 'discord.js';
+
+const UnknownErrors: unknown[] = [
+	RESTJSONErrorCodes.UnknownMember,
+	RESTJSONErrorCodes.UnknownRole,
+	RESTJSONErrorCodes.UnknownUser,
+	RESTJSONErrorCodes.UnknownBan
+];
 
 export abstract class ModerationTask<T = unknown> extends Task {
 	public async run(data: ModerationData<T>): Promise<PartialResponseValue> {
@@ -19,8 +28,10 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		// Run the abstract handle function.
 		try {
 			await this.handle(guild, data);
-		} catch {
-			/* noop */
+		} catch (error) {
+			// If it could not be undone, leave the entry pending so moderators can see it, and let the schedule report the
+			// error. If the target is gone, there is nothing left to undo.
+			if (!this.#isTargetGone(error)) throw error;
 		}
 
 		// Mark the moderation entry as complete.
@@ -40,6 +51,11 @@ export abstract class ModerationTask<T = unknown> extends Task {
 			sendDirectMessage: settings.messagesModerationDm && (await this.container.prisma.user.fetchModerationDirectMessageEnabled(targetId)),
 			context
 		};
+	}
+
+	#isTargetGone(error: unknown) {
+		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code);
+		return error instanceof UserError && error.identifier === LanguageKeys.Commands.Moderation.ActionRequiredMember;
 	}
 
 	protected abstract handle(guild: Guild, data: ModerationData<T>): unknown;

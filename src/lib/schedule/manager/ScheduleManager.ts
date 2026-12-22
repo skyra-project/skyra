@@ -80,7 +80,11 @@ export class ScheduleManager {
 	 * Removes the entries of a guild from the queue, once they have been deleted from the database.
 	 */
 	public forgetGuild(guildId: Snowflake) {
-		this.queue = this.queue.filter((entry) => !(entry.data && 'guildID' in entry.data && entry.data.guildID === guildId));
+		this.queue = this.queue.filter((entry) => {
+			// The moderation tasks use `guildID`, and the lockdowns `guildId`:
+			const data = entry.data as { guildID?: Snowflake; guildId?: Snowflake } | null;
+			return data?.guildID !== guildId && data?.guildId !== guildId;
+		});
 	}
 
 	public async execute() {

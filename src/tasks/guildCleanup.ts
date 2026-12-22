@@ -123,7 +123,8 @@ export class UserTask extends Task {
 			SELECT id FROM public.guilds
 			UNION SELECT guild_id FROM public.moderation
 			UNION SELECT guild_id FROM public.guild_subscription
-			UNION SELECT data->>'guildID' FROM public.schedule WHERE data->>'guildID' IS NOT NULL;
+			UNION SELECT data->>'guildID' FROM public.schedule WHERE data->>'guildID' IS NOT NULL
+			UNION SELECT data->>'guildId' FROM public.schedule WHERE data->>'guildId' IS NOT NULL;
 		`;
 		return entries.map((entry) => entry.id);
 	}
@@ -139,7 +140,10 @@ export class UserTask extends Task {
 				await trx.guild.deleteMany({ where: { id: guildId } });
 				await trx.moderation.deleteMany({ where: { guildId } });
 				await trx.guildSubscription.deleteMany({ where: { guildId } });
-				await trx.schedule.deleteMany({ where: { data: { path: ['guildID'], equals: guildId } } });
+				// The moderation tasks use `guildID`, and the lockdowns `guildId`:
+				await trx.schedule.deleteMany({
+					where: { OR: [{ data: { path: ['guildID'], equals: guildId } }, { data: { path: ['guildId'], equals: guildId } }] }
+				});
 
 				// The removal is locked until this ends, so `guildCreate` cannot stop it. Undo everything instead:
 				if (!this.#isReady() || client.guilds.cache.has(guildId)) throw ReturnedError;

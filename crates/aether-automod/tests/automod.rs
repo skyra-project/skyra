@@ -32,7 +32,7 @@ fn strings(values: &[&str]) -> aether_db::settings::List<Box<str>> {
 fn links() {
 	let settings = GuildSettings {
 		selfmod_links_enabled: true,
-		selfmod_links_allowed: strings(&["allowed.com", "*.wild.com"]),
+		selfmod_links_allowed: strings(&["Allowed.com", "*.wild.com", "bücher.example.com"]),
 		..GuildSettings::default()
 	};
 	let allowed = [
@@ -46,6 +46,15 @@ fn links() {
 		"https://file.notatld",
 		"// a comment",
 		"See https://allowed.com.",
+		"https://allowed.com/?u=https://other.com",
+		"https://allowed.com/web/2020/https://other.com/a_b",
+		"www.a.wild.com",
+		"www.wild.com",
+		"https://media.discordapp.net/x.png",
+		"**https://allowed.com**, ||https://allowed.com||",
+		"[a](https://allowed.com)@everyone",
+		"https://bücher.example.com",
+		"10//5 //2024",
 	];
 	let blocked = [
 		"https://evil.com",
@@ -68,6 +77,30 @@ fn links() {
 		"https:///evil.com",
 		"**https://evil.com**@everyone",
 		"https://evil.com,@everyone",
+		"https://allowed.com|@evil.com",
+		"https://allowed.com)@evil.com",
+		"https://allowed.com\"@evil.com",
+		"https://allowed.com>@evil.com",
+		"https://discord.com*@evil.com",
+		"https://allowed.com*.evil.com",
+		"[a](https://evil.com)@allowed.com",
+		"https://evil%2ecom",
+		"https://%65vil.com",
+		"https://evil.ｃｏｍ",
+		"https://evil.co\u{200b}m",
+		"http://2130706433",
+		"http://127.1",
+		"http://0x7f.1",
+		"http://[2001:db8::1]",
+		"http://user@[::1]:80/",
+		"[a](https:/evil.com)",
+		"[a](https:\\evil.com)",
+		"**https://allowed.com/**https://evil.com",
+		"||https://allowed.com/||https://evil.com",
+		"_https://allowed.com/_=https://evil.com",
+		"<https://allowed.com/>https://evil.com",
+		"www.allowed.com/https://evil.com",
+		"HTTPS://allowed.com/https://evil.com",
 	];
 	for content in allowed {
 		assert_eq!(flagged(&settings, content), [], "{content}");
@@ -85,17 +118,35 @@ fn invites() {
 		selfmod_invites_ignored_guilds: [Id::new(9)].into_iter().collect(),
 		..GuildSettings::default()
 	};
-	let content = "discord.gg/skyra Discord.com/invite/one discord.gg/one discord.gg/one discord.me/skyra";
-	let pending = Automod::pending_invites(&settings, &message(1, content));
-	let pending: Vec<_> = pending.iter().map(|invite| (invite.url, invite.code, invite.official)).collect();
-	assert_eq!(
-		pending,
-		[
-			("Discord.com/invite/one", "one", true),
-			("discord.gg/one", "one", true),
-			("discord.me/skyra", "skyra", false)
-		]
-	);
+	let find = |content| {
+		let pending = Automod::pending_invites(&settings, &message(1, content));
+		pending.iter().map(|invite| (invite.code.to_string(), invite.official)).collect::<Vec<_>>()
+	};
+	let content = "discord.gg/skyra Discord.com/invite/one discord.gg/one discord.gg/two,discord.me/skyra";
+	assert_eq!(find(content), [("one".into(), true), ("two".into(), true), ("skyra".into(), false)]);
+	let written = [
+		"discord.gg/code",
+		"**https://discord.gg/code**",
+		"canary.discord.com/invite/code?a=b",
+		"discord.gg//code",
+		"https://discord.gg/%63ode",
+		"discord.com//invite/code",
+		"discord.com\\invite\\code",
+		"discord.gg:443/code",
+		"discord.gg/invite/code",
+		"https://discord%2egg/code",
+		"https://ｄiscord.gg/code",
+		"https://a@discord.gg/./code",
+		"[a](https://discord.gg/skyra)[b](https://discord.gg/code)",
+	];
+	for content in written {
+		assert_eq!(find(content), [("code".into(), true)], "{content}");
+	}
+	for content in
+		["discord.com/channels/1/2", "https://discord.gg", "discord.gg/", "discord.com/invite", "evil.com/invite/code"]
+	{
+		assert_eq!(find(content), [], "{content}");
+	}
 
 	let is_allowed = |target: InviteTarget| target.is_allowed(&settings, GUILD);
 	assert!(is_allowed(InviteTarget::Invalid));

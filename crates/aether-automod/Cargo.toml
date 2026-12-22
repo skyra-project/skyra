@@ -11,8 +11,10 @@ version.workspace      = true
 aether-db.workspace      = true
 bitflags.workspace       = true
 parking_lot.workspace    = true
+percent-encoding.workspace = true
 regex.workspace          = true
 twilight-model.workspace = true
+url.workspace            = true
 word-match.workspace     = true
 
 [lints]

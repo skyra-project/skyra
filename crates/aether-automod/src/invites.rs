@@ -3,18 +3,20 @@ use std::sync::LazyLock;
 use aether_db::GuildSettings;
 use regex::Regex;
 use twilight_model::id::{Id, marker::GuildMarker};
+use url::Url;
 
+use crate::links;
+
+/// Discord also reads invites without a protocol.
 static INVITE: LazyLock<Regex> = LazyLock::new(|| {
-	Regex::new(r"(?i)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com/invite)/([0-9a-z_-]{2,})")
+	Regex::new(r"(?i)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)(?::\d*)?[/\\]")
 		.expect("a valid pattern")
 });
 
 /// An invite in a message.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Invite<'a> {
-	/// As written, such as `discord.gg/skyra`.
-	pub url: &'a str,
-	pub code: &'a str,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Invite {
+	pub code: Box<str>,
 	/// Whether the code is one of Discord's. The others are of sites that
 	/// redirect to an invite, and are always blocked.
 	pub official: bool,
@@ -40,16 +42,54 @@ impl InviteTarget {
 }
 
 /// The invites in a text that are not allowed by their code, without repeats.
-pub fn find<'a>(content: &'a str, ignored: &[Box<str>]) -> Vec<Invite<'a>> {
-	let mut invites = Vec::<Invite>::new();
-	for captures in INVITE.captures_iter(content) {
-		let (url, [source, code]) = captures.extract();
-		let source = source.to_ascii_lowercase();
-		let official = source == "discord.gg" || source.ends_with("/invite");
-		let is_known = invites.iter().any(|invite| invite.url == url);
-		if !is_known && !(official && ignored.iter().any(|ignored| **ignored == *code)) {
-			invites.push(Invite { url, code, official });
+pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
+	let plain = INVITE.captures_iter(content).map(|captures| {
+		let (_, [host]) = captures.extract();
+		// The slash is part of the path.
+		let path = content[captures.get_match().end() - 1..]
+			.split(|c: char| c.is_whitespace() || c == '<')
+			.next()
+			.unwrap_or_default();
+		(host.to_ascii_lowercase(), path)
+	});
+	let linked = links::find(content).flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path)));
+
+	let mut invites = Vec::new();
+	for invite in plain.chain(linked).filter_map(|(host, path)| read(&host, path)) {
+		let is_ignored = invite.official && ignored.contains(&invite.code);
+		if !is_ignored && !invites.contains(&invite) {
+			invites.push(invite);
 		}
 	}
 	invites
+}
+
+fn read(host: &str, path: &str) -> Option<Invite> {
+	let is_on = |domains: &[&str]| {
+		domains.iter().any(|domain| {
+			host.strip_suffix(domain).is_some_and(|subdomain| subdomain.is_empty() || subdomain.ends_with('.'))
+		})
+	};
+	let is_short = is_on(&["discord.gg"]);
+	let is_long = is_on(&["discord.com", "discordapp.com"]);
+	let is_other = is_on(&["discord.io", "discord.me", "discord.plus", "discord.link", "invite.gg", "invite.ink"]);
+	if !is_short && !is_long && !is_other {
+		return None;
+	}
+
+	// The parser resolves backslashes and dots like a browser.
+	let url = Url::parse(&format!("https://discord.gg{path}")).ok()?;
+	let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
+	let mut segments = path.split('/').filter(|segment| !segment.is_empty()).peekable();
+	let has_prefix = segments.next_if(|segment| segment.eq_ignore_ascii_case("invite")).is_some();
+	if is_long && !has_prefix {
+		return None;
+	}
+	let code = match segments.next() {
+		Some(segment) => segment,
+		None if has_prefix && !is_long => "invite",
+		None => return None,
+	};
+	let code = code.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-')).next()?;
+	(code.len() >= 2).then(|| Invite { code: code.into(), official: !is_other })
 }

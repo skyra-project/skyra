@@ -104,7 +104,7 @@ impl Automod {
 	/// The invites that decide whether the message is allowed. Resolve the
 	/// official ones, and call [`check_invites`](Self::check_invites) if any is
 	/// blocked.
-	pub fn pending_invites<'a>(settings: &GuildSettings, message: &Message<'a>) -> Vec<Invite<'a>> {
+	pub fn pending_invites(settings: &GuildSettings, message: &Message) -> Vec<Invite> {
 		if !Rule::of(settings, Filter::Invites).applies(settings, &message.source) {
 			return Vec::new();
 		}
@@ -223,18 +223,16 @@ impl Automod {
 		let Some(text) = message.text().filter(|_| !list.is_empty()) else {
 			return Some(Vec::new());
 		};
-		let set = {
-			let mut guilds = self.guilds.lock();
-			let words = &mut guilds.entry(guild).or_default().words;
-			match words {
-				Some((compiled, set)) if compiled == list => Arc::clone(set),
-				_ => {
-					let set = Arc::new(WordSet::compile(&**list, Mode::V6, DEFAULT_BUDGET).set);
-					*words = Some((list.clone(), Arc::clone(&set)));
-					set
-				}
-			}
+		let compiled = match self.guilds.lock().get(&guild).and_then(|guild| guild.words.as_ref()) {
+			Some((compiled, set)) if compiled == list => Some(Arc::clone(set)),
+			_ => None,
 		};
+		let set = compiled.unwrap_or_else(|| {
+			// It takes a while, so the other guilds must not wait for it.
+			let set = Arc::new(WordSet::compile(&**list, Mode::V6, DEFAULT_BUDGET).set);
+			self.guilds.lock().entry(guild).or_default().words = Some((list.clone(), Arc::clone(&set)));
+			set
+		});
 		let found = set.find_all(text, 25).ok()?;
 		Some(found.into_iter().map(|found| found.start as usize..found.end as usize).collect())
 	}

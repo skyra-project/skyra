@@ -16,6 +16,7 @@ anyhow                   = "1.0"
 bitflags                 = "2.13"
 compact_str              = { version = "0.10.0", features = ["serde"] }
 parking_lot              = "0.13.0"
+percent-encoding         = "2.3"
 regex                    = "1.12"
 rustls                   = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 serde                    = { version = "1.0", features = ["derive"] }
@@ -31,6 +32,7 @@ twilight-gateway         = "0.18.0"
 twilight-http            = "0.18.0"
 twilight-model           = "0.18.0"
 twilight-util            = { version = "0.18.0", features = ["permission-calculator"] }
+url                      = "2.5"
 word-match               = { git = "https://github.com/skyra-project/word-match", branch = "refactor/library-crate" }
 
 [workspace.lints.rust]

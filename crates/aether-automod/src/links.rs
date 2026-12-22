@@ -1,76 +1,137 @@
 use std::{collections::HashSet, net::Ipv4Addr, sync::LazyLock};
 
+use regex::Regex;
+use url::Host;
+
 /// Written by `scripts/tlds.mjs`.
 static TLDS: LazyLock<HashSet<&str>> = LazyLock::new(|| include_str!("../data/tlds.txt").lines().collect());
 
+/// Browsers read a backslash as a slash, and skip extra ones.
+static START: LazyLock<Regex> =
+	LazyLock::new(|| Regex::new(r"(?i)https?:[/\\]*|//[/\\]*|www\.").expect("a valid pattern"));
+
+/// What can end a link in Discord's Markdown.
+static MARKDOWN: LazyLock<Regex> =
+	LazyLock::new(|| Regex::new(r"[*|`~)\]>]|_(?:[^0-9A-Za-z]|$)").expect("a valid pattern"));
+
+/// A link in a text.
+pub struct Link<'a> {
+	/// The hosts it may lead to, as browsers write them. There are several when
+	/// that depends on how much of the text Discord takes as the link.
+	pub hosts: Vec<String>,
+	/// What follows the host. It may have text that is not part of the link.
+	pub path: &'a str,
+	/// Whether it starts with `www.` instead of a protocol.
+	is_bare: bool,
+}
+
+impl Link<'_> {
+	fn is_allowed(&self, allowed: &[Box<str>]) -> bool {
+		let is_allowed = |host: &str| is_discord(host) || allowed.iter().any(|entry| allows(entry, host));
+		self.hosts
+			.iter()
+			.all(|host| is_allowed(host) || self.is_bare && host.strip_prefix("www.").is_some_and(is_allowed))
+	}
+}
+
 /// Whether the content links to a host that is not allowed.
 pub fn has_blocked(content: &str, allowed: &[Box<str>]) -> bool {
-	hosts(content).any(|host| !is_discord(&host) && !allowed.iter().any(|entry| allows(entry, &host)))
+	find(content).any(|link| !link.is_allowed(allowed))
+}
+
+/// The links in a text, without those inside the path of another.
+pub fn find(content: &str) -> impl Iterator<Item = Link<'_>> {
+	content.split(|c: char| c.is_whitespace() || matches!(c, '<' | '\u{feff}')).flat_map(find_in_word)
+}
+
+fn find_in_word(word: &str) -> impl Iterator<Item = Link<'_>> {
+	let mut position = 0;
+	std::iter::from_fn(move || {
+		loop {
+			let start = START.find_at(word, position)?;
+			let is_bare = start.as_str().ends_with('.');
+			let from = if is_bare { start.start() } else { start.end() };
+			let rest = &word[from..];
+			let (authority, path) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
+
+			let first = host_text(authority);
+			let mut hosts = Vec::new();
+			if is_bare {
+				hosts.extend(host(first, false));
+			} else {
+				// What is before an `@` is a user name, unless the link ends before it.
+				// Browsers accept most symbols in a host, but Markdown may end it there.
+				let has_protocol = !start.as_str().starts_with('/');
+				for part in authority.split('@') {
+					let (short, long) = (host_text(part), without_port(part));
+					hosts.extend(host(short, has_protocol));
+					if short != long {
+						hosts.extend(host(long, has_protocol));
+					}
+				}
+			}
+			if hosts.is_empty() {
+				position = start.end().max(from + first.len());
+				continue;
+			}
+
+			// Discord takes everything up to a space as the path, but only of links
+			// that start like this.
+			let is_link = matches!(start.as_str(), "http://" | "https://");
+			let end = MARKDOWN.find(rest).map_or(rest.len(), |markdown| markdown.start());
+			position = from + if is_link { end.max(authority.len()) } else { authority.len() };
+			return Some(Link { hosts, path, is_bare });
+		}
+	})
+}
+
+/// The start of the text that can be a domain or an IP address.
+fn host_text(text: &str) -> &str {
+	if text.starts_with('[') {
+		return without_port(text);
+	}
+	let is_host = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '%') || !c.is_ascii();
+	text.split(|c| !is_host(c)).next().unwrap_or_default()
+}
+
+fn without_port(text: &str) -> &str {
+	let end = if text.starts_with('[') { text.find(']').map(|index| index + 1) } else { text.find(':') };
+	&text[..end.unwrap_or(text.len())]
+}
+
+/// The host as a browser reads it, if it can exist.
+fn host(text: &str, has_protocol: bool) -> Option<String> {
+	match Host::parse(text.trim_end_matches(['.', '-', '_'])).ok()? {
+		Host::Domain(domain) => {
+			let has_tld = domain.rsplit_once('.').is_some_and(|(_, tld)| TLDS.contains(tld));
+			let exists = domain == "localhost" || has_tld && domain.split('.').all(|label| !label.is_empty());
+			exists.then_some(domain)
+		}
+		// Any number is an address, so `//2` is only one with a protocol.
+		Host::Ipv4(address) => (has_protocol || text.parse::<Ipv4Addr>().is_ok()).then(|| address.to_string()),
+		Host::Ipv6(address) => Some(format!("[{address}]")),
+	}
 }
 
 /// `*.example.com` allows the subdomains of `example.com`, and any other entry
 /// only itself.
 fn allows(entry: &str, host: &str) -> bool {
-	let entry = entry.to_lowercase();
-	match entry.strip_prefix('*') {
-		Some(suffix) if suffix.starts_with('.') => host.len() > suffix.len() && host.ends_with(suffix),
-		_ => entry == host,
+	let (domain, is_wildcard) = entry.strip_prefix("*.").map_or((entry, false), |domain| (domain, true));
+	let domain = match domain.is_ascii() {
+		true => domain.to_ascii_lowercase(),
+		false => Host::parse(domain).map_or_else(|_| domain.to_owned(), |domain| domain.to_string()),
+	};
+	match host.strip_suffix(&domain) {
+		Some(subdomain) if is_wildcard => subdomain.len() > 1 && subdomain.ends_with('.'),
+		rest => !is_wildcard && rest == Some(""),
 	}
 }
 
 /// Discord's own domains, with at most one subdomain.
 fn is_discord(host: &str) -> bool {
-	["discord.com", "discordapp.com", "discord.gg"].iter().any(|domain| {
+	["discord.com", "discordapp.com", "discordapp.net", "discord.gg"].iter().any(|domain| {
 		host.strip_suffix(domain).is_some_and(|rest| {
 			rest.is_empty() || rest.strip_suffix('.').is_some_and(|subdomain| !subdomain.contains('.'))
 		})
 	})
-}
-
-/// The hosts of the links in a text, in lower case.
-fn hosts(content: &str) -> impl Iterator<Item = String> {
-	let mut rest = content;
-	std::iter::from_fn(move || {
-		loop {
-			let (start, prefix) = next_link(rest)?;
-			// Browsers read a backslash as a slash, and skip extra ones.
-			let link = rest[start + prefix..].trim_start_matches(['/', '\\']);
-			let end = link.find(|c: char| c.is_whitespace() || "/?#\\\"<>()[]|`*".contains(c)).unwrap_or(link.len());
-			// The path is read too, as it may have a link of its own.
-			rest = &link[end..];
-			// What is before an `@` is a user name, unless there is no host after it,
-			// as in `https://example.com,@everyone`.
-			if let Some(host) = link[..end].rsplit('@').find_map(host) {
-				return Some(host);
-			}
-		}
-	})
-}
-
-/// Where the next `//` or `www.` is, and its length.
-fn next_link(text: &str) -> Option<(usize, usize)> {
-	let slashes = text.find("//").map(|index| (index, 2));
-	let www =
-		text.as_bytes().windows(4).position(|window| window.eq_ignore_ascii_case(b"www.")).map(|index| (index, 4));
-	match (slashes, www) {
-		(Some(slashes), Some(www)) => Some(slashes.min(www)),
-		(slashes, www) => slashes.or(www),
-	}
-}
-
-/// The host of `host:port`, if its top-level domain exists.
-fn host(address: &str) -> Option<String> {
-	let host = address.split(':').next()?;
-	// Browsers read these as full stops.
-	let host = host.replace(['\u{3002}', '\u{ff0e}', '\u{ff61}'], ".").to_lowercase();
-	let end = host.find(|c: char| !is_host(c)).unwrap_or(host.len());
-	let host = host[..end].trim_end_matches(['.', '-', '_']);
-
-	let has_tld = host.rsplit_once('.').is_some_and(|(_, tld)| TLDS.contains(tld));
-	let exists = host == "localhost" || has_tld || host.parse::<Ipv4Addr>().is_ok();
-	(exists && host.split('.').all(|label| !label.is_empty())).then(|| host.to_owned())
-}
-
-fn is_host(c: char) -> bool {
-	c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') || c > '\u{a0}'
 }

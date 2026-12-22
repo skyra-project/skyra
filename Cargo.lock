@@ -27,8 +27,10 @@ dependencies = [
  "aether-db",
  "bitflags",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "regex",
  "twilight-model",
+ "url",
  "word-match",
 ]
 

@@ -127,7 +127,14 @@ impl Invocation {
 			Ok(id) => self.bot.database.case(self.guild()?, id).await?,
 			Err(_) => None,
 		};
+		// Someone who may not read notes is not told that there is one.
+		let case = case.filter(|case| case.kind != Some(CaseKind::Note) || self.can_read_notes());
 		case.ok_or_else(|| failed(id)(CaseError::NotFound))
+	}
+
+	/// A server can let anyone use the commands, but notes stay with moderators.
+	pub(super) fn can_read_notes(&self) -> bool {
+		self.permissions.intersects(Permissions::MODERATE_MEMBERS | Permissions::ADMINISTRATOR)
 	}
 
 	/// Waits until nothing ends or lifts the case's action.
@@ -142,11 +149,12 @@ impl Invocation {
 	/// Without a page, only the counts.
 	pub(super) async fn list(
 		&self,
-		filter: CaseFilter,
+		mut filter: CaseFilter,
 		user: Option<String>,
 		page: Option<i64>,
 	) -> Result<Vec<Component>> {
 		let guild = self.guild()?;
+		filter.without_notes |= !self.can_read_notes();
 		let counts = self.bot.database.count_cases(guild, filter).await?;
 		let total = counts.iter().map(|(_, count)| count).sum::<i64>();
 		let pages = (total + PAGE - 1) / PAGE;
@@ -175,6 +183,9 @@ impl Invocation {
 			return Err(Failure::Told(render::nothing_to_edit()));
 		}
 		let mut case = self.case(id).await?;
+		if case.kind == Some(CaseKind::Note) && case.moderator_id != self.user.id {
+			return Err(Failure::Told(render::not_your_note()));
+		}
 		self.defer(false).await?;
 		let _lock = self.lock(&case).await;
 		let database = &self.bot.database;

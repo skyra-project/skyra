@@ -306,6 +306,20 @@ pub fn no_such_note(id: i64) -> String {
 	refusal(&format!("You have no note with number {id}."), "Someone with `/case` can delete the notes of others.")
 }
 
+pub fn not_your_note() -> String {
+	refusal(
+		"Only the moderator who wrote a note can change it.",
+		"You can delete it, or add your own with `/note add`.",
+	)
+}
+
+pub fn notes_are_for_moderators() -> String {
+	refusal(
+		"You need the **Moderate Members** permission for notes.",
+		"An administrator can give it to one of your roles.",
+	)
+}
+
 pub fn empty_note() -> String {
 	refusal("A note needs some text.", "")
 }

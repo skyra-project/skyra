@@ -29,6 +29,9 @@ pub fn definition() -> Command {
 }
 
 pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
+	if !invocation.can_read_notes() {
+		return Err(Failure::Told(render::notes_are_for_moderators()));
+	}
 	let guild = invocation.guild()?;
 	let user = || options.user("user").context("a required option is missing");
 	let answer = match options.subcommand.as_deref() {

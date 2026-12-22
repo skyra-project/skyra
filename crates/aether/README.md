@@ -40,6 +40,8 @@ Stopping takes at most about 8 seconds. Docker waits 10 by default, so don't low
 
 Aether uses the same tables as the TypeScript bot, so it can take over that bot's database once the bot has stopped for good. **They must never use one database at the same time.** Each remembers settings, case numbers and scheduled tasks, so they would undo each other's changes, fail to create cases, and end the same punishment twice. Nothing in the database tells them apart, so Aether cannot detect this.
 
+The TypeScript bot does not know the notes of `/note`, which are cases of the type 16. If it ever takes the database back, `/case list` with `show` would post them for everyone.
+
 Two Aether processes cannot share a database either.
 
 It remembers which application its data belongs to, and refuses to start with the token of another one. When it takes over the TypeScript bot's database, or the data moves to another application, run `aether adopt <application ID>` once.

@@ -1,4 +1,5 @@
 use compact_str::CompactString;
+use serde::{Deserialize, Serialize};
 use twilight_model::{
 	channel::{Channel as ModelChannel, ChannelFlags, ChannelType, permission_overwrite::PermissionOverwrite},
 	gateway::payload::incoming::GuildUpdate,
@@ -15,7 +16,7 @@ use twilight_model::{
 };
 
 /// The guild fields read by the server log, the API and permission checks.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct GuildMeta {
 	pub afk_channel_id: Option<Id<ChannelMarker>>,
 	pub afk_timeout: AfkTimeout,
@@ -90,7 +91,7 @@ impl GuildMeta {
 	}
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Role {
 	pub color: u32,
 	pub hoist: bool,
@@ -117,7 +118,7 @@ impl From<&ModelRole> for Role {
 
 /// A channel or an active thread. Archived threads are not kept: Discord does
 /// not send them on connect either, and a new message unarchives a thread first.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Channel {
 	pub bitrate: Option<u32>,
 	pub kind: ChannelType,
@@ -151,7 +152,7 @@ impl From<&ModelChannel> for Channel {
 	}
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Emoji {
 	pub id: Id<EmojiMarker>,
 	pub animated: bool,
@@ -174,7 +175,7 @@ impl From<&ModelEmoji> for Emoji {
 	}
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct VoiceState {
 	pub channel_id: Id<ChannelMarker>,
 	/// Muted by a moderator, not by the user.

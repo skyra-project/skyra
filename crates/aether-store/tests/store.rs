@@ -2,7 +2,7 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use aether_store::{Before, Messages, Retention, Store};
+use aether_store::{Before, Guild, Messages, Retention, Store};
 use serde_json::{Value, json};
 use twilight_model::{
 	gateway::event::Event,
@@ -88,10 +88,12 @@ fn personal_data_is_kept_only_where_needed() {
 		assert!(guild.me.is_some());
 	});
 
-	assert!(store.set_retention(GUILD, MEMBERS));
+	store.set_retention(GUILD, MEMBERS);
+	assert_eq!(store.read(GUILD, Guild::needs_members), Some(true));
 	store.apply(&chunk(0, 1, &[5, 6]));
 	assert_eq!(known_members(&store), [5, 6]);
-	assert!(!store.set_retention(GUILD, MEMBERS));
+	store.set_retention(GUILD, MEMBERS);
+	assert_eq!(store.read(GUILD, Guild::needs_members), Some(false));
 
 	store.set_retention(GUILD, Retention::default());
 	assert!(known_members(&store).is_empty());

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use twilight_model::{
 	channel::Channel as ModelChannel,
 	gateway::payload::incoming::ThreadListSync,
@@ -14,7 +15,7 @@ use crate::{
 	Before, Channel, Emoji, GuildMeta, Member, Members, Messages, Retention, Role, VoiceState, models::role_order,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Guild {
 	pub id: Id<GuildMarker>,
 	/// `false` during a Discord outage. The rest is what was last known.
@@ -27,8 +28,12 @@ pub struct Guild {
 	/// Skyra's own member, kept in every guild for permission checks.
 	pub me: Option<Member>,
 	/// `None` when no feature of this guild needs them.
+	/// Left out of the snapshot, so the disk never has them.
+	#[serde(skip)]
 	pub members: Option<Members>,
 	/// `None` when no feature of this guild needs them.
+	/// Left out of the snapshot, so the disk never has them.
+	#[serde(skip)]
 	pub messages: Option<Messages>,
 }
 

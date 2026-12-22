@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
+use std::{
+	collections::{HashMap, HashSet},
+	sync::Arc,
+	time::SystemTime,
+};
 
 use compact_str::CompactString;
 use parking_lot::RwLock;
@@ -73,14 +77,16 @@ impl Store {
 		self.guilds.read().keys().copied().collect()
 	}
 
+	/// Adds a guild from a snapshot.
+	pub fn restore(&self, guild: Guild) {
+		self.guilds.write().insert(guild.id, Arc::new(RwLock::new(guild)));
+	}
+
 	/// Call this after a guild's first `GUILD_CREATE` and whenever its settings
-	/// change. Returns whether its members have to be requested.
-	pub fn set_retention(&self, id: Id<GuildMarker>, retention: Retention) -> bool {
-		self.write(id, |guild| {
-			guild.set_retention(retention);
-			guild.needs_members()
-		})
-		.unwrap_or_default()
+	/// change. Its members may have to be requested after it, see
+	/// [`Guild::needs_members`].
+	pub fn set_retention(&self, id: Id<GuildMarker>, retention: Retention) {
+		self.write(id, |guild| guild.set_retention(retention));
 	}
 
 	/// Forgets messages older than [`Messages::LIFETIME`](crate::Messages).
@@ -103,6 +109,15 @@ impl Store {
 
 	fn try_apply(&self, event: &Event) -> Option<Before> {
 		match event {
+			// Skyra may have left guilds while the shard was disconnected.
+			Event::Ready(event) => {
+				let shard = event.shard?;
+				let ids = event.guilds.iter().map(|guild| guild.id).collect::<HashSet<_>>();
+				let is_of_shard =
+					|id: &Id<GuildMarker>| (id.get() >> 22) % u64::from(shard.total()) == u64::from(shard.number());
+				self.guilds.write().retain(|id, _| !is_of_shard(id) || ids.contains(id));
+				None
+			}
 			Event::GuildCreate(event) => match &**event {
 				GuildCreate::Available(guild) => {
 					if self.write(guild.id, |current| current.reconnect(guild, self.me)).is_none() {

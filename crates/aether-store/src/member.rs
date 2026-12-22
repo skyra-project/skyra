@@ -1,6 +1,7 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use compact_str::CompactString;
+use serde::{Deserialize, Serialize};
 use twilight_model::{
 	gateway::payload::incoming::MemberUpdate,
 	guild::Member as ModelMember,
@@ -13,7 +14,7 @@ use twilight_model::{
 
 /// What the member logs compare. Everything else about a member comes from the
 /// event or the interaction that needs it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Member {
 	pub roles: Box<[Id<RoleMarker>]>,
 	pub nick: Option<Box<str>>,

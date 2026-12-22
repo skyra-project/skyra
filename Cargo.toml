@@ -11,17 +11,24 @@ version      = "8.0.0-alpha.0"
 
 [workspace.dependencies]
 aether-db                = { path = "crates/aether-db" }
+aether-store             = { path = "crates/aether-store" }
+anyhow                   = "1.0"
 bitflags                 = "2.13"
 compact_str              = { version = "0.10.0", features = ["serde"] }
 parking_lot              = "0.13.0"
 regex                    = "1.12"
+rustls                   = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 serde                    = { version = "1.0", features = ["derive"] }
 serde_json               = "1.0"
 sqlx                     = { version = "0.9.1", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "time"] }
 thiserror                = "2.0"
 time                     = "0.3"
-tokio                    = { version = "1.55", features = ["macros", "rt-multi-thread", "sync"] }
+tokio                    = { version = "1.55", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing                  = "0.1"
+tracing-subscriber       = { version = "0.3", features = ["env-filter"] }
 twilight-cache-inmemory  = "0.18.0"
+twilight-gateway         = "0.18.0"
+twilight-http            = "0.18.0"
 twilight-model           = "0.18.0"
 twilight-util            = { version = "0.18.0", features = ["permission-calculator"] }
 word-match               = { git = "https://github.com/skyra-project/word-match", branch = "refactor/library-crate" }

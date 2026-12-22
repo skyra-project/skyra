@@ -10,6 +10,7 @@ version.workspace      = true
 [dependencies]
 compact_str.workspace    = true
 parking_lot.workspace    = true
+serde.workspace          = true
 twilight-model.workspace = true
 twilight-util.workspace  = true
 

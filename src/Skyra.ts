@@ -2,6 +2,7 @@ import '#lib/setup';
 
 import { SkyraClient } from '#lib/SkyraClient';
 import { rootFolder } from '#utils/constants';
+import { cleanErrorReport } from '#utils/error-reports';
 import { container } from '@sapphire/framework';
 import * as Sentry from '@sentry/node';
 import { envIsDefined, envParseString } from '@skyra/env-utilities';
@@ -12,6 +13,7 @@ const client = new SkyraClient();
 if (envIsDefined('SENTRY_URL')) {
 	Sentry.init({
 		dsn: envParseString('SENTRY_URL'),
+		beforeSend: cleanErrorReport,
 		integrations: [
 			Sentry.consoleIntegration(),
 			Sentry.functionToStringIntegration(),

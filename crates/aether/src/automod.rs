@@ -40,9 +40,13 @@ type GuildId = Id<GuildMarker>;
 
 /// How long what Discord says about an invite counts.
 const INVITE_LIFETIME: StdDuration = StdDuration::from_secs(15 * 60);
-/// A message with more invites than this is blocked without asking Discord
-/// about each.
-const MAXIMUM_INVITES: usize = 10;
+const MINUTE: StdDuration = StdDuration::from_secs(60);
+/// How many invites of a message Discord is asked about, before the server's
+/// limit counts.
+const INVITES: u32 = 10;
+/// How many more a server can ask about in a minute. All servers share what
+/// Discord allows.
+const MORE_INVITES: u32 = 100;
 /// How much a softban deletes.
 const SOFTBAN_MESSAGES: Duration = Duration::minutes(5);
 
@@ -52,6 +56,9 @@ pub struct Invites {
 	known: Mutex<HashMap<Box<str>, (InviteTarget, Instant)>>,
 	/// One at a time, so that a raid with one invite asks once.
 	asking: tokio::sync::Mutex<()>,
+	/// How many each server asked about over the limit of a message, and since
+	/// when.
+	more: Mutex<HashMap<GuildId, (u32, Instant)>>,
 }
 
 impl Invites {
@@ -59,8 +66,20 @@ impl Invites {
 		self.known.lock().get(code).filter(|(_, at)| at.elapsed() < INVITE_LIFETIME).map(|(target, _)| *target)
 	}
 
+	/// Whether a server can ask about one more.
+	fn can_ask_more(&self, guild: GuildId) -> bool {
+		let mut more = self.more.lock();
+		let (count, since) = more.entry(guild).or_insert_with(|| (0, Instant::now()));
+		if since.elapsed() >= MINUTE {
+			(*count, *since) = (0, Instant::now());
+		}
+		*count += 1;
+		*count <= MORE_INVITES
+	}
+
 	pub fn sweep(&self) {
 		self.known.lock().retain(|_, (_, at)| at.elapsed() < INVITE_LIFETIME);
+		self.more.lock().retain(|_, (_, since)| since.elapsed() < MINUTE);
 	}
 }
 
@@ -227,12 +246,22 @@ impl Bot {
 	}
 
 	async fn has_blocked_invite(&self, guild: GuildId, settings: &GuildSettings, invites: &[Invite]) -> bool {
-		if invites.len() > MAXIMUM_INVITES || invites.iter().any(|invite| !invite.official) {
+		let is_blocked = |target: InviteTarget| !target.is_allowed(settings, guild);
+		let is_known_blocked =
+			|invite: &Invite| !invite.official || self.invites.get(&invite.code).is_some_and(is_blocked);
+		if invites.iter().any(is_known_blocked) {
 			return true;
 		}
+		let mut asked = 0;
 		for invite in invites {
+			if self.invites.get(&invite.code).is_none() {
+				asked += 1;
+				if asked > INVITES && !self.invites.can_ask_more(guild) {
+					return true;
+				}
+			}
 			// Without an answer, the message gets the benefit of the doubt.
-			if self.resolve_invite(&invite.code).await.is_some_and(|target| !target.is_allowed(settings, guild)) {
+			if self.resolve_invite(&invite.code).await.is_some_and(is_blocked) {
 				return true;
 			}
 		}

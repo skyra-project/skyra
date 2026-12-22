@@ -22,8 +22,9 @@ const TICK: StdDuration = StdDuration::from_secs(5);
 const BATCH: i64 = 50;
 /// How long Discord may take to send the guilds after a start.
 const STARTING: StdDuration = StdDuration::from_secs(600);
-/// How long to keep trying to end an action.
-const PATIENCE: Duration = Duration::days(30);
+/// How long to wait for a moderator to change what keeps an action from ending.
+/// The case stays open until then.
+const LONGEST_WAIT: Duration = Duration::HOUR;
 
 /// Runs until it is dropped.
 pub async fn run(bot: Arc<Bot>) {
@@ -62,14 +63,13 @@ impl Bot {
 		let Some(case) = self.database.case(task.guild_id, task.case_id).await? else {
 			return self.database.delete_task(row.id).await;
 		};
-		let is_closed = case.flags.intersects(CaseFlags::UNDO | CaseFlags::ARCHIVED | CaseFlags::COMPLETED);
-		let Some(end) = case.expires_at().filter(|_| !is_closed) else {
+		let Some(end) = case.expires_at().filter(|_| case.is_open()) else {
 			return self.database.delete_task(row.id).await;
 		};
 
 		match self.store.read(case.guild_id, |guild| guild.available) {
 			Some(true) => {}
-			None if !is_starting => return self.retry_end(row.id, &case, end, now).await,
+			None if !is_starting => return self.database.postpone_task(row.id, now + LONGEST_WAIT).await,
 			_ => return self.database.postpone_task(row.id, now + Duration::minutes(1)).await,
 		}
 		if case.kind == Some(CaseKind::Timeout) && end > now {
@@ -80,9 +80,10 @@ impl Bot {
 			return self.complete(row.id, &case).await;
 		};
 		match self.moderate(request).await {
+			// Saving the new case completed the old one.
+			Ok(_) => Ok(()),
 			// There is nothing left to end.
-			Ok(_)
-			| Err(
+			Err(
 				ModerationError::NotActive
 				| ModerationError::NotMember
 				| ModerationError::RoleNotConfigured
@@ -90,7 +91,12 @@ impl Bot {
 			) => self.complete(row.id, &case).await,
 			Err(error) => {
 				tracing::warn!(guild = %case.guild_id, case = case.id, %error, "could not end a timed action");
-				self.retry_end(row.id, &case, end, now).await
+				let wait = if error.is_outage() {
+					Duration::MINUTE
+				} else {
+					(now - end).clamp(Duration::seconds(30), LONGEST_WAIT)
+				};
+				self.database.postpone_task(row.id, now + wait).await
 			}
 		}
 	}
@@ -125,9 +131,10 @@ impl Bot {
 			moderator: None,
 			action,
 			lift: true,
+			ends: Some(case.id),
 			duration: None,
 			reason: case.duration.map(render::expired),
-			image_url: None,
+			evidence: None,
 			message: if settings.messages_moderation_dm { DirectMessage::Anonymous } else { DirectMessage::None },
 		}))
 	}
@@ -158,22 +165,6 @@ impl Bot {
 			}
 		};
 		self.database.postpone_task(row, next).await
-	}
-
-	/// Waits longer the more time has passed, and gives up in the end.
-	async fn retry_end(
-		&self,
-		row: i32,
-		case: &Case,
-		end: OffsetDateTime,
-		now: OffsetDateTime,
-	) -> aether_db::Result<()> {
-		let overdue = now - end;
-		if overdue > PATIENCE {
-			tracing::warn!(guild = %case.guild_id, case = case.id, "gave up on ending a timed action");
-			return self.complete(row, case).await;
-		}
-		self.database.postpone_task(row, now + overdue.clamp(Duration::seconds(30), Duration::DAY)).await
 	}
 
 	async fn complete(&self, row: i32, case: &Case) -> aether_db::Result<()> {

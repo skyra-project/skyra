@@ -53,6 +53,7 @@ pub fn log(offence: Offence, infractions: &[&Infraction]) -> Vec<Component> {
 		headline: format!("**{what}** · {} in <#{}>", person(offence.username, offence.user), offence.channel),
 		facts: Vec::new(),
 		quote: Some(offence.content.to_owned()),
+		image: None,
 		footer: format!(
 			"Automod: {filters} · [{}]({})",
 			if offence.deleted { "Jump to where it was" } else { "Jump to message" },

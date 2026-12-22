@@ -31,7 +31,7 @@ pub enum CaseKind {
 }
 
 impl CaseKind {
-	const ALL: [Self; 16] = [
+	pub const ALL: [Self; 16] = [
 		Self::Ban,
 		Self::Kick,
 		Self::Mute,
@@ -107,6 +107,11 @@ pub struct Case {
 }
 
 impl Case {
+	/// Whether the action was neither lifted nor left alone since.
+	pub fn is_open(&self) -> bool {
+		!self.flags.intersects(CLOSED)
+	}
+
 	pub fn expires_at(&self) -> Option<OffsetDateTime> {
 		self.created_at?.checked_add(self.duration?)
 	}
@@ -136,12 +141,27 @@ pub struct NewCase<'a> {
 	pub kind: CaseKind,
 	/// Whether this lifts the action instead of applying it.
 	pub undo: bool,
+	/// The case that this one ends.
+	pub ends: Option<i32>,
 	pub duration: Option<Duration>,
 	pub reason: Option<&'a str>,
-	pub image_url: Option<&'a str>,
 	pub extra_data: Option<&'a Value>,
 	pub completes: Option<Completes<'a>>,
 }
+
+/// Which cases to read. By default all of them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CaseFilter {
+	pub user: Option<Id<UserMarker>>,
+	pub kind: Option<CaseKind>,
+	/// Only those that still have to end.
+	pub is_pending: bool,
+}
+
+/// The first parameters are the guild and the fields of a [`CaseFilter`].
+const FILTER: &str = r#""guild_id" = $1 AND ($2::varchar IS NULL OR "user_id" = $2)
+	AND ($3::smallint IS NULL OR "type" = $3)
+	AND ($4::smallint IS NULL OR ("duration" > 0 AND "metadata" & $4 = 0))"#;
 
 #[derive(Clone, Debug)]
 pub struct CreatedCase {
@@ -171,8 +191,8 @@ const CLOSED: CaseFlags = CaseFlags::UNDO.union(CaseFlags::ARCHIVED).union(CaseF
 /// that, see [`Case::next_run`].
 pub const MAXIMUM_TIMEOUT: Duration = Duration::days(28);
 
-const COLUMNS: &str = r#""case_id", "guild_id", "created_at", "duration", "extra_data", "moderator_id", "user_id", "reason", "image_url", "type", "metadata""#;
-const LOG_COLUMNS: &str = r#""log_channel_id", "log_message_id""#;
+const COLUMNS: &str = r#""case_id", "guild_id", "created_at", "duration", "extra_data", "moderator_id", "user_id", "reason", "type", "metadata""#;
+const LOG_COLUMNS: &str = r#""image_url", "log_channel_id", "log_message_id""#;
 
 impl Database {
 	/// Creates a case, completes the ones it replaces and schedules its end, all
@@ -181,10 +201,22 @@ impl Database {
 		let mut transaction = self.pool.begin().await?;
 		lock_guild(&mut transaction, new.guild_id).await?;
 
-		let completed = match new.completes {
+		let mut completed = match new.completes {
 			Some(completes) => complete_open(&mut transaction, new.guild_id, new.user_id, completes).await?,
 			None => vec![],
 		};
+		if let Some(id) = new.ends.filter(|id| !completed.contains(id)) {
+			sqlx::query(
+				r#"UPDATE "moderation" SET "metadata" = "metadata" | $3 WHERE "guild_id" = $1 AND "case_id" = $2"#,
+			)
+			.bind(ids::text(new.guild_id))
+			.bind(id)
+			.bind(CaseFlags::COMPLETED.bits())
+			.execute(&mut *transaction)
+			.await?;
+			unschedule(&mut transaction, new.guild_id, &[id]).await?;
+			completed.push(id);
+		}
 
 		let duration = new.duration.filter(|duration| duration.is_positive());
 		let mut flags = CaseFlags::empty();
@@ -192,7 +224,7 @@ impl Database {
 		flags.set(CaseFlags::TEMPORARY, duration.is_some());
 		let query = format!(
 			r#"INSERT INTO "moderation" ({COLUMNS})
-			SELECT COALESCE(MAX("case_id"), 0) + 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+			SELECT COALESCE(MAX("case_id"), 0) + 1, $1, $2, $3, $4, $5, $6, $7, $8, $9
 			FROM "moderation" WHERE "guild_id" = $1
 			RETURNING {COLUMNS}, {LOG_COLUMNS}"#
 		);
@@ -204,7 +236,6 @@ impl Database {
 			.bind(ids::text(new.moderator_id))
 			.bind(ids::text(new.user_id))
 			.bind(new.reason)
-			.bind(new.image_url)
 			.bind(new.kind as i16)
 			.bind(flags.bits())
 			.fetch_one(&mut *transaction)
@@ -226,44 +257,49 @@ impl Database {
 		row.as_ref().map(read).transpose()
 	}
 
-	/// The user's latest case of this kind that is neither lifted nor archived.
-	pub async fn open_case(
+	/// The user's latest case of this kind, about this role if there is one.
+	/// Archived cases do not count.
+	pub async fn latest_case(
 		&self,
 		guild: Id<GuildMarker>,
 		user: Id<UserMarker>,
 		kind: CaseKind,
+		role: Option<Id<RoleMarker>>,
 	) -> Result<Option<Case>> {
 		let query = format!(
 			r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation"
 			WHERE "guild_id" = $1 AND "user_id" = $2 AND "type" = $3 AND "metadata" & $4 = 0
+				AND ($5::text IS NULL OR "extra_data"->>'role' = $5)
 			ORDER BY "case_id" DESC LIMIT 1"#
 		);
 		let row = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(guild))
 			.bind(ids::text(user))
 			.bind(kind as i16)
-			.bind(CLOSED.bits())
+			.bind(CaseFlags::ARCHIVED.bits())
+			.bind(role.map(ids::text))
 			.fetch_optional(&self.pool)
 			.await?;
 		row.as_ref().map(read).transpose()
 	}
 
-	/// A page of a guild's cases, newest first, optionally of one user.
+	/// A page of a guild's cases, newest first.
 	pub async fn cases(
 		&self,
 		guild: Id<GuildMarker>,
-		user: Option<Id<UserMarker>>,
+		filter: CaseFilter,
 		limit: i64,
 		offset: i64,
 	) -> Result<Vec<Case>> {
 		let query = format!(
 			r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation"
-			WHERE "guild_id" = $1 AND ($2::varchar IS NULL OR "user_id" = $2)
-			ORDER BY "case_id" DESC LIMIT $3 OFFSET $4"#
+			WHERE {FILTER} ORDER BY "case_id" DESC LIMIT $5 OFFSET $6"#
 		);
 		let rows = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(guild))
-			.bind(user.map(ids::text))
+			.bind(filter.user.map(ids::text))
+			.bind(filter.kind.map(|kind| kind as i16))
+			.bind(filter.is_pending.then_some(CLOSED.bits()))
 			.bind(limit)
 			.bind(offset)
 			.fetch_all(&self.pool)
@@ -271,22 +307,48 @@ impl Database {
 		rows.iter().map(read).collect()
 	}
 
-	/// Remembers the message about a case in the moderation log.
+	/// How many cases there are of each kind. Those that lift an action or are
+	/// archived count together, as `None`.
+	pub async fn count_cases(
+		&self,
+		guild: Id<GuildMarker>,
+		filter: CaseFilter,
+	) -> Result<Vec<(Option<CaseKind>, i64)>> {
+		let query = format!(
+			r#"SELECT CASE WHEN "metadata" & $5 = 0 THEN "type" END, COUNT(*) FROM "moderation"
+			WHERE {FILTER} GROUP BY 1 ORDER BY 2 DESC, 1"#
+		);
+		let rows = sqlx::query_as::<_, (Option<i16>, i64)>(sqlx::AssertSqlSafe(query))
+			.bind(ids::text(guild))
+			.bind(filter.user.map(ids::text))
+			.bind(filter.kind.map(|kind| kind as i16))
+			.bind(filter.is_pending.then_some(CLOSED.bits()))
+			.bind((CaseFlags::UNDO | CaseFlags::ARCHIVED).bits())
+			.fetch_all(&self.pool)
+			.await?;
+		Ok(rows.into_iter().map(|(kind, count)| (kind.and_then(CaseKind::from_i16), count)).collect())
+	}
+
+	/// Remembers the message about a case in the moderation log, and the image
+	/// that it holds.
 	pub async fn set_case_log(
 		&self,
 		guild: Id<GuildMarker>,
 		id: i32,
 		channel: Id<ChannelMarker>,
 		message: Id<MessageMarker>,
+		image: Option<&str>,
 	) -> Result<()> {
 		sqlx::query(
-			r#"UPDATE "moderation" SET "log_channel_id" = $3, "log_message_id" = $4
+			r#"UPDATE "moderation"
+			SET "log_channel_id" = $3, "log_message_id" = $4, "image_url" = COALESCE($5, "image_url")
 			WHERE "guild_id" = $1 AND "case_id" = $2"#,
 		)
 		.bind(ids::text(guild))
 		.bind(id)
 		.bind(ids::text(channel))
 		.bind(ids::text(message))
+		.bind(image)
 		.execute(&self.pool)
 		.await
 		.map(drop)

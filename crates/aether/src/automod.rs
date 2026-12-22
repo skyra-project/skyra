@@ -377,9 +377,10 @@ impl Bot {
 			moderator: None,
 			action,
 			lift: false,
+			ends: None,
 			duration,
 			reason: Some(render::reason(filter, hard.threshold)),
-			image_url: None,
+			evidence: None,
 			message: DirectMessage::None,
 		};
 		match self.moderate(request).await {

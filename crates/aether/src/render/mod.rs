@@ -5,13 +5,14 @@
 //! phones show an empty notification for a card.
 
 pub mod automod;
+pub mod commands;
 pub mod moderation;
 
 use time::{Duration, OffsetDateTime};
 use twilight_model::{
 	channel::message::{
 		Component,
-		component::{Container, TextDisplay},
+		component::{Container, MediaGallery, MediaGalleryItem, TextDisplay, UnfurledMediaItem},
 	},
 	id::{Id, marker::UserMarker},
 };
@@ -25,6 +26,8 @@ pub enum Tone {
 	Amber = 0xff_c1_07,
 	/// Something was given back or lifted.
 	Green = 0x4c_af_50,
+	/// An answer.
+	Blue = 0x1e_88_e5,
 }
 
 /// The most characters in the texts of a card. Discord counts UTF-16 units.
@@ -42,6 +45,8 @@ pub struct Card {
 	pub facts: Vec<String>,
 	/// Written by someone else.
 	pub quote: Option<String>,
+	/// The name of an image that is attached to the message.
+	pub image: Option<String>,
 	pub footer: String,
 }
 
@@ -59,16 +64,29 @@ impl Card {
 			let quote = shorten(&quote, MAXIMUM_CARD - used - 3 * MARK.len());
 			texts.extend(split(&quote, MAXIMUM_TEXT - MARK.len()).map(|part| format!("{MARK}{part}")));
 		}
-		texts.push(footer);
-		let components =
-			texts.into_iter().map(|content| Component::TextDisplay(TextDisplay { content, id: None })).collect();
-		vec![Component::Container(Container {
-			accent_color: Some(Some(self.tone as u32)),
-			components,
-			id: None,
-			spoiler: None,
-		})]
+		let mut components = texts.into_iter().map(text).collect::<Vec<_>>();
+		if let Some(name) = self.image {
+			let media = UnfurledMediaItem {
+				content_type: None,
+				height: None,
+				proxy_url: None,
+				url: format!("attachment://{name}"),
+				width: None,
+			};
+			let items = vec![MediaGalleryItem { description: None, media, spoiler: None }];
+			components.push(Component::MediaGallery(MediaGallery { id: None, items }));
+		}
+		components.push(text(footer));
+		card(self.tone, components)
 	}
+}
+
+fn text(content: String) -> Component {
+	Component::TextDisplay(TextDisplay { content, id: None })
+}
+
+fn card(tone: Tone, components: Vec<Component>) -> Vec<Component> {
+	vec![Component::Container(Container { accent_color: Some(Some(tone as u32)), components, id: None, spoiler: None })]
 }
 
 /// A user with their ID, which always directly follows them. The name is text,

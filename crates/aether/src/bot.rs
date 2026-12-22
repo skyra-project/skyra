@@ -8,6 +8,7 @@ use aether_automod::Automod;
 use aether_db::{Database, GuildSettings, SettingsStore};
 use aether_store::{Guild, Retention, Store};
 use parking_lot::Mutex;
+use time::OffsetDateTime;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use twilight_gateway::{Event, EventTypeFlags, MessageSender};
@@ -48,12 +49,15 @@ pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
 	.union(EventTypeFlags::MESSAGE_UPDATE)
 	.union(EventTypeFlags::MESSAGE_DELETE)
 	.union(EventTypeFlags::MESSAGE_DELETE_BULK)
-	.union(EventTypeFlags::REACTION_ADD);
+	.union(EventTypeFlags::REACTION_ADD)
+	.union(EventTypeFlags::INTERACTION_CREATE);
 
 /// What every feature shares.
 pub struct Bot {
 	pub me: Id<UserMarker>,
 	pub http: Client,
+	/// For everything that is not Discord's API.
+	pub web: reqwest::Client,
 	pub database: Database,
 	pub settings: SettingsStore,
 	pub store: Store,
@@ -83,6 +87,7 @@ impl Bot {
 			Self {
 				me,
 				http,
+				web: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("TLS is set up"),
 				database,
 				settings,
 				store: Store::new(me),
@@ -124,6 +129,31 @@ impl Bot {
 			Event::MessageCreate(event) => self.check_message(event, false),
 			Event::MessageUpdate(event) => self.check_message(event, true),
 			Event::ReactionAdd(event) => self.check_reaction(event),
+			Event::InteractionCreate(event) => self.interact(event),
+			Event::MemberAdd(event) => {
+				let (bot, guild, user) = (Arc::clone(self), event.guild_id, event.member.user.id);
+				let now = OffsetDateTime::now_utc().unix_timestamp();
+				let is_timed_out = event.member.communication_disabled_until.is_some_and(|until| until.as_secs() > now);
+				tokio::spawn(async move {
+					for wait in [5, 60, 600, 0] {
+						let Err(error) = bot.welcome_back(guild, user, is_timed_out).await else { return };
+						tracing::warn!(%guild, %error, "could not continue the punishments of a member");
+						if !error.is_outage() {
+							return;
+						}
+						tokio::time::sleep(Duration::from_secs(wait)).await;
+					}
+				});
+			}
+			Event::VoiceStateUpdate(event) if event.mute && event.channel_id.is_some() => {
+				let Some(guild) = event.guild_id else { return };
+				let (bot, user) = (Arc::clone(self), event.user_id);
+				tokio::spawn(async move {
+					if let Err(error) = bot.end_voice_mute(guild, user).await {
+						tracing::warn!(%guild, %error, "could not end a voice mute");
+					}
+				});
+			}
 			_ => {}
 		}
 	}

@@ -64,6 +64,20 @@ impl Database {
 			.map(drop)
 	}
 
+	/// Makes the end of a case due now.
+	pub async fn hasten_task(&self, guild: Id<GuildMarker>, case: i32) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "schedule" SET "time" = $3 WHERE "task_id" LIKE 'moderationEnd%' AND "time" > $3
+				AND "data"->>'guildID' = $1 AND ("data"->>'caseID')::int = $2"#,
+		)
+		.bind(guild.to_string())
+		.bind(case)
+		.bind(cases::utc(OffsetDateTime::now_utc()))
+		.execute(&self.pool)
+		.await
+		.map(drop)
+	}
+
 	pub async fn delete_task(&self, id: i32) -> Result<()> {
 		sqlx::query(r#"DELETE FROM "schedule" WHERE "id" = $1"#).bind(id).execute(&self.pool).await.map(drop)
 	}

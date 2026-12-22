@@ -7,7 +7,10 @@ use std::{
 	time::Duration as StdDuration,
 };
 
-use aether_db::{Case, CaseKind, Completes, GuildSettings, MAXIMUM_TIMEOUT, NewCase, settings::StickyRoles};
+use aether_db::{
+	Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, GuildSettings, MAXIMUM_TIMEOUT, NewCase,
+	settings::StickyRoles,
+};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
@@ -16,6 +19,7 @@ use twilight_http::{api_error::ApiError, error::ErrorType, request::AuditLogReas
 use twilight_model::{
 	channel::message::MessageFlags,
 	guild::{Member, Permissions},
+	http::attachment::Attachment,
 	id::{
 		Id,
 		marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker},
@@ -36,6 +40,9 @@ type UserId = Id<UserMarker>;
 /// herself. She often checks several messages of a member at once.
 const RECENT: Duration = Duration::seconds(10);
 
+/// Marks a case that lifted something while the user was away.
+const AWAY: &str = "away";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
 	Ban {
@@ -51,13 +58,20 @@ pub enum Action {
 	/// Only ever lifted. New ones are timeouts.
 	Mute,
 	VoiceMute,
-	#[expect(dead_code, reason = "only a command does it")]
 	VoiceKick,
 	/// The nickname to set, which for a lift is the one before.
 	Nickname(Option<String>),
 	RoleAdd(RoleId),
 	RoleRemove(RoleId),
 	Restriction(Restriction),
+}
+
+/// An image that a moderator attached.
+#[derive(Clone, Debug)]
+pub struct Evidence {
+	pub url: String,
+	/// The name to upload it with, which says what kind of image it is.
+	pub filename: &'static str,
 }
 
 /// Something a role takes from members, by its permissions in the channels.
@@ -71,6 +85,8 @@ pub enum Restriction {
 }
 
 impl Restriction {
+	const ALL: [Self; 5] = [Self::Attachment, Self::Embed, Self::Emoji, Self::Reaction, Self::Voice];
+
 	fn role(self, settings: &GuildSettings) -> Option<RoleId> {
 		match self {
 			Self::Attachment => settings.roles_restricted_attachment,
@@ -156,10 +172,13 @@ pub struct Request {
 	pub action: Action,
 	/// Whether to end the action instead of applying it.
 	pub lift: bool,
+	/// The case whose time is over.
+	pub ends: Option<i32>,
 	/// A timeout needs one.
 	pub duration: Option<Duration>,
 	pub reason: Option<String>,
-	pub image_url: Option<String>,
+	/// It is only kept in the moderation log.
+	pub evidence: Option<Evidence>,
 	pub message: DirectMessage,
 }
 
@@ -170,12 +189,10 @@ pub enum DirectMessage {
 	None,
 	Anonymous,
 	/// Names the moderator.
-	#[expect(dead_code, reason = "only commands have a moderator")]
 	Signed,
 }
 
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "commands reply with it")]
 pub struct Outcome {
 	pub case: Case,
 	/// Whether the direct message arrived. `None` when there was none to send.
@@ -208,8 +225,23 @@ pub enum ModerationError {
 	NotRecorded(#[source] aether_db::Error),
 	#[error(transparent)]
 	Database(#[from] aether_db::Error),
+	#[error("Discord's answer could not be read")]
+	Unreadable(#[from] twilight_http::response::DeserializeBodyError),
 	#[error(transparent)]
 	Discord(twilight_http::Error),
+}
+
+impl ModerationError {
+	/// Whether it can go away without anyone changing something.
+	pub fn is_outage(&self) -> bool {
+		match self {
+			Self::NotRecorded(_) | Self::Database(_) | Self::Unreadable(_) => true,
+			Self::Discord(error) => {
+				!matches!(error.kind(), ErrorType::Response { status, .. } if status.get() / 100 == 4)
+			}
+			_ => false,
+		}
+	}
 }
 
 type Result<T, E = ModerationError> = std::result::Result<T, E>;
@@ -289,15 +321,16 @@ impl Bot {
 				return Err(error);
 			}
 		};
+
+		let case = self.record(&request, extra_data).await?;
+		// The case comes first: without it, the end of an action runs again.
 		if !request.action.removes() || request.lift {
 			(notified, _) = self.notify(&request).await;
 		}
-
-		let case = self.record(&request, extra_data).await?;
 		let bot = Arc::clone(&self);
 		let announced = case.clone();
 		let username = request.username.or_else(|| context.member.map(|member| member.user.name));
-		self.tasks.spawn(async move { bot.announce(announced, username).await });
+		self.tasks.spawn(async move { bot.announce(announced, username, request.evidence).await });
 		Ok(Outcome { case, notified })
 	}
 
@@ -318,6 +351,12 @@ impl Bot {
 
 		if request.moderator.is_none() && !lift && action.removes() && self.was_removed(guild, user).await? {
 			return Err(ModerationError::AlreadyActive);
+		}
+
+		if let Some(id) = request.ends
+			&& !self.is_last(guild, user, action, id).await?
+		{
+			return Err(ModerationError::NotActive);
 		}
 
 		let role = match action {
@@ -347,26 +386,27 @@ impl Bot {
 			return Ok(Context { member: None, role, mute: None });
 		}
 
-		let gives_back = lift && matches!(action, Action::Mute | Action::Restriction(_));
+		let gives_back =
+			lift && matches!(action, Action::Mute | Action::Restriction(_) | Action::Timeout | Action::VoiceMute);
 		let member = match self.http.guild_member(guild, user).await {
-			Ok(response) => Some(response.model().await.map_err(|error| {
-				tracing::error!(%error, "could not read a member");
-				ModerationError::NotMember
-			})?),
+			Ok(response) => Some(response.model().await?),
 			Err(error) => match ModerationError::from(error) {
-				// They would get the role again when they come back.
+				// It would apply again when they come back.
 				ModerationError::NotMember if gives_back => None,
 				error => return Err(error),
 			},
 		};
 		let mute = match action {
-			Action::Mute => self.database.open_case(guild, user, CaseKind::Mute).await?,
+			Action::Mute => self.database.latest_case(guild, user, CaseKind::Mute, None).await?.filter(Case::is_open),
 			_ => None,
 		};
 
+		let is_sticky =
+			|role| settings.sticky_roles.iter().any(|sticky| sticky.user == user && sticky.roles.contains(&role));
 		let holds = |role: RoleId| match &member {
-			Some(member) => member.roles.contains(&role),
-			None => settings.sticky_roles.iter().any(|sticky| sticky.user == user && sticky.roles.contains(&role)),
+			// A mute may have taken the role of a restriction.
+			Some(member) => member.roles.contains(&role) || (gives_back && is_sticky(role)),
+			None => is_sticky(role),
 		};
 		let is_active = match (action, &member) {
 			(Action::Timeout, Some(member)) => member
@@ -375,6 +415,13 @@ impl Bot {
 			(Action::VoiceMute, Some(member)) => member.mute,
 			(Action::Nickname(nickname), Some(member)) => (member.nick == *nickname) != lift,
 			(Action::RoleRemove(role), Some(_)) => !holds(*role),
+			(Action::Timeout | Action::VoiceMute, None) => {
+				let latest = self.database.latest_case(guild, user, action.kind(), None).await?;
+				latest.is_some_and(|case| {
+					case.is_open()
+						&& case.expires_at().is_none_or(|end| end > OffsetDateTime::now_utc() || request.ends.is_some())
+				})
+			}
 			(Action::Mute, _) => mute.is_some() || role.is_some_and(holds),
 			(Action::RoleAdd(_) | Action::Restriction(_), _) => role.is_some_and(holds),
 			_ => lift,
@@ -385,6 +432,19 @@ impl Bot {
 			Err(ModerationError::NotActive)
 		} else {
 			Err(ModerationError::AlreadyActive)
+		}
+	}
+
+	/// Whether a case is what keeps the action active. A later one may last
+	/// longer.
+	async fn is_last(&self, guild: GuildId, user: UserId, action: &Action, id: i32) -> Result<bool> {
+		let case = match action.completes() {
+			Some(Completes { role, .. }) => self.database.latest_case(guild, user, action.kind(), role).await?,
+			None => None,
+		};
+		match case {
+			Some(case) if case.is_open() => Ok(case.id == id),
+			_ => Ok(self.database.case(guild, id).await?.is_some_and(|case| case.is_open())),
 		}
 	}
 
@@ -419,6 +479,9 @@ impl Bot {
 		let update = || http.update_guild_member(guild, user).reason(&reason);
 
 		match action {
+			Action::Timeout | Action::VoiceMute if context.member.is_none() => {
+				return Ok(Some(json!({ AWAY: true })));
+			}
 			Action::Ban { delete_messages } if !lift => {
 				http.create_ban(guild, user).delete_message_seconds(seconds(*delete_messages)).reason(&reason).await?;
 			}
@@ -500,7 +563,8 @@ impl Bot {
 			let taken = context.mute.as_ref().and_then(|case| case.extra_data.as_ref()?.as_array());
 			let taken = taken.into_iter().flatten().filter_map(|role| role.as_str()?.parse::<RoleId>().ok());
 			let mut roles = member.roles.iter().copied().collect::<BTreeSet<_>>();
-			roles.extend(taken.filter(|role| self.check_role(guild, *role).is_ok()));
+			let lifted = self.lifted_restrictions(guild, user).await?;
+			roles.extend(taken.filter(|role| !lifted.contains(role) && self.check_role(guild, *role).is_ok()));
 			if let Some(role) = context.role {
 				roles.remove(&role);
 			}
@@ -511,6 +575,72 @@ impl Bot {
 			self.set_sticky(guild, user, role, false).await;
 		}
 		Ok(())
+	}
+
+	/// The roles of the restrictions that the user had and no longer has.
+	async fn lifted_restrictions(&self, guild: GuildId, user: UserId) -> Result<Vec<RoleId>> {
+		let settings = self.settings.get(guild).await?;
+		let mut lifted = Vec::new();
+		for restriction in Restriction::ALL {
+			let Some(role) = restriction.role(&settings) else { continue };
+			let kind = Action::Restriction(restriction).kind();
+			let latest = self.database.latest_case(guild, user, kind, None).await?;
+			if latest.is_some_and(|case| !case.is_open()) {
+				lifted.push(role);
+			}
+		}
+		Ok(lifted)
+	}
+
+	/// Continues what applies to a member who left and came back.
+	pub async fn welcome_back(&self, guild: GuildId, user: UserId, is_timed_out: bool) -> Result<()> {
+		let _lock = self.targets.lock(guild, user).await;
+		if is_timed_out {
+			self.settle(guild, user, CaseKind::Timeout).await?;
+		}
+		let settings = self.settings.get(guild).await?;
+		let sticky = settings.sticky_roles.iter().find(|sticky| sticky.user == user);
+		for role in sticky.into_iter().flat_map(|sticky| sticky.roles.iter().copied()) {
+			if self.check_role(guild, role).is_ok() {
+				self.set_role(guild, user, role, true, render::CAME_BACK).await?;
+			}
+		}
+		Ok(())
+	}
+
+	/// Ends the voice mute of someone who joined a voice channel, which Discord
+	/// does not allow before that.
+	pub async fn end_voice_mute(&self, guild: GuildId, user: UserId) -> Result<()> {
+		let _lock = self.targets.lock(guild, user).await;
+		if let Some(case) = self.settle(guild, user, CaseKind::VoiceMute).await?
+			&& case.is_open()
+			&& case.expires_at().is_some_and(|end| end <= OffsetDateTime::now_utc())
+		{
+			self.database.hasten_task(guild, case.id).await?;
+		}
+		Ok(())
+	}
+
+	/// Does what a moderator lifted while the user was away. Returns the latest
+	/// case.
+	async fn settle(&self, guild: GuildId, user: UserId, kind: CaseKind) -> Result<Option<Case>> {
+		let Some(case) = self.database.latest_case(guild, user, kind, None).await? else { return Ok(None) };
+		let is_owed = case.flags.contains(CaseFlags::UNDO)
+			&& !case.flags.contains(CaseFlags::COMPLETED)
+			&& case.extra_data.as_ref().is_some_and(|data| data.get(AWAY).is_some());
+		if is_owed {
+			let reason = render::audit_reason(kind, true, case.reason.as_deref());
+			let request = self.http.update_guild_member(guild, user).reason(&reason);
+			match kind {
+				CaseKind::Timeout => request.communication_disabled_until(None).await?,
+				_ => request.mute(false).await?,
+			};
+			match self.database.close_case(guild, case.id, CaseFlags::COMPLETED).await {
+				Err(CaseError::Database(error)) => return Err(error.into()),
+				_ => return Ok(None),
+			}
+		}
+		Ok(Some(case))
 	}
 
 	/// Changes whether the user gets the role again when they come back. The
@@ -590,9 +720,9 @@ impl Bot {
 			moderator_id: request.moderator.unwrap_or(self.me),
 			kind: request.action.kind(),
 			undo: request.lift,
+			ends: request.ends,
 			duration: request.duration.filter(|_| !request.lift),
 			reason: request.reason.as_deref(),
-			image_url: request.image_url.as_deref(),
 			extra_data: extra_data.as_ref(),
 			completes: request.action.completes(),
 		};
@@ -611,30 +741,64 @@ impl Bot {
 	}
 
 	/// Posts a case in the moderation log.
-	pub async fn announce(self: Arc<Self>, case: Case, username: Option<String>) {
+	pub async fn announce(&self, case: Case, username: Option<String>, evidence: Option<Evidence>) {
 		let guild = case.guild_id;
 		let Ok(settings) = self.settings.get(guild).await else { return };
 		let Some(channel) = settings.channels_logs_moderation else { return };
-		let username = match (username, case.user_id) {
-			(Some(username), _) => username,
-			(None, Some(user)) => self.username(user).await.unwrap_or_else(|| "Unknown user".to_owned()),
-			(None, None) => String::new(),
+		let username = match username {
+			Some(username) => username,
+			None => self.username(case.user_id).await,
+		};
+		let evidence = match evidence {
+			Some(evidence) => self
+				.download(&evidence)
+				.await
+				.inspect_err(|error| tracing::warn!(%guild, case = case.id, %error, "could not keep an image"))
+				.ok(),
+			None => None,
 		};
 
-		let components = render::log(&case, &username);
-		let request = self.http.create_message(channel).flags(MessageFlags::IS_COMPONENTS_V2).components(&components);
+		let components = render::log(&case, &username, evidence.as_ref().map(|image| &*image.filename));
+		let request = self
+			.http
+			.create_message(channel)
+			.flags(MessageFlags::IS_COMPONENTS_V2)
+			.components(&components)
+			.attachments(evidence.as_slice());
 		let message = match request.await {
-			Ok(response) => response.model().await.map(|message| message.id).ok(),
+			Ok(response) => response.model().await.ok(),
 			Err(error) => {
 				self.forget_log_channel(guild, channel, &error).await;
 				None
 			}
 		};
 		if let Some(message) = message
-			&& let Err(error) = self.database.set_case_log(guild, case.id, channel, message).await
+			&& let Err(error) = self
+				.database
+				.set_case_log(guild, case.id, channel, message.id, message.attachments.first().map(|image| &*image.url))
+				.await
 		{
 			tracing::warn!(%guild, %error, "could not save where a case is logged");
 		}
+	}
+
+	/// Shows a change of a case in the moderation log.
+	pub async fn update_log(&self, case: Case) {
+		let Some((channel, message)) = case.log else { return self.announce(case, None, None).await };
+		let username = self.username(case.user_id).await;
+		let image = case.image_url.as_deref().and_then(render::filename);
+		let components = render::log(&case, &username, image);
+		let Err(error) = self.http.update_message(channel, message).components(Some(&components)).await else { return };
+		if error_code(&error) == Some(10_008) {
+			self.announce(case, Some(username), None).await;
+		} else {
+			tracing::debug!(guild = %case.guild_id, %error, "could not edit the moderation log");
+		}
+	}
+
+	async fn download(&self, evidence: &Evidence) -> reqwest::Result<Attachment> {
+		let response = self.web.get(&evidence.url).send().await?.error_for_status()?;
+		Ok(Attachment::from_bytes(evidence.filename.to_owned(), response.bytes().await?.into(), 0))
 	}
 
 	/// Turns the moderation log off when its channel no longer exists.
@@ -655,13 +819,15 @@ impl Bot {
 		}
 	}
 
-	async fn username(&self, user: UserId) -> Option<String> {
-		Some(self.http.user(user).await.ok()?.model().await.ok()?.name)
+	pub async fn username(&self, user: Option<UserId>) -> String {
+		let name = async { Some(self.http.user(user?).await.ok()?.model().await.ok()?.name) };
+		name.await.unwrap_or_else(|| "Unknown user".to_owned())
 	}
 
 	/// Whether someone removed the user a moment ago.
 	async fn was_removed(&self, guild: GuildId, user: UserId) -> Result<bool> {
-		let latest = self.database.cases(guild, Some(user), 1, 0).await?;
+		let filter = CaseFilter { user: Some(user), ..CaseFilter::default() };
+		let latest = self.database.cases(guild, filter, 1, 0).await?;
 		Ok(latest.first().is_some_and(|case| {
 			matches!(case.kind, Some(CaseKind::Ban | CaseKind::Softban | CaseKind::Kick))
 				&& case.created_at.is_some_and(|created_at| OffsetDateTime::now_utc() - created_at < RECENT)

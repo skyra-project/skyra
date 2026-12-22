@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use aether_db::{
-	CaseError, CaseFlags, CaseKind, Completes, Database, NewCase, PgPool, SettingsStore,
+	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, PgPool, SettingsStore,
 	settings::{KEYS, Kind, ReactionRole, StickyRoles, UniqueRoleSet},
 };
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn case(user: u64, kind: CaseKind) -> NewCase<'static> {
 		undo: false,
 		duration: None,
 		reason: None,
-		image_url: None,
+		ends: None,
 		extra_data: None,
 		completes: (kind == CaseKind::Ban).then_some(Completes { kinds: &[CaseKind::Ban], role: None }),
 	}
@@ -150,7 +150,13 @@ async fn changes_of_a_case_at_the_same_time_all_count(pool: PgPool) {
 				.unwrap();
 		}
 	}
-	let unknown = database.cases(GUILD, None, 100, 0).await.unwrap().iter().filter(|case| case.kind.is_none()).count();
+	let unknown = database
+		.cases(GUILD, CaseFilter::default(), 100, 0)
+		.await
+		.unwrap()
+		.iter()
+		.filter(|case| case.kind.is_none())
+		.count();
 	assert_eq!(unknown, 20);
 }
 
@@ -217,10 +223,24 @@ async fn a_case_replaces_the_open_one_and_its_schedule(pool: PgPool) {
 	assert_eq!((unban.case.id, unban.completed), (3, vec![1]));
 	assert_eq!(scheduled(&pool).await.len(), 1);
 	assert!(database.case(GUILD, 1).await.unwrap().unwrap().flags.contains(CaseFlags::COMPLETED));
-	assert_eq!(
-		database.cases(GUILD, Some(Id::new(5)), 10, 0).await.unwrap().iter().map(|case| case.id).collect::<Vec<_>>(),
-		[3, 1]
-	);
+	let of_user = CaseFilter { user: Some(Id::new(5)), ..CaseFilter::default() };
+	let pending = CaseFilter { is_pending: true, kind: Some(CaseKind::Ban), user: None };
+	for (filter, ids, counts) in [
+		(of_user, &[3, 1][..], &[(Some(CaseKind::Ban), 1), (None, 1)][..]),
+		(pending, &[2], &[(Some(CaseKind::Ban), 1)]),
+	] {
+		let cases = database.cases(GUILD, filter, 10, 0).await.unwrap();
+		assert_eq!(cases.iter().map(|case| case.id).collect::<Vec<_>>(), ids);
+		assert_eq!(database.count_cases(GUILD, filter).await.unwrap(), counts);
+	}
+
+	// A warning does not replace others, so only the one that ends is completed.
+	for _ in 0..2 {
+		database.create_case(NewCase { duration: day, ..case(5, CaseKind::Warning) }).await.unwrap();
+	}
+	let lift = NewCase { undo: true, ends: Some(4), ..case(5, CaseKind::Warning) };
+	assert_eq!(database.create_case(lift).await.unwrap().completed, [4]);
+	assert_eq!(scheduled(&pool).await.len(), 2);
 }
 
 #[sqlx::test]

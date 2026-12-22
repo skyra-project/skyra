@@ -1,6 +1,7 @@
 mod access;
 mod automod;
 mod bot;
+mod commands;
 mod config;
 mod gateway;
 mod moderation;
@@ -17,7 +18,8 @@ use tracing_subscriber::EnvFilter;
 use twilight_http::Client;
 use twilight_model::channel::message::AllowedMentions;
 
-/// Runs the bot, or changes the database with `aether migrate`.
+/// Runs the bot, changes the database with `aether migrate`, or tells Discord
+/// about the commands with `aether register`.
 #[tokio::main]
 async fn main() -> Result<()> {
 	let filter =
@@ -26,25 +28,41 @@ async fn main() -> Result<()> {
 	// Only fails when there is one already.
 	_ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-	let command = std::env::args().nth(1);
-	let database = Database::connect(&config::database_url()?).await.context("could not connect to the database")?;
-	match command.as_deref() {
+	match std::env::args().nth(1).as_deref() {
 		None => {}
-		Some("migrate") => return database.migrate().await.context("could not migrate the database"),
+		Some("migrate") => return connect().await?.migrate().await.context("could not migrate the database"),
+		Some("register") => return register(&client(&Config::from_env()?)).await,
 		Some(command) => bail!("{command} is not a command"),
 	}
 	let config = Config::from_env()?;
+	let database = connect().await?;
 	ensure!(database.is_migrated().await?, "run `aether migrate` first, but only on a database that no other bot uses");
-
-	// Nobody is mentioned unless a message says so.
-	let mut http = Client::builder().token(config.token.clone()).default_allowed_mentions(AllowedMentions::default());
-	if let Some(url) = &config.api_proxy {
-		http = http.proxy(url.clone(), true);
-	}
-	let http = http.build();
+	let http = client(&config);
 	let me = http.current_user().await?.model().await?;
 
 	gateway::run(Bot::new(me.id, http, database), &config, shutdown()).await
+}
+
+async fn connect() -> Result<Database> {
+	Database::connect(&config::database_url()?).await.context("could not connect to the database")
+}
+
+fn client(config: &Config) -> Client {
+	// Nobody is mentioned unless a message says so.
+	let http = Client::builder().token(config.token.clone()).default_allowed_mentions(AllowedMentions::default());
+	match &config.api_proxy {
+		Some(url) => http.proxy(url.clone(), true).build(),
+		None => http.build(),
+	}
+}
+
+/// Replaces every command that the application has.
+async fn register(http: &Client) -> Result<()> {
+	let application = http.current_user_application().await?.model().await?.id;
+	let commands = commands::definitions();
+	http.interaction(application).set_global_commands(&commands).await?;
+	tracing::info!(count = commands.len(), "registered the commands");
+	Ok(())
 }
 
 /// Completes when the process is asked to stop.

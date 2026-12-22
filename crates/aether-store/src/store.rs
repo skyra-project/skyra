@@ -24,7 +24,7 @@ pub struct Retention {
 	pub members: bool,
 	/// The username log. Implies `members`.
 	pub usernames: bool,
-	/// Message delete, edit and prune logs, and `/snipe`.
+	/// Message delete, edit and prune logs.
 	pub messages: bool,
 	/// The voice log.
 	pub voice_states: bool,

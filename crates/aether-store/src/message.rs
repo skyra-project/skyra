@@ -33,7 +33,7 @@ pub struct Attachment {
 	pub width: Option<u64>,
 }
 
-/// What the message logs and `/snipe` show.
+/// What the message logs show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
 	pub attachments: Box<[Attachment]>,

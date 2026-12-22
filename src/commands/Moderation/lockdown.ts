@@ -3,6 +3,7 @@ import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import {
 	GuildLockdownPermissions,
 	deleteLockdown,
+	endChannelLockdown,
 	findChannelLockdown,
 	findGuildLockdown,
 	findInheritedLockdown,
@@ -16,6 +17,7 @@ import {
 	setThreadLocked,
 	unlockChannel,
 	unlockGuild,
+	unlockInheritedChannel,
 	type LockdownChannel,
 	type LockdownThreadChannel
 } from '#lib/moderation';
@@ -346,9 +348,20 @@ export class UserCommand extends SkyraCommand {
 		// Somebody locked it while the question was open, which is not what was confirmed:
 		if (entry && unknown === 'reset') return t(Root.ChannelUnlockChanged, context);
 
-		const unlocked = await unlockChannel(channel, role, me, entry?.data ?? null, t(Root.AuditLogUnlock, { user: getTag(user) }));
+		const reason = t(Root.AuditLogUnlock, { user: getTag(user) });
+		if (!own) {
+			const unlocked = await (entry
+				? unlockInheritedChannel(channel, role, me, entry, reason)
+				: unlockChannel(channel, role, me, null, reason));
+			return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
+		}
+
+		const { unlocked, failed } = await endChannelLockdown(channel, role, me, own.data, reason);
 		await deleteLockdown(own);
-		return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
+
+		const lines = [t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context)];
+		if (failed.length > 0) lines.push(t(Root.CategoryFailed, { channels: failed.map((channel) => channelMention(channel.id)) }));
+		return lines.join('\n');
 	}
 
 	async #lockThread(t: TFunction, user: User, channel: LockdownThreadChannel, duration: number | null) {

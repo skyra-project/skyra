@@ -205,7 +205,7 @@ export class UserCommand extends SkyraSubcommand {
 
 	private async addEntry(guild: Guild, t: TFunction, entry: ReactionRole) {
 		await writeSettings(guild, ({ reactionRoles }) => {
-			// Only the first entry for a reaction is ever used:
+			// Only the first entry for a reaction is ever used in a message, or in a channel:
 			const emojiId = resolveEmojiId(entry.emoji);
 			const duplicated = reactionRoles.some(
 				({ channel, emoji, message }) => channel === entry.channel && message === entry.message && resolveEmojiId(emoji) === emojiId

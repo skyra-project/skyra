@@ -222,13 +222,13 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	): Awaitable<unknown>;
 
 	protected override handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
-		return this.#runInQueue(guild, () => this.#handleApplyPre(guild, entry));
+		return this.#runChange(guild, () => this.#handleApplyPre(guild, entry));
 	}
 
 	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
 
 	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
-		return this.#runInQueue(guild, () => this.#handleUndoPre(guild, entry));
+		return this.#runChange(guild, () => this.#handleUndoPre(guild, entry));
 	}
 
 	async #handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
@@ -461,6 +461,14 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	}
 
 	/**
+	 * Runs a change to a member. Actions that replace the roles must not wait: their role can't be changed, and a second one
+	 * would find the roles the first one took gone, and save nothing to give back.
+	 */
+	#runChange<T>(guild: Guild, callback: () => Promise<T>): Promise<T> {
+		return this.replace ? callback() : this.#runInQueue(guild, callback);
+	}
+
+	/**
 	 * Runs a change to a guild's restriction roles or their members. They run one at a time, otherwise a member could get
 	 * the previous role while the others are moved to the new one.
 	 */
@@ -496,9 +504,10 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		for (const [userId, previousIds] of pending) {
 			try {
 				const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-				// Members who left get the new role when they join back. The others need it even if they no longer have the
-				// previous one, as it may have been deleted:
-				if (member && (member.roles.cache.hasAny(...previousIds) || !member.roles.cache.has(role.id))) {
+				// Members who left get the new role when they join back. If a previous role was deleted, the others need the new
+				// one too. If it still exists, somebody took it from them by hand:
+				const isDeleted = previousIds.some((id) => !guild.roles.cache.has(id));
+				if (member && (isDeleted || member.roles.cache.hasAny(...previousIds))) {
 					const roles = new Set(member.roles.cache.keys());
 					roles.delete(guild.id);
 					for (const previousId of previousIds) roles.delete(previousId);

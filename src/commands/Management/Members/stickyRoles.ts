@@ -3,7 +3,7 @@ import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { getStickyRoles } from '#utils/functions';
-import { assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
+import { assertMemberManageableRoles, assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
@@ -82,10 +82,13 @@ export class UserCommand extends SkyraSubcommand {
 
 	public chatInputRemove(interaction: SkyraSubcommand.Interaction) {
 		const role = interaction.options.getRole('role', true);
+		assertMemberManageableRoles(interaction, [role.id]);
 		return this.#reply(interaction, (t, user) => this.#remove(interaction.guild, t, user, role.id));
 	}
 
-	public chatInputReset(interaction: SkyraSubcommand.Interaction) {
+	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
+		const { id } = interaction.options.getUser('user', true);
+		assertMemberManageableRoles(interaction, await getStickyRoles(interaction.guild).fetch(id));
 		return this.#reply(interaction, (t, user) => this.#reset(interaction.guild, t, user));
 	}
 

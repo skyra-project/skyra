@@ -57,10 +57,10 @@ export class UserCommand extends SkyraSubcommand {
 	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
 		const streamer = (option: SlashCommandStringOption) => applyLocalizedBuilder(option, Root.OptionsTwitchStreamer).setMaxLength(25);
 		const requiredStreamer = (option: SlashCommandStringOption) => streamer(option).setRequired(true);
+		// The message command accepted any channel, so any must be removable:
+		const anyChannel = (option: SlashCommandChannelOption) => applyLocalizedBuilder(option, Root.OptionsTwitchChannel).setRequired(true);
 		const channel = (option: SlashCommandChannelOption) =>
-			applyLocalizedBuilder(option, Root.OptionsTwitchChannel)
-				.addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
-				.setRequired(true);
+			anyChannel(option).addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement);
 		const status = (option: SlashCommandStringOption) =>
 			applyLocalizedBuilder(option, Root.OptionsTwitchStatus)
 				.addChoices(
@@ -83,7 +83,7 @@ export class UserCommand extends SkyraSubcommand {
 				.addSubcommand((subcommand) =>
 					applyLocalizedBuilder(subcommand, Root.ChatInputTwitchRemove)
 						.addStringOption(requiredStreamer)
-						.addChannelOption(channel)
+						.addChannelOption(anyChannel)
 						.addStringOption(status)
 				)
 				.addSubcommand((subcommand) => applyLocalizedBuilder(subcommand, Root.ChatInputTwitchReset).addStringOption(streamer))
@@ -96,7 +96,7 @@ export class UserCommand extends SkyraSubcommand {
 		const { streamer, channel, status } = await this.resolveOptions(interaction);
 		const t = getSupportedUserLanguageT(interaction);
 		const message = interaction.options.getString('message');
-		this.assertChannelPermissions(interaction, t, channel, message);
+		await this.assertChannelPermissions(interaction, t, channel, message);
 
 		const content = await this.addSubscription(interaction.guild, t, streamer!, channel, status, message);
 		return interaction.editReply({ content });
@@ -327,9 +327,20 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	/**
-	 * Ensures the member could post the message themselves, as Skyra will send it for them.
+	 * Ensures Skyra can post in the channel, and that the member could post the message themselves, as she will send it for
+	 * them.
 	 */
-	private assertChannelPermissions(interaction: SkyraSubcommand.Interaction, t: TFunction, channel: GuildBasedChannel, message: string | null) {
+	private async assertChannelPermissions(
+		interaction: SkyraSubcommand.Interaction,
+		t: TFunction,
+		channel: GuildBasedChannel,
+		message: string | null
+	) {
+		const me = await interaction.guild.members.fetchMe();
+		if (!channel.permissionsFor(me).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
+			throw t(Root.TwitchMissingClientPermissions, { channel: channelMention(channel.id) });
+		}
+
 		const permissions = channel.permissionsFor(interaction.member);
 		if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
 			throw t(Root.TwitchMissingChannelPermissions, { channel: channelMention(channel.id) });

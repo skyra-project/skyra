@@ -36,4 +36,5 @@ export const OptionsTwitchMessage = 'commands/twitch:optionsTwitchMessage';
 export const TwitchStatusOnline = T('commands/twitch:twitchStatusOnline');
 export const TwitchStatusOffline = T('commands/twitch:twitchStatusOffline');
 export const TwitchMissingChannelPermissions = FT<{ channel: string }>('commands/twitch:twitchMissingChannelPermissions');
+export const TwitchMissingClientPermissions = FT<{ channel: string }>('commands/twitch:twitchMissingClientPermissions');
 export const TwitchMissingMentionPermissions = FT<{ channel: string }>('commands/twitch:twitchMissingMentionPermissions');

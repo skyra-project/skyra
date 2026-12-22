@@ -188,12 +188,19 @@ async fn get_access(State(api): Shared, Extension(user): Extension<UserId>, body
 		access.spawn(async move {
 			// Discord is down for it, or she is still starting.
 			let is_known = bot.store.read(guild, |_| ()).is_some();
-			let can_manage = is_known && manager_roles(&bot, guild, user).await?.is_some();
-			anyhow::Ok(json!({ "id": guild, "canManage": can_manage }))
+			let can_manage = is_known
+				&& manager_roles(&bot, guild, user).await.map_or_else(
+					|error| {
+						// The other servers still work.
+						tracing::warn!(%guild, error = format!("{error:#}"), "could not look up who manages a server");
+						false
+					},
+					|roles| roles.is_some(),
+				);
+			json!({ "id": guild, "canManage": can_manage })
 		});
 	}
-	let access = access.join_all().await.into_iter().collect::<anyhow::Result<Value>>()?;
-	Ok(Json(access))
+	Ok(Json(access.join_all().await.into()))
 }
 
 async fn get_guild(

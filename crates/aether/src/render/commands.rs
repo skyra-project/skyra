@@ -205,6 +205,8 @@ pub fn failed(deed: Deed<'_>, error: &ModerationError) -> Option<String> {
 			("because the role isn't below mine", "Move my role higher in Server Settings > Roles, then try again.")
 		}
 		ModerationError::NoDuration => ("because it needs a duration", "Write it like `30m` or `1d12h`."),
+		// Without a case, there is no warning.
+		ModerationError::NotRecorded(_) if deed.kind == CaseKind::Warning => return None,
 		ModerationError::NotRecorded(_) => {
 			return Some(refusal(
 				&format!("{}, but I couldn't save a case about it.", deed.result()),

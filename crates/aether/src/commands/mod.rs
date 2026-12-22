@@ -13,6 +13,7 @@ mod prune;
 mod public_roles;
 mod roles;
 mod slowmode;
+mod twitch;
 
 use std::sync::Arc;
 
@@ -78,6 +79,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	commands.extend(roles::definitions().into_iter().map(|command| ("Management", command)));
 	commands.push(("Management", public_roles::definition()));
 	commands.extend(info::definitions());
+	commands.push(("Twitch", twitch::definition()));
 	commands.push((
 		"Moderation",
 		CommandBuilder::new(
@@ -347,6 +349,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 				"sticky-roles" => roles::sticky_roles(invocation, &options).await,
 				"slowmode" => slowmode::run(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
+				"twitch" => twitch::run(invocation, &options).await,
 				"whois" | info::GET_INFORMATION => info::whois(invocation, &options).await,
 				_ => match name.strip_prefix("automod-") {
 					Some(filter) => automod::run(invocation, filter, &options).await,

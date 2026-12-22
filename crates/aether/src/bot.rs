@@ -26,6 +26,7 @@ use crate::{
 	automod::Invites,
 	logs::Logs,
 	moderation::{Locks, Targets, error_code},
+	twitch::{Twitch, TwitchConfig},
 };
 
 /// The events that anything reads. The others are not even parsed.
@@ -68,6 +69,8 @@ pub struct Bot {
 	pub http: Client,
 	/// For everything that is not Discord's API.
 	pub web: reqwest::Client,
+	/// `None` when Skyra is not connected to it.
+	pub twitch: Option<Twitch>,
 	pub database: Database,
 	pub settings: SettingsStore,
 	pub store: Store,
@@ -92,7 +95,9 @@ pub struct Bot {
 }
 
 impl Bot {
-	pub fn new(me: Id<UserMarker>, http: Client, database: Database) -> Arc<Self> {
+	pub fn new(me: Id<UserMarker>, http: Client, database: Database, twitch: Option<TwitchConfig>) -> Arc<Self> {
+		let web = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("TLS is set up");
+		let twitch = twitch.map(|config| Twitch::new(config, web.clone()));
 		Arc::new_cyclic(|bot: &Weak<Self>| {
 			let bot = Weak::clone(bot);
 			let settings = SettingsStore::new(database.clone(), move |guild, settings| {
@@ -105,7 +110,8 @@ impl Bot {
 				started_at: OffsetDateTime::now_utc(),
 				me,
 				http,
-				web: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("TLS is set up"),
+				web,
+				twitch,
 				database,
 				settings,
 				store: Store::new(me),

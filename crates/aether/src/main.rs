@@ -17,6 +17,7 @@ mod roles;
 mod settings;
 mod snapshot;
 mod timed;
+mod twitch;
 
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ async fn main() -> Result<()> {
 		}
 		Some(command) => bail!("{command} is not a command"),
 	}
-	let config = Config::from_env()?;
+	let mut config = Config::from_env()?;
 	let database = connect().await?;
 	ensure!(database.is_migrated().await?, "run `aether migrate` first, but only on a database that no other bot uses");
 	let http = client(&config);
@@ -63,10 +64,15 @@ async fn main() -> Result<()> {
 	let application = http.current_user_application().await?.model().await?;
 	check_owner(&database, &application).await?;
 
-	let bot = Bot::new(me.id, http, database);
+	let bot = Bot::new(me.id, http, database, config.twitch.take());
 	if let Some(config) = &config.api {
 		let listener = TcpListener::bind(config.address).await.context("could not listen on API_ADDRESS")?;
 		let router = api::router(Arc::clone(&bot), config.secret.clone());
+		tokio::spawn(async move { axum::serve(listener, router).await });
+	}
+	if let Some(address) = config.twitch_address {
+		let listener = TcpListener::bind(address).await.context("could not listen on TWITCH_EVENT_SUB_ADDRESS")?;
+		let router = twitch::router(Arc::clone(&bot));
 		tokio::spawn(async move { axum::serve(listener, router).await });
 	}
 	gateway::run(bot, &config, shutdown()).await

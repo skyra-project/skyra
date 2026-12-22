@@ -14,6 +14,7 @@ mod permissions;
 pub mod roles;
 pub mod settings;
 pub mod tools;
+pub mod twitch;
 
 use time::{Duration, OffsetDateTime};
 use twilight_model::{

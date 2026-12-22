@@ -10,6 +10,11 @@ Skyra's bot process, written in Rust.
 | `API_ADDRESS`                           | The address and port of the API for the website, such as `127.0.0.1:8283`. Without it, there is none. It must not be reachable from outside.            |
 | `API_SECRET`                            | Required with `API_ADDRESS`. At least 32 characters, the same as the website's `SKYRA_API_SECRET`.                                                      |
 | `GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE` | See below.                                                                                                                                              |
+| `TWITCH_CLIENT_ID`                      | Without it, Skyra doesn't post about streams. The other Twitch variables are required with it.                                                          |
+| `TWITCH_CLIENT_SECRET`                  | See above.                                                                                                                                              |
+| `TWITCH_EVENT_SUB_SECRET`               | 10 to 100 characters that you make up. Twitch signs its messages with it.                                                                               |
+| `TWITCH_EVENT_SUB_CALLBACK`             | The public `https://` address that Twitch sends its messages to. It has to lead to `TWITCH_EVENT_SUB_ADDRESS`, whatever its path is.                    |
+| `TWITCH_EVENT_SUB_ADDRESS`              | The address and port to listen on for them, such as `127.0.0.1:8284`. Nothing else is there, so it can be public.                                       |
 
 Run `aether migrate` once before the first start and after an update that changes the database. Aether refuses to start until then.
 

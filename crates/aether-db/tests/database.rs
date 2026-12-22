@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use aether_db::{
 	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, Owner, PgPool, SettingsStore,
-	UnfinishedAction, UnfinishedCase,
+	StreamEvent, StreamNotification, StreamSubscription, UnfinishedAction, UnfinishedCase,
 	settings::{KEYS, Kind, ReactionRole, StickyRoles, UniqueRoleSet},
 };
 use serde_json::{Value, json};
@@ -407,6 +407,37 @@ async fn deletes_everything_about_a_removed_guild(pool: PgPool) {
 	assert_eq!(scheduled(&pool).await.len(), 2);
 	assert_eq!(database.removals().await.unwrap(), []);
 	assert!(!database.delete_guild(other, now, || true).await.unwrap(), "it was never removed");
+}
+
+#[sqlx::test]
+async fn keeps_the_streams_that_guilds_need(pool: PgPool) {
+	let database = Database::new(pool);
+	for (event, id) in [(StreamEvent::Started, "a"), (StreamEvent::Started, "b"), (StreamEvent::Ended, "c")] {
+		let subscription = StreamSubscription { streamer: "1234567890".to_owned(), event, id: id.to_owned() };
+		database.save_stream_subscription(&subscription).await.unwrap();
+	}
+	assert_eq!(database.stream_subscriptions().await.unwrap().len(), 2, "one of each");
+
+	let notification = |channel| StreamNotification {
+		guild_id: GUILD,
+		channel_id: Id::new(channel),
+		streamer: "1234567890".to_owned(),
+		event: StreamEvent::Started,
+		message: Some("hi".to_owned()),
+	};
+	assert!(database.add_notification(&notification(1)).await.unwrap());
+	assert!(!database.add_notification(&notification(1)).await.unwrap(), "it exists");
+	assert!(database.add_notification(&notification(2)).await.unwrap());
+	assert_eq!(database.guild_notifications(GUILD).await.unwrap(), [notification(1), notification(2)]);
+	assert_eq!(database.stream_notifications("1234567890", StreamEvent::Ended).await.unwrap(), []);
+	assert_eq!(database.delete_unused_stream_subscriptions().await.unwrap(), ["c"]);
+
+	let event = Some(StreamEvent::Started);
+	assert_eq!(database.remove_notifications(GUILD, None, Some("5"), event).await.unwrap(), 0);
+	assert_eq!(database.remove_notifications(GUILD, Some(Id::new(1)), Some("1234567890"), event).await.unwrap(), 1);
+	assert_eq!(database.delete_unused_stream_subscriptions().await.unwrap(), Vec::<String>::new());
+	assert_eq!(database.remove_notifications(GUILD, None, None, None).await.unwrap(), 1);
+	assert_eq!(database.delete_unused_stream_subscriptions().await.unwrap(), ["b"]);
 }
 
 #[sqlx::test]

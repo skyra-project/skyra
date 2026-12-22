@@ -1,6 +1,8 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
+
+use crate::twitch::{self, TwitchConfig};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// What the process reads from its environment.
@@ -11,6 +13,10 @@ pub struct Config {
 	pub snapshot: Option<PathBuf>,
 	/// Without it, the website has no dashboard.
 	pub api: Option<Api>,
+	/// Without it, there are no notifications about streams.
+	pub twitch: Option<TwitchConfig>,
+	/// Where to listen for what Twitch sends.
+	pub twitch_address: Option<SocketAddr>,
 	/// The removals of servers recorded before this are confirmed, however many
 	/// there are.
 	pub cleanup_confirmed_before: Option<OffsetDateTime>,
@@ -39,7 +45,10 @@ impl Api {
 
 impl Config {
 	pub fn from_env() -> Result<Self> {
+		let (twitch, twitch_address) = twitch()?.unzip();
 		Ok(Self {
+			twitch,
+			twitch_address,
 			token: required("DISCORD_TOKEN")?,
 			snapshot: optional("SNAPSHOT_PATH").map(Into::into),
 			api: Api::from_env()?,
@@ -48,6 +57,20 @@ impl Config {
 			gateway_proxy: optional("DISCORD_GATEWAY_PROXY"),
 		})
 	}
+}
+
+fn twitch() -> Result<Option<(TwitchConfig, SocketAddr)>> {
+	let Some(client_id) = optional("TWITCH_CLIENT_ID") else { return Ok(None) };
+	let config = TwitchConfig {
+		client_id,
+		client_secret: required("TWITCH_CLIENT_SECRET")?,
+		event_secret: required("TWITCH_EVENT_SUB_SECRET")?,
+		callback: required("TWITCH_EVENT_SUB_CALLBACK")?,
+		proxy: optional("TWITCH_PROXY"),
+	};
+	twitch::check(&config)?;
+	let address = required("TWITCH_EVENT_SUB_ADDRESS")?;
+	Ok(Some((config, address.parse().context("TWITCH_EVENT_SUB_ADDRESS is not an address with a port")?)))
 }
 
 fn confirmed_before() -> Result<Option<OffsetDateTime>> {

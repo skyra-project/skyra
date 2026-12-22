@@ -17,7 +17,7 @@ use crate::{
 	cleanup,
 	config::Config,
 	snapshot::{self, Sessions, ShardSession},
-	timed,
+	timed, twitch,
 };
 
 /// Only what a feature reads.
@@ -74,6 +74,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 
 	let mut timed = tokio::spawn(timed::run(Arc::clone(&bot)));
 	let mut cleanup = tokio::spawn(cleanup::run(Arc::clone(&bot), config.cleanup_confirmed_before));
+	let mut streams = tokio::spawn(twitch::run(Arc::clone(&bot)));
 	let mut sweep = time::interval(Duration::from_secs(60));
 	let mut stopped = Vec::new();
 	tokio::pin!(shutdown);
@@ -87,6 +88,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 			}
 			result = &mut timed => result?,
 			result = &mut cleanup => result?,
+			result = &mut streams => result?,
 			// Discord refused the token, the intents or the shard count.
 			Some(shard) = shards.join_next() => {
 				stopped.push(shard?);
@@ -98,6 +100,7 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 	tracing::info!("stopping");
 	timed.abort();
 	cleanup.abort();
+	streams.abort();
 	stop.send_replace(true);
 	stopped.extend(shards.join_all().await);
 	// An action in progress still needs its case.

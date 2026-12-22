@@ -8,6 +8,7 @@ mod lockdowns;
 mod removals;
 mod schedule;
 pub mod settings;
+mod twitch;
 mod unfinished;
 mod users;
 
@@ -21,6 +22,7 @@ use sqlx::{
 	migrate::{MigrateError, Migrator},
 	postgres::PgPoolOptions,
 };
+pub use twitch::{StreamEvent, StreamNotification, StreamSubscription};
 pub use unfinished::{UnfinishedAction, UnfinishedCase};
 
 static MIGRATOR: Migrator = sqlx::migrate!();

@@ -373,7 +373,7 @@ export abstract class ModerationAction<ContextType = never, Type extends TypeVar
 		});
 		const embed = new EmbedBuilder() //
 			.setDescription(description)
-			.setFooter({ text: t(Root.ModerationDmFooter) });
+			.setFooter({ text: t(Root.ModerationDmCommandFooter) });
 
 		if (data.moderator) embed.setAuthor(getFullEmbedAuthor(data.moderator));
 		return embed;

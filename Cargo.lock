@@ -12,6 +12,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "axum",
+ "futures-util",
  "hyper",
  "hyper-util",
  "parking_lot 0.13.0",

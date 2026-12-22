@@ -18,6 +18,7 @@ aws-lc-rs                = "1"
 axum                     = { version = "0.8.9", default-features = false, features = ["json"] }
 bitflags                 = "2.13"
 compact_str              = { version = "0.10.0", features = ["serde"] }
+futures-util             = { version = "0.3", default-features = false, features = ["std"] }
 hyper                    = { version = "1.13", features = ["http1", "server"] }
 hyper-util               = { version = "0.1.22", features = ["service", "tokio"] }
 parking_lot              = "0.13.0"

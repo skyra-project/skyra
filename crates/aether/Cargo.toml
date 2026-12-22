@@ -14,6 +14,7 @@ aether-store.workspace       = true
 anyhow.workspace             = true
 aws-lc-rs.workspace          = true
 axum.workspace               = true
+futures-util.workspace       = true
 hyper.workspace              = true
 hyper-util.workspace         = true
 parking_lot.workspace        = true

@@ -2,7 +2,7 @@
 //! guild wants done about it.
 
 use std::{
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	sync::Arc,
 	time::{Duration as StdDuration, SystemTime, UNIX_EPOCH},
 };
@@ -12,10 +12,19 @@ use aether_automod::{
 	replace,
 };
 use aether_db::GuildSettings;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
 use time::{Duration, OffsetDateTime};
-use tokio::time::Instant;
-use twilight_http::request::{AuditLogReason, channel::reaction::RequestReactionType};
+use tokio::{
+	sync::Semaphore,
+	time::{Instant, sleep_until},
+};
+use twilight_http::{
+	Client,
+	api_error::ApiError,
+	error::ErrorType,
+	request::{AuditLogReason, channel::reaction::RequestReactionType},
+};
 use twilight_model::{
 	channel::{
 		Attachment, Message as ModelMessage,
@@ -48,25 +57,127 @@ const INVITES: u32 = 10;
 /// How many more a server can ask about in a minute. All servers share what
 /// Discord allows.
 const MORE_INVITES: u32 = 100;
+/// How many a server can ask about at once.
+const TOGETHER: usize = 10;
+/// How many all servers can ask about in a second. Discord allows 50 requests of
+/// every kind.
+const A_SECOND: u32 = 30;
+const SECOND: StdDuration = StdDuration::from_secs(1);
 /// How many letters a message has at most to not be worth sending back.
 const LONG: usize = 25;
 /// How much a softban deletes.
 const SOFTBAN_MESSAGES: Duration = Duration::minutes(5);
 
-/// What Discord said about invites.
-#[derive(Debug, Default)]
+/// What Discord said about invites, and what waits to ask about more.
 pub struct Invites {
+	/// Has no limits of its own, as it would ask about one at a time.
+	http: Client,
 	known: Mutex<HashMap<Box<str>, (InviteTarget, Instant)>>,
-	/// One at a time, so that a raid with one invite asks once.
-	asking: tokio::sync::Mutex<()>,
+	/// Each server has a queue, so that one does not hold up the others.
+	queues: Mutex<HashMap<GuildId, Arc<Semaphore>>>,
+	/// They take turns here. How many were asked about, and since when.
+	turns: tokio::sync::Mutex<(u32, Instant)>,
+	/// Until when Discord does not want to be asked.
+	paused_until: Mutex<Option<Instant>>,
 	/// How many each server asked about over the limit of a message, and since
 	/// when.
 	more: Mutex<HashMap<GuildId, (u32, Instant)>>,
 }
 
 impl Invites {
+	pub fn new(http: Client) -> Self {
+		Self {
+			http,
+			known: Mutex::default(),
+			queues: Mutex::default(),
+			turns: tokio::sync::Mutex::new((0, Instant::now())),
+			paused_until: Mutex::default(),
+			more: Mutex::default(),
+		}
+	}
+
 	fn get(&self, code: &str) -> Option<InviteTarget> {
 		self.known.lock().get(code).filter(|(_, at)| at.elapsed() < INVITE_LIFETIME).map(|(target, _)| *target)
+	}
+
+	async fn resolve(&self, guild: GuildId, code: &str) -> Option<InviteTarget> {
+		let queue = self.queues.lock().entry(guild).or_insert_with(|| Arc::new(Semaphore::new(TOGETHER))).clone();
+		let _place = queue.acquire().await.expect("nothing closes it");
+		// Another message may have had the same one.
+		if let Some(target) = self.get(code) {
+			return Some(target);
+		}
+		let mut is_again = false;
+		let target = loop {
+			self.turn().await;
+			match self.http.invite(code).await {
+				Ok(response) => {
+					self.pause_when_used_up(response.headers());
+					break match response.model().await {
+						Ok(invite) => invite.guild.map_or(InviteTarget::Other, |guild| InviteTarget::Guild(guild.id)),
+						// It exists, but of a kind that twilight does not know.
+						Err(_) => InviteTarget::Other,
+					};
+				}
+				Err(error) if error_code(&error) == Some(10_006) => break InviteTarget::Invalid,
+				Err(error) => {
+					if let ErrorType::Response { error: ApiError::Ratelimited(limit), .. } = error.kind() {
+						self.pause(limit.retry_after);
+						if !is_again {
+							is_again = true;
+							continue;
+						}
+					}
+					tracing::warn!(%error, "could not look up an invite");
+					return None;
+				}
+			}
+		};
+		self.known.lock().insert(code.into(), (target, Instant::now()));
+		Some(target)
+	}
+
+	/// Waits for a turn. All servers share what Discord allows.
+	async fn turn(&self) {
+		let mut turns = self.turns.lock().await;
+		loop {
+			let paused_until = *self.paused_until.lock();
+			if let Some(until) = paused_until.filter(|until| *until > Instant::now()) {
+				sleep_until(until).await;
+				continue;
+			}
+			let (count, since) = &mut *turns;
+			if since.elapsed() >= SECOND {
+				(*count, *since) = (0, Instant::now());
+			}
+			if *count < A_SECOND {
+				*count += 1;
+				return;
+			}
+			sleep_until(*since + SECOND).await;
+		}
+	}
+
+	fn pause_when_used_up<'a>(&self, headers: impl Iterator<Item = (&'a str, &'a [u8])>) {
+		let (mut is_used_up, mut reset_after) = (false, None);
+		for (name, value) in headers {
+			match name {
+				"x-ratelimit-remaining" => is_used_up = value == b"0",
+				"x-ratelimit-reset-after" => {
+					reset_after = str::from_utf8(value).ok().and_then(|value| value.parse().ok())
+				}
+				_ => {}
+			}
+		}
+		if let Some(reset_after) = reset_after.filter(|_| is_used_up) {
+			self.pause(reset_after);
+		}
+	}
+
+	fn pause(&self, seconds: f64) {
+		let until = Instant::now() + StdDuration::try_from_secs_f64(seconds).unwrap_or(SECOND).min(MINUTE);
+		let mut paused_until = self.paused_until.lock();
+		*paused_until = (*paused_until).max(Some(until));
 	}
 
 	/// Whether a server can ask about one more.
@@ -83,6 +194,7 @@ impl Invites {
 	pub fn sweep(&self) {
 		self.known.lock().retain(|_, (_, at)| at.elapsed() < INVITE_LIFETIME);
 		self.more.lock().retain(|_, (_, since)| since.elapsed() < MINUTE);
+		self.queues.lock().retain(|_, queue| Arc::strong_count(queue) > 1);
 	}
 }
 
@@ -255,44 +367,26 @@ impl Bot {
 		if invites.iter().any(is_known_blocked) {
 			return true;
 		}
-		let mut asked = 0;
-		for invite in invites {
-			if self.invites.get(&invite.code).is_none() {
+		let unknown = invites.iter().map(|invite| &*invite.code).filter(|code| self.invites.get(code).is_none());
+		let unknown = unknown.collect::<HashSet<_>>();
+		let (mut unknown, mut asked, mut lookups) = (unknown.into_iter(), 0, FuturesUnordered::new());
+		loop {
+			while lookups.len() < TOGETHER
+				&& let Some(code) = unknown.next()
+			{
 				asked += 1;
 				if asked > INVITES && !self.invites.can_ask_more(guild) {
 					return true;
 				}
+				lookups.push(self.invites.resolve(guild, code));
 			}
-			// Without an answer, the message gets the benefit of the doubt.
-			if self.resolve_invite(&invite.code).await.is_some_and(is_blocked) {
-				return true;
+			match lookups.next().await {
+				Some(Some(target)) if is_blocked(target) => return true,
+				// Without an answer, the message gets the benefit of the doubt.
+				Some(_) => {}
+				None => return false,
 			}
 		}
-		false
-	}
-
-	async fn resolve_invite(&self, code: &str) -> Option<InviteTarget> {
-		if let Some(target) = self.invites.get(code) {
-			return Some(target);
-		}
-		let _asking = self.invites.asking.lock().await;
-		if let Some(target) = self.invites.get(code) {
-			return Some(target);
-		}
-		let target = match self.http.invite(code).await {
-			Ok(response) => match response.model().await {
-				Ok(invite) => invite.guild.map_or(InviteTarget::Other, |guild| InviteTarget::Guild(guild.id)),
-				// It exists, but of a kind that twilight does not know.
-				Err(_) => InviteTarget::Other,
-			},
-			Err(error) if error_code(&error) == Some(10_006) => InviteTarget::Invalid,
-			Err(error) => {
-				tracing::warn!(%error, "could not look up an invite");
-				return None;
-			}
-		};
-		self.invites.known.lock().insert(code.into(), (target, Instant::now()));
-		Some(target)
 	}
 
 	async fn punish(self: &Arc<Self>, settings: &GuildSettings, scene: Scene<'_>, infractions: &[Infraction]) {

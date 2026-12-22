@@ -103,6 +103,7 @@ impl Bot {
 	pub fn new(
 		me: Id<UserMarker>,
 		http: Client,
+		invites: Client,
 		database: Database,
 		twitch: Option<TwitchConfig>,
 		api_proxy: Option<&str>,
@@ -129,7 +130,7 @@ impl Bot {
 				settings,
 				store: Store::new(me),
 				automod: Automod::default(),
-				invites: Invites::default(),
+				invites: Invites::new(invites),
 				logs: Logs::default(),
 				targets: Targets::default(),
 				lockdowns: Locks::default(),

@@ -3,7 +3,10 @@
 
 use std::{
 	collections::{HashMap, HashSet},
-	sync::Arc,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::{Duration as StdDuration, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,17 +17,17 @@ use aether_automod::{
 use aether_db::GuildSettings;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
+use reqwest::{
+	StatusCode, Url,
+	header::{AUTHORIZATION, HeaderValue, USER_AGENT},
+};
+use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
 use tokio::{
 	sync::Semaphore,
 	time::{Instant, sleep_until},
 };
-use twilight_http::{
-	Client,
-	api_error::ApiError,
-	error::ErrorType,
-	request::{AuditLogReason, channel::reaction::RequestReactionType},
-};
+use twilight_http::request::{AuditLogReason, channel::reaction::RequestReactionType};
 use twilight_model::{
 	channel::{
 		Attachment, Message as ModelMessage,
@@ -41,6 +44,7 @@ use twilight_model::{
 use crate::{
 	access::is_moderator,
 	bot::Bot,
+	commands::AGENT,
 	moderation::{Action, DirectMessage, ModerationError, Request, error_code},
 	render::automod::{self as render, Offence},
 	settings::encode_emoji,
@@ -63,6 +67,10 @@ const TOGETHER: usize = 10;
 /// every kind.
 const A_SECOND: u32 = 30;
 const SECOND: StdDuration = StdDuration::from_secs(1);
+/// How often Discord is asked about one invite, if it wants fewer requests.
+const TRIES: u32 = 5;
+/// A message cannot wait for long.
+const INVITE_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 /// How many letters a message has at most to not be worth sending back.
 const LONG: usize = 25;
 /// How much a softban deletes.
@@ -70,13 +78,17 @@ const SOFTBAN_MESSAGES: Duration = Duration::minutes(5);
 
 /// What Discord said about invites, and what waits to ask about more.
 pub struct Invites {
-	/// Has no limits of its own, as it would ask about one at a time.
-	http: Client,
+	/// Not the client for the rest of Discord, which asks about one at a time.
+	web: reqwest::Client,
+	url: Url,
+	token: HeaderValue,
 	known: Mutex<HashMap<Box<str>, (InviteTarget, Instant)>>,
 	/// Each server has a queue, so that one does not hold up the others.
 	queues: Mutex<HashMap<GuildId, Arc<Semaphore>>>,
 	/// They take turns here. How many were asked about, and since when.
 	turns: tokio::sync::Mutex<(u32, Instant)>,
+	/// Discord refused the last request, so they go one by one.
+	is_careful: AtomicBool,
 	/// Until when Discord does not want to be asked.
 	paused_until: Mutex<Option<Instant>>,
 	/// How many each server asked about over the limit of a message, and since
@@ -85,12 +97,15 @@ pub struct Invites {
 }
 
 impl Invites {
-	pub fn new(http: Client) -> Self {
+	pub fn new(web: reqwest::Client, api: &str, token: HeaderValue) -> Self {
 		Self {
-			http,
+			web,
+			url: format!("{api}/api/v10/invites").parse().expect("it is a URL"),
+			token,
 			known: Mutex::default(),
 			queues: Mutex::default(),
 			turns: tokio::sync::Mutex::new((0, Instant::now())),
+			is_careful: AtomicBool::new(false),
 			paused_until: Mutex::default(),
 			more: Mutex::default(),
 		}
@@ -107,34 +122,74 @@ impl Invites {
 		if let Some(target) = self.get(code) {
 			return Some(target);
 		}
-		let mut is_again = false;
-		let target = loop {
+		for _ in 0..TRIES {
 			self.turn().await;
-			match self.http.invite(code).await {
-				Ok(response) => {
-					self.pause_when_used_up(response.headers());
-					break match response.model().await {
-						Ok(invite) => invite.guild.map_or(InviteTarget::Other, |guild| InviteTarget::Guild(guild.id)),
-						// It exists, but of a kind that twilight does not know.
-						Err(_) => InviteTarget::Other,
-					};
+			match self.ask(code).await {
+				Ok(Some(target)) => {
+					self.known.lock().insert(code.into(), (target, Instant::now()));
+					return Some(target);
 				}
-				Err(error) if error_code(&error) == Some(10_006) => break InviteTarget::Invalid,
+				Ok(None) => {}
 				Err(error) => {
-					if let ErrorType::Response { error: ApiError::Ratelimited(limit), .. } = error.kind() {
-						self.pause(limit.retry_after);
-						if !is_again {
-							is_again = true;
-							continue;
-						}
-					}
-					tracing::warn!(%error, "could not look up an invite");
+					tracing::warn!(error = format!("{error:#}"), "could not look up an invite");
 					return None;
 				}
 			}
-		};
-		self.known.lock().insert(code.into(), (target, Instant::now()));
-		Some(target)
+		}
+		tracing::warn!("Discord did not want to look up an invite");
+		None
+	}
+
+	/// Asks Discord once. `None` when it wants fewer requests.
+	async fn ask(&self, code: &str) -> anyhow::Result<Option<InviteTarget>> {
+		#[derive(Deserialize)]
+		struct Refusal {
+			code: Option<u64>,
+			retry_after: Option<f64>,
+		}
+		#[derive(Deserialize)]
+		struct Invite {
+			guild: Option<InviteGuild>,
+		}
+		#[derive(Deserialize)]
+		struct InviteGuild {
+			id: GuildId,
+		}
+
+		let mut url = self.url.clone();
+		url.path_segments_mut().expect("it has a path").push(code);
+		let request = self.web.get(url).header(USER_AGENT, AGENT).header(AUTHORIZATION, self.token.clone());
+		let response = request.timeout(INVITE_TIMEOUT).send().await.map_err(reqwest::Error::without_url)?;
+		let (status, headers) = (response.status(), response.headers().clone());
+		let number = |name: &str| headers.get(name)?.to_str().ok()?.parse::<f64>().ok();
+		if number("x-ratelimit-remaining") == Some(0.0)
+			&& let Some(reset_after) = number("x-ratelimit-reset-after")
+		{
+			self.pause(reset_after);
+		}
+		let body = response.bytes().await.map_err(reqwest::Error::without_url)?;
+		if status.is_success() {
+			self.is_careful.store(false, Ordering::Relaxed);
+			let invite = serde_json::from_slice::<Invite>(&body)?;
+			return Ok(Some(invite.guild.map_or(InviteTarget::Other, |guild| InviteTarget::Guild(guild.id))));
+		}
+
+		let refusal = serde_json::from_slice::<Refusal>(&body).ok();
+		let (reason, retry_after) = refusal.map_or((None, None), |refusal| (refusal.code, refusal.retry_after));
+		match status {
+			StatusCode::NOT_FOUND if reason == Some(10_006) => {
+				self.is_careful.store(false, Ordering::Relaxed);
+				Ok(Some(InviteTarget::Invalid))
+			}
+			// Discord blocks an address with too many of these.
+			StatusCode::TOO_MANY_REQUESTS | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+				self.is_careful.store(true, Ordering::Relaxed);
+				self.pause(retry_after.or_else(|| number("retry-after")).unwrap_or(1.0).max(1.0));
+				anyhow::ensure!(status == StatusCode::TOO_MANY_REQUESTS, "Discord answered {status}");
+				Ok(None)
+			}
+			_ => anyhow::bail!("Discord answered {status}"),
+		}
 	}
 
 	/// Waits for a turn. All servers share what Discord allows.
@@ -150,27 +205,12 @@ impl Invites {
 			if since.elapsed() >= SECOND {
 				(*count, *since) = (0, Instant::now());
 			}
-			if *count < A_SECOND {
+			let limit = if self.is_careful.load(Ordering::Relaxed) { 1 } else { A_SECOND };
+			if *count < limit {
 				*count += 1;
 				return;
 			}
 			sleep_until(*since + SECOND).await;
-		}
-	}
-
-	fn pause_when_used_up<'a>(&self, headers: impl Iterator<Item = (&'a str, &'a [u8])>) {
-		let (mut is_used_up, mut reset_after) = (false, None);
-		for (name, value) in headers {
-			match name {
-				"x-ratelimit-remaining" => is_used_up = value == b"0",
-				"x-ratelimit-reset-after" => {
-					reset_after = str::from_utf8(value).ok().and_then(|value| value.parse().ok())
-				}
-				_ => {}
-			}
-		}
-		if let Some(reset_after) = reset_after.filter(|_| is_used_up) {
-			self.pause(reset_after);
 		}
 	}
 
@@ -599,15 +639,16 @@ fn is_media(attachment: &Attachment) -> bool {
 fn severity(hard: HardAction) -> (u8, i64) {
 	let kind = match hard.punishment {
 		Punishment::Warning => 0,
-		Punishment::Timeout => 1,
-		Punishment::Mute => 2,
-		Punishment::Kick => 3,
-		Punishment::Softban => 4,
-		Punishment::Ban => 5,
+		// Both are a timeout.
+		Punishment::Timeout | Punishment::Mute => 1,
+		Punishment::Kick => 2,
+		Punishment::Softban => 3,
+		Punishment::Ban => 4,
 	};
 	let duration = hard.duration.filter(|duration| *duration > 0);
-	// Without a duration, there is no timeout. The others do not end.
-	(kind, duration.unwrap_or(if kind == 1 { 0 } else { i64::MAX }))
+	// Without a duration, there is no timeout. The others do not end, or last as
+	// long as a mute can.
+	(kind, duration.unwrap_or(if hard.punishment == Punishment::Timeout { 0 } else { i64::MAX }))
 }
 
 fn count<T>(items: impl Iterator<Item = T>) -> u32 {

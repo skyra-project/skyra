@@ -53,7 +53,7 @@ use crate::{
 
 /// How long the first answer can take. Discord waits three seconds.
 const ANSWER: Duration = Duration::from_secs(5);
-const AGENT: &str = concat!("DiscordBot (https://github.com/skyra-project/skyra, ", env!("CARGO_PKG_VERSION"), ")");
+pub const AGENT: &str = concat!("DiscordBot (https://github.com/skyra-project/skyra, ", env!("CARGO_PKG_VERSION"), ")");
 
 /// How long the buttons of a message work.
 const BUTTONS: time::Duration = time::Duration::minutes(15);

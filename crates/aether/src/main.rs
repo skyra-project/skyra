@@ -29,7 +29,7 @@ use bot::Bot;
 use config::Config;
 use tokio::{net::TcpListener, signal};
 use tracing_subscriber::EnvFilter;
-use twilight_http::{Client, client::ClientBuilder};
+use twilight_http::Client;
 use twilight_model::{
 	channel::message::AllowedMentions,
 	id::{Id, marker::ApplicationMarker},
@@ -84,8 +84,7 @@ async fn start() -> Result<(Arc<Bot>, Config)> {
 	let application = http.current_user_application().await?.model().await?;
 	check_owner(&database, &application).await?;
 
-	let bot =
-		Bot::new(me.id, http, invites_client(&config), database, config.twitch.take(), config.api_proxy.as_deref());
+	let bot = Bot::new(me.id, http, &config.token, database, config.twitch.take(), config.api_proxy.as_deref());
 	if let Some(config) = &config.api {
 		let listener = TcpListener::bind(config.address).await.context("could not listen on API_ADDRESS")?;
 		let router = api::router(Arc::clone(&bot), config.secret.clone());
@@ -104,17 +103,8 @@ async fn connect() -> Result<Database> {
 }
 
 fn client(config: &Config) -> Client {
-	build(config, Client::builder())
-}
-
-/// Automod limits these requests itself, and a message cannot wait for long.
-fn invites_client(config: &Config) -> Client {
-	build(config, Client::builder().ratelimiter(None).timeout(Duration::from_secs(5)))
-}
-
-fn build(config: &Config, builder: ClientBuilder) -> Client {
 	// Nobody is mentioned unless a message says so.
-	let http = builder.token(config.token.clone()).default_allowed_mentions(AllowedMentions::default());
+	let http = Client::builder().token(config.token.clone()).default_allowed_mentions(AllowedMentions::default());
 	match &config.api_proxy {
 		Some(url) => http.proxy(url.clone(), true).build(),
 		None => http.build(),

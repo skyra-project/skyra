@@ -8,6 +8,7 @@ use aether_automod::Automod;
 use aether_db::{Database, GuildSettings, SettingsStore};
 use aether_store::{Guild, Retention, Store};
 use parking_lot::Mutex;
+use reqwest::header::HeaderValue;
 use time::OffsetDateTime;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
@@ -103,13 +104,16 @@ impl Bot {
 	pub fn new(
 		me: Id<UserMarker>,
 		http: Client,
-		invites: Client,
+		token: &str,
 		database: Database,
 		twitch: Option<TwitchConfig>,
 		api_proxy: Option<&str>,
 	) -> Arc<Self> {
 		let api = api_proxy.map_or_else(|| "https://discord.com".to_owned(), |proxy| format!("http://{proxy}"));
 		let web = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("TLS is set up");
+		let token = format!("Bot {}", token.trim_start_matches("Bot "));
+		let mut token = HeaderValue::from_str(&token).expect("Discord knows the token");
+		token.set_sensitive(true);
 		let twitch = twitch.map(|config| Twitch::new(config, web.clone()));
 		Arc::new_cyclic(|bot: &Weak<Self>| {
 			let bot = Weak::clone(bot);
@@ -123,6 +127,7 @@ impl Bot {
 				started_at: OffsetDateTime::now_utc(),
 				me,
 				http,
+				invites: Invites::new(web.clone(), &api, token),
 				web,
 				answers: format!("{api}/api/v10/interactions"),
 				twitch,
@@ -130,7 +135,6 @@ impl Bot {
 				settings,
 				store: Store::new(me),
 				automod: Automod::default(),
-				invites: Invites::new(invites),
 				logs: Logs::default(),
 				targets: Targets::default(),
 				lockdowns: Locks::default(),

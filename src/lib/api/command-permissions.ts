@@ -1,0 +1,377 @@
+import type { PermissionsNode, ReadonlyGuildData } from '#lib/database/settings/types';
+import { matchAny } from '#lib/database/utils/matchers/Command';
+import { ModerationGroupCommand } from '#lib/moderation/structures/ModerationGroupCommand';
+import type { SkyraCommand } from '#lib/structures';
+import { PermissionLevels } from '#lib/types';
+import { resolveOnErrorCodes } from '#utils/common';
+import { getChatInputCommandName } from '#utils/slash-commands';
+import { container } from '@sapphire/framework';
+import { isNullish } from '@sapphire/utilities';
+import {
+	ApplicationCommandPermissionType,
+	DiscordAPIError,
+	PermissionFlagsBits,
+	RESTJSONErrorCodes,
+	type ApplicationCommandPermissions,
+	type Guild,
+	type GuildMember,
+	type Snowflake
+} from 'discord.js';
+
+/** The most permissions Discord allows on a command, channels included. */
+export const MaximumCommandPermissions = 100;
+
+type RoleOrUser = ApplicationCommandPermissionType.Role | ApplicationCommandPermissionType.User;
+
+export interface CommandPermissionChange {
+	command: Snowflake;
+	id: Snowflake;
+	type: RoleOrUser;
+	/** What Discord has for this role or user, or `null` if it has nothing. */
+	current: boolean | null;
+	permission: boolean;
+}
+
+export interface CommandPermissionProposal extends Omit<CommandPermissionChange, 'permission'> {
+	/** What Skyra's settings say, or `null` if they say different things about each subcommand. */
+	permission: boolean | null;
+	/** What Skyra's settings say about each subcommand, if they differ. */
+	subcommands: { name: string; permission: boolean | null }[] | null;
+	/** What in Discord disagrees with the proposal: the command's own permissions, or the ones for all of Skyra. */
+	conflict: 'command' | 'application' | null;
+	/**
+	 * The roles that have the opposite permission, and with which Discord and Skyra treat a member who has both
+	 * differently: Discord always lets them use the command.
+	 */
+	overlaps: Snowflake[];
+}
+
+export interface CommandPermissionsPreview {
+	commands: { id: Snowflake; name: string }[];
+	users: { id: Snowflake; name: string }[];
+	proposals: CommandPermissionProposal[];
+	/** The amount of permissions that Discord already has as Skyra's settings say. */
+	unchanged: number;
+	/** The names of the commands that are disabled in the server's settings. */
+	disabled: string[];
+	/** Whether or not there are administrator roles, as Skyra uses Manage Server when there are none. */
+	hasAdministratorRoles: boolean;
+	/** Whether or not there are moderator roles, as Skyra uses Ban Members when there are none. */
+	hasModeratorRoles: boolean;
+	/** The permissions the member needs for Discord to accept the changes. */
+	missingPermissions: string[];
+}
+
+export interface CommandPermissionsResult {
+	command: Snowflake;
+	status: 'applied' | 'outdated' | 'full' | 'rejected';
+}
+
+interface RegisteredCommand {
+	id: Snowflake;
+	name: string;
+	/** The commands it runs, one for each subcommand in {@link ModerationGroupCommand}s. */
+	parts: { name: string; command: SkyraCommand }[];
+}
+
+interface Target {
+	id: Snowflake;
+	type: RoleOrUser;
+	/** The roles a user has. */
+	roles: readonly Snowflake[];
+}
+
+const enum Source {
+	Node,
+	Moderator,
+	Administrator
+}
+
+interface Verdict {
+	permission: boolean;
+	source: Source;
+}
+
+export function getRegisteredCommands(guildId: Snowflake): RegisteredCommand[] {
+	const entries: RegisteredCommand[] = [];
+	for (const command of container.stores.get('commands').values() as Iterable<SkyraCommand>) {
+		const registry = command.applicationCommandRegistry;
+		const parts =
+			command instanceof ModerationGroupCommand
+				? [...command.getSubcommands()].map(([name, command]) => ({ name, command: command as SkyraCommand }))
+				: [{ name: command.name, command }];
+
+		const name = getChatInputCommandName(command);
+		for (const id of [...registry.globalChatInputCommandIds, ...(registry.guildIdToChatInputCommandIds.get(guildId) ?? [])]) {
+			entries.push({ id, name: `/${name}`, parts });
+		}
+
+		const contextMenuName = [...registry.contextMenuCommands].find((nameOrId) => !/^\d+$/.test(nameOrId));
+		for (const id of [...registry.globalContextMenuCommandIds, ...(registry.guildIdToContextMenuCommandIds.get(guildId) ?? [])]) {
+			entries.push({ id, name: contextMenuName!, parts });
+		}
+	}
+
+	return entries.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Works out what Discord's command permissions need for Skyra's roles and permission nodes to keep working the same way
+ * in slash commands. It changes nothing.
+ */
+export async function previewCommandPermissions(guild: Guild, settings: ReadonlyGuildData, viewer: GuildMember): Promise<CommandPermissionsPreview> {
+	const commands = getRegisteredCommands(guild.id);
+	const [existing, members] = await Promise.all([
+		guild.commands.permissions.fetch({}),
+		Promise.all(
+			settings.permissionsUsers.map((node) => resolveOnErrorCodes(guild.members.fetch(node.id), RESTJSONErrorCodes.UnknownMember))
+		).then((members) => members.filter((member) => !isNullish(member)))
+	]);
+
+	const skyra = new SkyraPermissions(guild, settings);
+	const targets: Target[] = [
+		...skyra.roles.map((id) => ({ id, type: ApplicationCommandPermissionType.Role as const, roles: [] })),
+		...members.map((member) => ({
+			id: member.id,
+			type: ApplicationCommandPermissionType.User as const,
+			roles: [...member.roles.cache.keys()]
+		}))
+	];
+	const application = existing.get(guild.client.application.id) ?? [];
+
+	const proposals: CommandPermissionProposal[] = [];
+	let unchanged = 0;
+	for (const command of commands) {
+		const permissions = existing.get(command.id) ?? [];
+		const verdicts = new Map<Snowflake, (Verdict | null)[]>();
+		for (const target of targets) {
+			const member = members.find((member) => member.id === target.id);
+			verdicts.set(
+				target.id,
+				command.parts.map((part) => (member ? skyra.runUser(member, part.command) : skyra.runRole(target.id, part.command)))
+			);
+		}
+
+		// What Discord has for a reason other than Skyra's settings, so an earlier run doesn't conflict with this one:
+		const foreign = permissions.filter((entry) => getPermission(verdicts.get(entry.id)) !== entry.permission);
+
+		for (const target of targets) {
+			const parts = verdicts.get(target.id)!;
+			if (parts.every((part) => part === null)) continue;
+
+			const permission = getPermission(parts);
+			const current = permissions.find((entry) => entry.id === target.id)?.permission ?? null;
+			// If the subcommands differ, whatever Discord has was already chosen by somebody:
+			if (current !== null && (permission === null || permission === current)) {
+				++unchanged;
+				continue;
+			}
+
+			proposals.push({
+				command: command.id,
+				id: target.id,
+				type: target.type,
+				current,
+				permission,
+				subcommands:
+					permission === null
+						? command.parts.map((part, index) => ({ name: part.name, permission: parts[index]?.permission ?? null }))
+						: null,
+				conflict: permission === null ? null : getConflict(guild.id, target, permission, foreign, application),
+				overlaps: permission === null ? [] : getOverlaps(guild.id, skyra, target, permission, permissions, verdicts)
+			});
+		}
+	}
+
+	return {
+		commands: commands.map(({ id, name }) => ({ id, name })),
+		users: members.map((member) => ({ id: member.id, name: member.displayName })),
+		proposals,
+		unchanged,
+		disabled: commands
+			.filter(({ parts }) => parts.some((part) => matchAny(settings.disabledCommands, part.command)))
+			.map((command) => command.name),
+		hasAdministratorRoles: settings.rolesAdmin.length > 0,
+		hasModeratorRoles: settings.rolesModerator.length > 0,
+		missingPermissions: viewer.permissions.missing(PermissionFlagsBits.ManageGuild | PermissionFlagsBits.ManageRoles)
+	};
+}
+
+/**
+ * Adds the changes to the permissions each command has in Discord, leaving the rest as they are.
+ *
+ * @param guild The guild to change the permissions of.
+ * @param token The access token of the user making the changes, as Discord doesn't let bots make them.
+ * @param changes The changes to make.
+ */
+export async function applyCommandPermissions(guild: Guild, token: string, changes: readonly CommandPermissionChange[]) {
+	const existing = await guild.commands.permissions.fetch({});
+
+	const results: CommandPermissionsResult[] = [];
+	for (const [command, entries] of Map.groupBy(changes, (change) => change.command)) {
+		const permissions = new Map((existing.get(command) ?? []).map((entry) => [entry.id, entry]));
+		// Somebody changed the command after the preview, so what the user agreed to may no longer be right:
+		if (entries.some((entry) => (permissions.get(entry.id)?.permission ?? null) !== entry.current)) {
+			results.push({ command, status: 'outdated' });
+			continue;
+		}
+
+		for (const { id, type, permission } of entries) permissions.set(id, { id, type, permission });
+		if (permissions.size > MaximumCommandPermissions) {
+			results.push({ command, status: 'full' });
+			continue;
+		}
+
+		try {
+			await guild.commands.permissions.set({ command, token, permissions: [...permissions.values()] });
+			results.push({ command, status: 'applied' });
+		} catch (error) {
+			if (!(error instanceof DiscordAPIError)) throw error;
+			container.logger.warn(`[COMMAND-PERMISSIONS] Discord rejected ${command} in ${guild.id}: ${error.code} ${error.message}`);
+			results.push({ command, status: 'rejected' });
+		}
+	}
+
+	return results;
+}
+
+/**
+ * Answers what Skyra's settings say about a role or user, in the same order as the preconditions for message commands:
+ * administrators first, then nodes, and then the command's level.
+ */
+class SkyraPermissions {
+	/** The roles that have a say in who can use commands, highest first. */
+	public readonly roles: readonly Snowflake[];
+	readonly #guildId: Snowflake;
+	readonly #settings: ReadonlyGuildData;
+	readonly #nodes: ReadonlyMap<Snowflake, PermissionsNode>;
+
+	public constructor(guild: Guild, settings: ReadonlyGuildData) {
+		this.#guildId = guild.id;
+		this.#settings = settings;
+		this.#nodes = new Map([...settings.permissionsRoles, ...settings.permissionsUsers].map((node) => [node.id, node]));
+
+		const ids = new Set([...settings.rolesAdmin, ...settings.rolesModerator, ...settings.permissionsRoles.map((node) => node.id)]);
+		this.roles = [...ids]
+			.map((id) => guild.roles.cache.get(id))
+			.filter((role) => !isNullish(role))
+			.sort((a, b) => b.comparePositionTo(a))
+			.map((role) => role.id);
+	}
+
+	public runRole(id: Snowflake, command: SkyraCommand): Verdict | null {
+		const node = this.#runNode(id, command);
+		// Skyra has never let nodes allow a command to everyone, and it isn't something to turn on by accident:
+		if (id === this.#guildId) return node === false ? { permission: false, source: Source.Node } : null;
+
+		const { rolesAdmin, rolesModerator } = this.#settings;
+		const { permissionLevel } = command;
+		if (rolesAdmin.includes(id)) {
+			// Nodes do not apply to administrators, so they need to be let in if another role of theirs is denied:
+			const needed =
+				permissionLevel === PermissionLevels.Everyone
+					? this.#settings.permissionsRoles.some((node) => this.#runNode(node.id, command) === false)
+					: permissionLevel === PermissionLevels.Moderator || permissionLevel === PermissionLevels.Administrator;
+			return needed ? { permission: true, source: Source.Administrator } : null;
+		}
+
+		if (node !== null) return { permission: node, source: Source.Node };
+		if (rolesModerator.includes(id) && permissionLevel === PermissionLevels.Moderator && this.#runNode(this.#guildId, command) !== false) {
+			return { permission: true, source: Source.Moderator };
+		}
+
+		return null;
+	}
+
+	public runUser(member: GuildMember, command: SkyraCommand): Verdict | null {
+		if (member.id === member.guild.ownerId || this.#isAdministrator(member)) return null;
+
+		const node = this.#runNode(member.id, command);
+		return node === null ? null : { permission: node, source: Source.Node };
+	}
+
+	/**
+	 * Whether or not Skyra lets a member with both roles use the command, which is what Discord always does.
+	 */
+	public isAllowedOver(allowed: Snowflake, verdict: Verdict | null, denied: Snowflake) {
+		if (!verdict?.permission) return false;
+		if (verdict.source === Source.Administrator) return true;
+		return verdict.source === Source.Node && this.roles.indexOf(allowed) < this.roles.indexOf(denied);
+	}
+
+	#runNode(id: Snowflake, command: SkyraCommand): boolean | null {
+		const node = this.#nodes.get(id);
+		if (node === undefined || command.guarded || command.permissionLevel === PermissionLevels.BotOwner) return null;
+		if (matchAny(node.allow, command)) return true;
+		if (matchAny(node.deny, command)) return false;
+		return null;
+	}
+
+	#isAdministrator(member: GuildMember) {
+		const roles = this.#settings.rolesAdmin;
+		return roles.length === 0 ? member.permissions.has(PermissionFlagsBits.ManageGuild) : roles.some((id) => member.roles.cache.has(id));
+	}
+}
+
+/**
+ * Gets the one permission Discord can hold for a command, or `null` if there is none or its subcommands differ.
+ */
+function getPermission(parts: readonly (Verdict | null)[] | undefined): boolean | null {
+	const permission = parts?.[0]?.permission ?? null;
+	return parts?.every((part) => (part?.permission ?? null) === permission) ? permission : null;
+}
+
+/**
+ * Resolves what a set of permissions says about a role or user: their own, their roles', and then everyone's.
+ * @see {@link https://docs.discord.com/developers/change-log}, "Upcoming Application Command Permission Changes" (November 2022), which has a flowchart.
+ */
+function resolvePermission(guildId: Snowflake, target: Target, permissions: readonly ApplicationCommandPermissions[]): boolean | null {
+	const own = permissions.find((entry) => entry.id === target.id);
+	if (own) return own.permission;
+
+	const roles = permissions.filter((entry) => entry.id !== guildId && target.roles.includes(entry.id));
+	if (roles.length > 0) return roles.some((entry) => entry.permission);
+
+	return permissions.find((entry) => entry.id === guildId)?.permission ?? null;
+}
+
+function getConflict(
+	guildId: Snowflake,
+	target: Target,
+	permission: boolean,
+	command: readonly ApplicationCommandPermissions[],
+	application: readonly ApplicationCommandPermissions[]
+): CommandPermissionProposal['conflict'] {
+	const commandPermission = resolvePermission(guildId, target, command);
+	if (commandPermission !== null) return commandPermission === permission ? null : 'command';
+
+	// A command's own permissions win over the application's, so allowing it would open what was closed. An application
+	// can't allow what a command asks a permission for, so denying it closes nothing that was opened on purpose:
+	return permission && resolvePermission(guildId, target, application) === false ? 'application' : null;
+}
+
+function getOverlaps(
+	guildId: Snowflake,
+	skyra: SkyraPermissions,
+	target: Target,
+	permission: boolean,
+	permissions: readonly ApplicationCommandPermissions[],
+	verdicts: ReadonlyMap<Snowflake, readonly (Verdict | null)[]>
+): Snowflake[] {
+	// Users and everyone don't overlap, they always go before and after the roles:
+	if (target.type === ApplicationCommandPermissionType.User || target.id === guildId) return [];
+
+	const current = new Map(
+		permissions.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => [entry.id, entry.permission])
+	);
+	const isAllowedOver = (allowed: Snowflake, denied: Snowflake) =>
+		verdicts.get(allowed)?.every((verdict) => skyra.isAllowedOver(allowed, verdict, denied)) ?? false;
+
+	return [...new Set([...skyra.roles, ...current.keys()])].filter((id) => {
+		if (id === target.id || id === guildId) return false;
+
+		const planned = getPermission(verdicts.get(id));
+		if (permission) return current.get(id) === false && !(planned === false && isAllowedOver(target.id, id));
+		return (current.get(id) === true || planned === true) && !isAllowedOver(id, target.id);
+	});
+}

@@ -9,6 +9,7 @@ use std::{
 
 use aether_automod::{
 	Automod, Filter, HardAction, Infraction, Invite, InviteTarget, Mentions, Message, Punishment, SoftAction, Source,
+	replace,
 };
 use aether_db::GuildSettings;
 use parking_lot::Mutex;
@@ -47,6 +48,8 @@ const INVITES: u32 = 10;
 /// How many more a server can ask about in a minute. All servers share what
 /// Discord allows.
 const MORE_INVITES: u32 = 100;
+/// How many letters a message has at most to not be worth sending back.
+const LONG: usize = 25;
 /// How much a softban deletes.
 const SOFTBAN_MESSAGES: Duration = Duration::minutes(5);
 
@@ -311,6 +314,12 @@ impl Bot {
 		tokio::join!(
 			async {
 				let deleted = !deletes.is_empty() && self.remove(&scene, &deletes).await;
+				let is_removed = hard.is_some_and(|(_, hard)| {
+					matches!(hard.punishment, Punishment::Kick | Punishment::Softban | Punishment::Ban)
+				});
+				if deleted && !is_removed {
+					self.return_text(&scene, &deletes);
+				}
 				if !logs.is_empty() {
 					self.log_infractions(settings, &scene, &logs, deleted).await;
 				}
@@ -350,6 +359,31 @@ impl Bot {
 		}
 	}
 
+	/// Sends the member the text of a long message that was deleted for how it
+	/// was written, so that they can change it.
+	fn return_text(self: &Arc<Self>, scene: &Scene<'_>, infractions: &[&Infraction]) {
+		let is_rewritable = |infraction: &&Infraction| matches!(infraction.filter, Filter::Capitals | Filter::Words);
+		if scene.content.chars().count() <= LONG || !infractions.iter().all(is_rewritable) {
+			return;
+		}
+		let Some(guild) = self.store.read(scene.guild, |guild| guild.meta.name.clone()) else { return };
+		let words = infractions.iter().flat_map(|infraction| infraction.words.iter().cloned()).collect::<Vec<_>>();
+		let text = replace(scene.content, &words, |word| "*".repeat(word.chars().count()));
+		let text = render::returned(&guild, &text);
+		let (bot, user) = (Arc::clone(self), scene.user);
+		self.tasks.spawn(async move {
+			match bot.database.moderation_dm(user).await {
+				Ok(true) => {
+					if let Err(error) = bot.send_direct_message(user, &text).await {
+						tracing::debug!(%error, "could not send the text of a deleted message");
+					}
+				}
+				Ok(false) => {}
+				Err(error) => tracing::error!(%error, "could not read whether a user wants messages"),
+			}
+		});
+	}
+
 	/// Tells the member, for a moment.
 	fn alert(self: &Arc<Self>, scene: &Scene<'_>, infractions: &[&Infraction]) {
 		if !self.can_write(scene.guild, scene.channel) {
@@ -381,12 +415,14 @@ impl Bot {
 	) {
 		let Some(channel) = settings.channels_logs_moderation else { return };
 		let link = format!("https://discord.com/channels/{}/{}/{}", scene.guild, scene.channel, scene.message);
+		let words = infractions.iter().flat_map(|infraction| infraction.words.iter().cloned()).collect::<Vec<_>>();
+		let content = replace(scene.content, &words, |word| format!("__{word}__"));
 		let offence = Offence {
 			user: scene.user,
 			username: scene.username,
 			channel: scene.channel,
 			link: &link,
-			content: scene.content,
+			content: &content,
 			deleted,
 		};
 		let components = render::log(offence, infractions);

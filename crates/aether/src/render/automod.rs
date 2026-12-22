@@ -15,6 +15,7 @@ use super::{
 	commands::{TICK, refusal},
 	duration, escape, person,
 	settings::{HARD_ACTIONS, show, soft_action},
+	shorten,
 };
 
 /// What the member is told in the channel, by a message that mentions them.
@@ -34,6 +35,15 @@ pub fn alert(user: Id<UserMarker>, infractions: &[&Infraction]) -> String {
 		Filter::Words => "that word is not allowed here.",
 	});
 	lines.map(|line| format!("<@{user}>, {line}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Gives a member the text of a deleted message.
+pub fn returned(guild: &str, text: &str) -> String {
+	let text = shorten(text, 1700).replace("```", "`\u{200B}``");
+	format!(
+		"Your message in **{}** was deleted. Here is its text, so you can change it:\n```\n{text}\n```",
+		escape(guild)
+	)
 }
 
 /// The settings of a filter.

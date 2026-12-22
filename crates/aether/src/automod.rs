@@ -298,20 +298,19 @@ impl Bot {
 		}
 		let of = |action| infractions.iter().filter(|infraction| infraction.soft.contains(action)).collect::<Vec<_>>();
 		let (deletes, alerts, logs) = (of(SoftAction::DELETE), of(SoftAction::ALERT), of(SoftAction::LOG));
-		let deleted = !deletes.is_empty() && self.remove(&scene, &deletes).await;
 		// The most severe one is enough: after a ban there is nobody to time out.
 		let hard = infractions
 			.iter()
 			.filter_map(|infraction| Some((infraction.filter, infraction.hard?)))
-			.max_by_key(|(_, hard)| severity(hard.punishment));
+			.max_by_key(|(_, hard)| severity(*hard));
+		if !alerts.is_empty() {
+			self.alert(&scene, &alerts);
+		}
 
+		// Deleting takes long in a channel where many write at once.
 		tokio::join!(
 			async {
-				if !alerts.is_empty() {
-					self.alert(&scene, &alerts);
-				}
-			},
-			async {
+				let deleted = !deletes.is_empty() && self.remove(&scene, &deletes).await;
 				if !logs.is_empty() {
 					self.log_infractions(settings, &scene, &logs, deleted).await;
 				}
@@ -466,15 +465,19 @@ fn is_media(attachment: &Attachment) -> bool {
 	}
 }
 
-fn severity(punishment: Punishment) -> u8 {
-	match punishment {
+/// The longer of two that are the same is the more severe one.
+fn severity(hard: HardAction) -> (u8, i64) {
+	let kind = match hard.punishment {
 		Punishment::Warning => 0,
 		Punishment::Timeout => 1,
 		Punishment::Mute => 2,
 		Punishment::Kick => 3,
 		Punishment::Softban => 4,
 		Punishment::Ban => 5,
-	}
+	};
+	let duration = hard.duration.filter(|duration| *duration > 0);
+	// Without a duration, there is no timeout. The others do not end.
+	(kind, duration.unwrap_or(if kind == 1 { 0 } else { i64::MAX }))
 }
 
 fn count<T>(items: impl Iterator<Item = T>) -> u32 {

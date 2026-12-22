@@ -286,7 +286,7 @@ fn mentions_spend_a_budget_that_comes_back_after_a_quiet_period() {
 
 #[test]
 fn points_expire_and_lead_to_the_punishment() {
-	let settings = GuildSettings {
+	let mut settings = GuildSettings {
 		selfmod_attachments_enabled: true,
 		selfmod_attachments_soft_action: 5,
 		selfmod_attachments_hard_action: 6,
@@ -295,19 +295,26 @@ fn points_expire_and_lead_to_the_punishment() {
 		..GuildSettings::default()
 	};
 	let automod = Automod::default();
-	let check = |id, now| {
-		let report = automod.check(GUILD, &settings, &Message { attachments: 1, ..message(id, "") }, now);
+	let check = |settings: &GuildSettings, id, now| {
+		let report = automod.check(GUILD, settings, &Message { attachments: 1, ..message(id, "") }, now);
 		assert_eq!(report.infractions[0].soft, SoftAction::DELETE | SoftAction::ALERT);
 		report.infractions[0].hard
 	};
-	assert_eq!(check(1, 0), None);
-	assert_eq!(check(2, 60_000), None);
+	assert_eq!(check(&settings, 1, 0), None);
+	assert_eq!(check(&settings, 2, 60_000), None);
 	let threshold = Some(Threshold { points: 2, maximum: 2 });
 	assert_eq!(
-		check(3, 119_999),
+		check(&settings, 3, 119_999),
 		Some(HardAction { punishment: Punishment::Timeout, duration: Some(1000), threshold })
 	);
-	assert_eq!(check(4, 119_999), None);
+	assert_eq!(check(&settings, 4, 119_999), None);
+
+	// The point from before lasts no longer than a new one.
+	settings.selfmod_attachments_threshold_duration = 10_000;
+	settings.selfmod_attachments_threshold_maximum = 3;
+	assert_eq!(check(&settings, 5, 120_000), None);
+	assert_eq!(check(&settings, 6, 130_001), None);
+	assert_eq!(check(&settings, 7, 130_002), None);
 }
 
 #[test]

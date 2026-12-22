@@ -19,10 +19,11 @@ static SPOILER: LazyLock<Regex> =
 	LazyLock::new(|| Regex::new(r"(?s)```.*?```|`[^`]+`|(\|\|.+?\|\|)").expect("the pattern is valid"));
 
 /// Only letters that have a case count, so spaces and emojis neither hide
-/// capitals nor make a message long enough.
+/// capitals nor make a message long enough. Nobody sees the names of emojis.
 pub fn capitals(content: &str, settings: &GuildSettings) -> bool {
+	static CUSTOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<a?:\w+:\d+>").expect("the pattern is valid"));
 	let (mut upper, mut cased) = (0i64, 0i64);
-	for character in content.chars() {
+	for character in CUSTOM.split(content).flat_map(str::chars) {
 		upper += i64::from(character.is_uppercase());
 		cased += i64::from(character.is_uppercase() || character.is_lowercase());
 	}
@@ -69,6 +70,10 @@ fn counts_what_is_shown() {
 	assert_eq!(count("👨‍👩‍👧‍👦 👍🏽 ✌🏽 ❤️ 🇪🇸 🏴󠁧󠁢󠁳󠁣󠁴󠁿 1️⃣"), 7);
 	assert_eq!(count("❤️‍🔥 🏳️‍🌈 🧑🏽‍🚀"), 3);
 	assert_eq!(count("123 #1 © ™ ❤ 日本 :smile:"), 0);
+
+	let settings = GuildSettings { selfmod_capitals_minimum: 5, ..GuildSettings::default() };
+	assert!(capitals("HELLO <:kekw:123456789012345678>", &settings));
+	assert!(!capitals("hello <:KEKW:123456789012345678> <a:KEKW:123456789012345678>", &settings));
 
 	assert!(spoilers("||h||||e||||y||", 2));
 	assert!(!spoilers("||h||||e||||y||", 3));

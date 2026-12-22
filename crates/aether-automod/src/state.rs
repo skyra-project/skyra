@@ -44,9 +44,9 @@ struct Guild {
 	words: Option<(List<Box<str>>, Arc<Words>)>,
 }
 
-/// The points of a filter, oldest first, with when each one expires.
+/// The points of a filter, with when each one expires.
 #[derive(Debug, Default)]
-struct Points(VecDeque<(UserId, u64)>);
+struct Points(Vec<(UserId, u64)>);
 
 /// The mentions a member spent, all of which come back at once.
 #[derive(Clone, Copy, Debug)]
@@ -283,10 +283,12 @@ impl Guild {
 impl Points {
 	/// Returns the member's points once they reach the maximum, and clears them.
 	fn add(&mut self, user: UserId, maximum: u32, period: u64, now: u64) -> Option<u32> {
-		while self.0.front().is_some_and(|(_, expires_at)| *expires_at <= now) {
-			self.0.pop_front();
-		}
-		self.0.push_back((user, now + period));
+		// They may be from when the period was longer.
+		self.0.retain_mut(|(_, expires_at)| {
+			*expires_at = (*expires_at).min(now + period);
+			*expires_at > now
+		});
+		self.0.push((user, now + period));
 		let points = self.0.iter().filter(|(other, _)| *other == user).count() as u32;
 		if points < maximum {
 			return None;

@@ -129,7 +129,7 @@ export class UserCommand extends SkyraSubcommand {
 		const moderation = getModeration(interaction.guild);
 		let entries = [...(await moderation.fetch({ userId: user?.id })).values()];
 		if (!isNullish(type)) entries = entries.filter((entry) => entry.type === type);
-		if (pendingOnly) entries = entries.filter((entry) => !isNullishOrZero(entry.duration) && !entry.isCompleted());
+		if (pendingOnly) entries = entries.filter((entry) => !isNullishOrZero(entry.duration) && !entry.isArchived() && !entry.isCompleted());
 
 		const t = show ? getSupportedLanguageT(interaction) : getSupportedUserLanguageT(interaction);
 		return interaction.options.getBoolean('overview') //

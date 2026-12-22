@@ -2529,7 +2529,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "word-match"
 version = "0.1.0"
-source = "git+https://github.com/skyra-project/word-match?branch=refactor%2Flibrary-crate#fc5138e37c4cff2277dada6099f86a31327d105f"
+source = "git+https://github.com/skyra-project/word-match?branch=refactor%2Flibrary-crate#cab5a6a97c712be119ec208a3c3c7b7ad047e236"
 dependencies = [
  "phf",
  "phf_codegen",

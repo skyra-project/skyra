@@ -1,4 +1,4 @@
-use std::ops::Deref;
+use std::{collections::HashSet, hash::Hash, ops::Deref};
 
 use compact_str::CompactString;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -19,7 +19,7 @@ pub(super) trait Field: Sized {
 
 /// The entries of a list setting, in the order they were added and without
 /// duplicates. Lists saved with duplicates lose them when read.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct List<T>(Box<[T]>);
 
@@ -37,14 +37,13 @@ impl<T> Deref for List<T> {
 	}
 }
 
-impl<T: PartialEq> FromIterator<T> for List<T> {
+impl<T: Eq + Hash> FromIterator<T> for List<T> {
 	fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-		let mut list = Vec::new();
-		for item in iter {
-			if !list.contains(&item) {
-				list.push(item);
-			}
-		}
+		let mut list = iter.into_iter().collect::<Vec<_>>();
+		let mut seen = HashSet::with_capacity(list.len());
+		let is_new = list.iter().map(|item| seen.insert(item)).collect::<Vec<_>>();
+		let mut is_new = is_new.into_iter();
+		list.retain(|_| is_new.next() == Some(true));
 		Self(list.into())
 	}
 }
@@ -71,14 +70,14 @@ impl<T: Clone + PartialEq> List<T> {
 	}
 }
 
-impl<'de, T: Deserialize<'de> + PartialEq> Deserialize<'de> for List<T> {
+impl<'de, T: Deserialize<'de> + Eq + Hash> Deserialize<'de> for List<T> {
 	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
 		Vec::deserialize(deserializer).map(Self::from_iter)
 	}
 }
 
 /// Roles given back to a member who joins again.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct StickyRoles {
 	pub user: Id<UserMarker>,
 	pub roles: List<Id<RoleMarker>>,
@@ -88,13 +87,13 @@ pub struct StickyRoles {
 	pub replaced: List<ReplacedRole>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct ReplacedRole {
 	pub from: Id<RoleMarker>,
 	pub to: Id<RoleMarker>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct ReactionRole {
 	pub channel: Id<ChannelMarker>,
 	/// `s<id>`, `a<id>` or a percent-encoded character.
@@ -105,7 +104,7 @@ pub struct ReactionRole {
 }
 
 /// A member can hold one role of a set at a time.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct UniqueRoleSet {
 	pub name: Box<str>,
 	pub roles: List<Id<RoleMarker>>,
@@ -171,7 +170,7 @@ impl Field for List<Box<str>> {
 }
 
 /// The lists that features rewrite whole.
-trait Structured: Clone + DeserializeOwned + PartialEq + Serialize + Send + Sync + Unpin + 'static {}
+trait Structured: Clone + DeserializeOwned + Eq + Hash + Serialize + Send + Sync + Unpin + 'static {}
 
 impl Structured for StickyRoles {}
 impl Structured for ReactionRole {}

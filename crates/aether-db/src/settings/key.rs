@@ -39,11 +39,6 @@ pub enum Kind {
 }
 
 impl Kind {
-	/// How many entries a list may have. Matching takes longer with each one.
-	fn maximum_entries(self) -> Option<usize> {
-		matches!(self, Self::Hostname | Self::Word).then_some(500)
-	}
-
 	/// The longest text the column holds.
 	fn maximum_length(self) -> Option<usize> {
 		match self {
@@ -53,6 +48,10 @@ impl Kind {
 		}
 	}
 }
+
+/// How many entries a list may have, which is how many channels a server can
+/// have. Each message is compared with some of these lists.
+const MAXIMUM_ENTRIES: usize = 500;
 
 #[derive(Debug)]
 pub struct Key {
@@ -162,18 +161,24 @@ impl Key {
 		KEYS.iter().find(|key| key.property == property)
 	}
 
+	/// Checks how long a new list is. An older one may be longer, but not grow.
+	pub fn check_count(&self, value: &Value, current: &Value) -> Result<(), Problem> {
+		let count = |value: &Value| value.as_array().map_or(0, Vec::len);
+		if count(value) <= MAXIMUM_ENTRIES.max(count(current)) {
+			return Ok(());
+		}
+		Err(Problem::Entries { count: count(value), maximum: MAXIMUM_ENTRIES })
+	}
+
 	/// Checks what does not depend on the guild. Whether a channel or a role
 	/// exists is up to the caller, which has the store.
 	pub(super) fn check(&self, value: &Value) -> Result<(), Problem> {
 		if self.kind == Kind::Structured {
 			return Err(Problem::Structured);
 		}
-		match (value, self.kind.maximum_entries()) {
-			(Value::Array(entries), Some(maximum)) if entries.len() > maximum => {
-				Err(Problem::Entries { count: entries.len(), maximum })
-			}
-			(Value::Array(entries), _) => entries.iter().try_for_each(|entry| self.check_entry(entry)),
-			(value, _) => self.check_entry(value),
+		match value {
+			Value::Array(entries) => entries.iter().try_for_each(|entry| self.check_entry(entry)),
+			value => self.check_entry(value),
 		}
 	}
 

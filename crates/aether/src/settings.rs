@@ -2,7 +2,10 @@
 //! command. What a value has to look like without knowing the guild is checked
 //! by [`Key`].
 
-use std::sync::{Arc, LazyLock};
+use std::{
+	collections::HashSet,
+	sync::{Arc, LazyLock},
+};
 
 use aether_automod::{WordProblem, check_word};
 use aether_db::{
@@ -85,6 +88,14 @@ impl Bot {
 		changes: Vec<(&'static Key, Value)>,
 	) -> Result<Arc<GuildSettings>, ChangeError> {
 		let current = json(&edit);
+		let too_long = changes.iter().filter_map(|(key, value)| {
+			let problem = key.check_count(value, &current[&key.property]).err()?;
+			Some(InvalidValue { key, problem })
+		});
+		let too_long = too_long.collect::<Vec<_>>();
+		if !too_long.is_empty() {
+			return Err(ChangeError::Invalid(too_long));
+		}
 		let check = |guild: &Guild| {
 			let changes = changes.iter();
 			changes.filter_map(|(key, value)| check(guild, editor, key, &current[&key.property], value).err()).collect()
@@ -138,6 +149,7 @@ fn check(
 		(Value::Array(entries), Value::Array(known)) => (&**entries, &**known),
 		(value, current) => (std::slice::from_ref(value), std::slice::from_ref(current)),
 	};
+	let known = known.iter().collect::<HashSet<_>>();
 	let mut added = entries.iter().filter(|entry| !known.contains(entry));
 	added
 		.try_for_each(|entry| entry.as_str().map_or(Ok(()), |text| check_entry(guild, editor, key, text)))
@@ -154,7 +166,9 @@ fn check_entry(guild: &Guild, editor: Editor<'_>, key: &'static Key, text: &str)
 		Kind::Role => {
 			let id = text.parse().map_err(|_| missing())?;
 			let role = guild.roles.get(&id).ok_or_else(missing)?;
-			let refusal = refuse_role(guild, editor, id, role).filter(|_| GIVEN_ROLES.contains(&&*key.property));
+			// Nobody has the role of everyone in their list, so no setting works with it.
+			let is_checked = GIVEN_ROLES.contains(&&*key.property) || id.cast() == guild.id;
+			let refusal = refuse_role(guild, editor, id, role).filter(|_| is_checked);
 			return refusal.map_or(Ok(()), |refusal| Err(Problem::Role { name: role.name.to_string(), refusal }));
 		}
 		Kind::Language => LANGUAGES.contains(&text),

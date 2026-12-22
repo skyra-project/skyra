@@ -186,15 +186,17 @@ fn refused_values_name_the_key_and_the_value() {
 		"noMentionSpamMentionsAllowed: 1001 is not between 0 and 1000"
 	);
 	assert_eq!(set("stickyRoles", json!([])).unwrap_err(), "stickyRoles: this setting cannot be changed here");
-	assert_eq!(
-		set("selfmodFilterRaw", json!(vec!["a"; 501])).unwrap_err(),
-		"selfmodFilterRaw: 501 entries are more than 500"
-	);
 	set("rolesAdmin", json!(["1", "2", "1"])).unwrap();
 	set("selfmodLinksThresholdMaximum", json!(5)).unwrap();
 	set("selfmodLinksThresholdMaximum", Value::Null).unwrap();
 	assert_eq!(settings.roles_admin.len(), 2);
 	assert_eq!(settings.selfmod_links_threshold_maximum, 10);
+
+	let list = |length| json!(vec!["a"; length]);
+	let check = |new, current| KEYS[0].check_count(&list(new), &list(current)).map_err(|problem| problem.to_string());
+	assert_eq!(check(501, 0).unwrap_err(), "501 entries are more than 500");
+	// Those from before there was a maximum may get shorter.
+	assert!(check(500, 0).is_ok() && check(599, 600).is_ok() && check(601, 600).is_err());
 }
 
 #[test]

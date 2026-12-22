@@ -30,7 +30,7 @@
 	"channelUnmanageable": "I am not allowed to manage {{channel}}, please update my permissions and try again.",
 	"channelSkipped": "{{role}} keeps these permissions, because I don't have them myself: {{missing, permissions, list(conjunction)}}",
 	"categoryNote": "Channels that aren't synced with the category keep their own permissions.",
-	"categoryFailed": "Discord did not let me unlock these channels, please check their permissions: {{channels, list(conjunction)}}.",
+	"categoryFailed": "Discord did not let me unlock these channels, so they are still locked: {{channels, list(conjunction)}}. Please check my permissions there, then unlock each of them.",
 	"guildLocked": "The server is now locked for {{role}}.",
 	"guildLockedUntil": "The server is now locked for {{role}}, until {{date}}.",
 	"guildUnlocked": "The server is no longer locked for {{role}}.",

@@ -192,6 +192,11 @@ fn permissions_follow_roles_channels_and_threads() {
 	let store = store();
 	let thread = channel(30, 11, Some("21"), 0);
 	store.apply(&Event::ThreadCreate(Box::new(serde_json::from_value(thread).unwrap())));
+	let chat = Permissions::VIEW_CHANNEL | Permissions::SEND_MESSAGES | Permissions::MANAGE_MESSAGES;
+	let mut voice = channel(31, 2, None, 0);
+	voice["guild_id"] = json!("1");
+	voice["permission_overwrites"] = json!([{ "id": "1", "type": 0, "allow": chat, "deny": "0" }]);
+	store.apply(&Event::ChannelCreate(Box::new(serde_json::from_value(voice).unwrap())));
 	store.read(GUILD, |guild| {
 		let (user, admin) = (Id::new(5), [Id::new(10)]);
 		assert_eq!(guild.permissions(user, &[]), Permissions::VIEW_CHANNEL);
@@ -201,6 +206,7 @@ fn permissions_follow_roles_channels_and_threads() {
 			assert_eq!(guild.permissions_in(user, &[], Id::new(id)), Some(Permissions::empty()));
 			assert_eq!(guild.permissions_in(user, &admin, Id::new(id)), Some(Permissions::all()));
 		}
+		assert_eq!(guild.permissions_in(user, &[], Id::new(31)), Some(chat));
 		assert_eq!(guild.channels[&Id::new(20)].name, None);
 	});
 }

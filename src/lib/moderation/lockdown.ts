@@ -131,6 +131,34 @@ export function findChannelLockdown(channel: LockdownChannel, role: Role) {
 	);
 }
 
+/**
+ * Finds the lockdown of the channel's category, if that is what locks the channel: Discord copies the permissions of a
+ * category to the channels synced with it.
+ */
+export async function findInheritedLockdown(channel: LockdownChannel, role: Role) {
+	const { parent } = channel;
+	const entry = parent && findChannelLockdown(parent, role);
+	if (!entry) return null;
+
+	if (parent.viewable) await refreshChannel(parent);
+	const own = channel.permissionOverwrites.cache.get(role.id);
+	const inherited = parent.permissionOverwrites.cache.get(role.id);
+	if (!own || !inherited) return null;
+	return own.allow.bitfield === inherited.allow.bitfield && own.deny.bitfield === inherited.deny.bitfield ? entry : null;
+}
+
+/**
+ * Ends the lockdowns of a deleted channel, thread, or role on the next check, as some have no end to be deleted at.
+ */
+export async function endDeletedLockdowns(id: Snowflake) {
+	const entries = container.schedule.queue.filter((entry) => {
+		if (entry.taskId !== 'moderationEndLockdown') return false;
+		const data = entry.data as LockdownData;
+		return ('channelId' in data && data.channelId === id) || ('roleId' in data && data.roleId === id);
+	});
+	for (const entry of entries) await entry.reschedule(Date.now());
+}
+
 export function findThreadLockdown(channel: LockdownThreadChannel) {
 	return findLockdown<LockdownThreadData>((data) => data.type === LockdownType.Thread && data.channelId === channel.id);
 }
@@ -293,7 +321,7 @@ export async function unlockGuild(role: Role, data: LockdownGuildData, reason: s
 
 /**
  * Gives a role the permissions it had before the channel was locked. Permissions changed since then are left as they are.
- * @param data The data of the lockdown, or `null` to only reset Send Messages, which must be confirmed first.
+ * @param data The data of the lockdown, which may be the one of its category, or `null` to only reset Send Messages, which must be confirmed first.
  * @returns Whether there was anything to give back.
  */
 export async function unlockChannel(channel: LockdownChannel, role: Role, me: GuildMember, data: LockdownChannelData | null, reason: string) {
@@ -329,7 +357,12 @@ async function releaseAccess(channel: LockdownChannel, me: GuildMember, data: Lo
 	);
 	// The last lockdown to end takes the access away:
 	if (other) await other.update({ data: { ...other.data, grantedAccess: true } });
-	else await revokeAccess(channel, me, reason);
+	else if (data.channelId === channel.id || !hasOtherLockdown(data)) await revokeAccess(channel, me, reason);
+}
+
+/** Whether another role is locked in the same channel. */
+function hasOtherLockdown({ channelId, roleId }: LockdownChannelData) {
+	return findLockdown((entry) => entry.type === LockdownType.Channel && entry.channelId === channelId && entry.roleId !== roleId) !== null;
 }
 
 export async function setThreadLocked(channel: LockdownThreadChannel, locked: boolean, reason: string) {

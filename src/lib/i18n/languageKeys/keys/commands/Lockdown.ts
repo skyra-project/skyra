@@ -35,6 +35,7 @@ export const ChannelMissingPermissions = FT<{ channel: string }>('commands/lockd
 export const ChannelUnmanageable = FT<{ channel: string }>('commands/lockdown:channelUnmanageable');
 export const ChannelSkipped = FT<{ role: string; missing: string[] }>('commands/lockdown:channelSkipped');
 export const CategoryNote = T('commands/lockdown:categoryNote');
+export const CategoryFailed = FT<{ channels: string[] }>('commands/lockdown:categoryFailed');
 
 // Server
 export const GuildLocked = FT<{ role: string }>('commands/lockdown:guildLocked');

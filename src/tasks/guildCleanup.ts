@@ -1,11 +1,13 @@
 import { deleteSettingsCached } from '#lib/database';
+import { api } from '#lib/discord/Api';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
+import { Events } from '#lib/types';
 import { days, minutes, seconds } from '#utils/common';
 import { isMainClient } from '#utils/functions';
 import { chunk, isNullishOrEmpty } from '@sapphire/utilities';
 import { envIsDefined, envParseString } from '@skyra/env-utilities';
 import { BaseUrlHelix, fetchBearer } from '@skyra/twitch-helpers';
-import { Status, type Snowflake } from 'discord.js';
+import { DiscordAPIError, RESTJSONErrorCodes, Status, type Snowflake } from 'discord.js';
 
 const RetentionTime = days(30);
 
@@ -27,18 +29,22 @@ const ReturnedError = new Error('Skyra may have been invited back');
  * Deletes the data of the guilds Skyra was removed from at least 30 days ago.
  *
  * A guild only counts as removed if it is missing both from the cache, which keeps the unavailable guilds, and from the
- * list Discord returns. The time starts over if it shows up in either of them on any of the daily runs.
+ * list Discord returns. The time starts over if it shows up in either of them on any of the daily runs. Before deleting
+ * a guild, Discord also has to confirm that Skyra is not in it.
+ *
+ * No other bot can use the same database, as this would delete the data of all the guilds that only the other bot is in.
  */
 export class UserTask extends Task {
-	public async run(): Promise<PartialResponseValue> {
-		// Leave the task as it is, as it may be the main bot's:
+	public async run({ id }: { id: number }): Promise<PartialResponseValue> {
+		// This task is only for the main bot. The bots must not share a database, see `isMainClient`:
 		if (!isMainClient()) return { type: ResponseType.Ignore };
 
 		// The cache is incomplete until all shards are ready:
 		if (!this.#isReady()) return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
 
-		const { client, logger, prisma } = this.container;
+		const { client, logger, prisma, schedule } = this.container;
 		const guildIds = await this.#fetchGuildIds();
+		await this.#removeLeftGuilds(guildIds);
 		const isPresent = (guildId: Snowflake) => client.guilds.cache.has(guildId) || guildIds.has(guildId);
 
 		// 1. Forget the removals of the guilds Skyra is in:
@@ -60,43 +66,101 @@ export class UserTask extends Task {
 
 		// 3. Delete the data of the guilds that were removed long ago:
 		const before = new Date(Date.now() - RetentionTime);
+		const confirmedBefore = this.#getConfirmedDate(before);
 		const due = removals.filter((removal) => removal.removedAt < before && !isPresent(removal.guildId));
-		const confirmedBefore = this.#getConfirmedDate();
 		const unconfirmed = due.filter((removal) => removal.removedAt >= confirmedBefore);
-		if (unconfirmed.length > UnconfirmedLimit) {
-			throw new Error(
-				`Did not delete any guild, as ${unconfirmed.length} are due. If this is expected, set ${ConfirmationKey} to a date after they were recorded.`
-			);
-		}
+		const isHeldBack = unconfirmed.length > UnconfirmedLimit;
+
+		// Save the next run first, otherwise a restart in the middle of this one would start another:
+		await schedule.reschedule(id, Date.now() + days(1));
 
 		let count = 0;
-		for (const { guildId } of due.slice(0, RunLimit)) {
+		let failed = 0;
+		for (const { guildId, removedAt } of due) {
+			if (isHeldBack && removedAt >= confirmedBefore) break;
 			// Check again, as this can take a while:
-			if (!this.#isReady()) break;
+			if (count === RunLimit || !this.#isReady()) break;
 			if (client.guilds.cache.has(guildId)) continue;
-			if (await this.#deleteGuild(guildId, before)) count++;
+
+			try {
+				if (!(await this.#deleteGuild(guildId, before))) continue;
+				count++;
+				logger.info(`[GUILD CLEANUP] Deleted the data of guild ${guildId}.`);
+			} catch (error) {
+				failed++;
+				logger.error(`[GUILD CLEANUP] Could not delete the data of guild ${guildId}:`, error);
+			}
 		}
 
 		if (count) logger.info(`[GUILD CLEANUP] Deleted the data of ${count} guilds.`);
+		if (failed) this.#report(id, `Could not delete the data of ${failed} guilds, see the log.`);
+		if (isHeldBack) {
+			const first = unconfirmed[0].removedAt;
+			const last = unconfirmed.at(-1)!.removedAt;
+			this.#report(
+				id,
+				`Held back ${unconfirmed.length} guilds, recorded as removed from ${first.toISOString()} to ${last.toISOString()}. ` +
+					`If this is expected, set ${ConfirmationKey} to ${new Date(last.getTime() + 1).toISOString()} to delete them.`
+			);
+		}
 
 		// 4. Remove the Twitch subscriptions that no guild uses anymore:
-		await this.#deleteUnusedTwitchSubscriptions();
+		await this.#deleteUnusedTwitchSubscriptions().catch((error) => logger.error(error));
 
-		// Do not use the recurring time, as it would be too soon if this run was late:
-		return { type: ResponseType.Update, value: new Date(Date.now() + days(1)) };
+		// The next run is saved already:
+		return { type: ResponseType.Ignore };
 	}
 
 	/**
-	 * Gets the date before which all recorded removals are confirmed. It cannot be in the future, otherwise it would also
-	 * confirm the ones that are yet to be recorded.
+	 * Reports an error without stopping the run.
 	 */
-	#getConfirmedDate() {
+	#report(id: number, message: string) {
+		const entry = this.container.schedule.queue.find((entry) => entry.id === id);
+		if (entry) this.container.client.emit(Events.TaskError, new Error(message), { piece: this, entry });
+	}
+
+	/**
+	 * Gets the date before which all recorded removals are confirmed. It cannot be later than the ones that are due,
+	 * otherwise it would also confirm removals that nobody has looked at.
+	 */
+	#getConfirmedDate(before: Date) {
 		const value = process.env[ConfirmationKey];
 		if (isNullishOrEmpty(value)) return new Date(0);
 
 		const date = new Date(value);
-		if (date.getTime() <= Date.now()) return date;
-		throw new Error(`Did not delete any guild, as ${ConfirmationKey} is not a valid date in the past: ${value}`);
+		if (date <= before) return date;
+		throw new Error(`Did not delete any guild, as ${ConfirmationKey} is not a valid date from at least 30 days ago: ${value}`);
+	}
+
+	/**
+	 * Removes the guilds that Skyra left while a shard was disconnected from the cache, as discord.js keeps them.
+	 */
+	async #removeLeftGuilds(guildIds: ReadonlySet<Snowflake>) {
+		const { client, logger } = this.container;
+		const missing = client.guilds.cache.filter((guild) => guild.available && !guildIds.has(guild.id));
+		// More than these may mean that the list is incomplete:
+		if (missing.size > UnconfirmedLimit) return;
+
+		for (const guildId of missing.keys()) {
+			try {
+				if (await this.#isRemoved(guildId)) client.guilds.cache.delete(guildId);
+			} catch (error) {
+				logger.error(`[GUILD CLEANUP] Could not check guild ${guildId}:`, error);
+			}
+		}
+	}
+
+	/**
+	 * Asks Discord whether Skyra is no longer in a guild. Any unclear answer throws.
+	 */
+	async #isRemoved(guildId: Snowflake) {
+		try {
+			await api().guilds.get(guildId);
+			return false;
+		} catch (error) {
+			if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownGuild) return true;
+			throw error;
+		}
 	}
 
 	#isReady() {
@@ -145,8 +209,10 @@ export class UserTask extends Task {
 					where: { OR: [{ data: { path: ['guildID'], equals: guildId } }, { data: { path: ['guildId'], equals: guildId } }] }
 				});
 
-				// The removal is locked until this ends, so `guildCreate` cannot stop it. Undo everything instead:
-				if (!this.#isReady() || client.guilds.cache.has(guildId)) throw ReturnedError;
+				// The removal is locked until this ends, so `guildCreate` cannot stop it. Undo everything instead. The event
+				// can also be late, so ask Discord as well:
+				const removed = await this.#isRemoved(guildId);
+				if (!removed || !this.#isReady() || client.guilds.cache.has(guildId)) throw ReturnedError;
 				return true;
 			},
 			{ timeout: minutes(1) }

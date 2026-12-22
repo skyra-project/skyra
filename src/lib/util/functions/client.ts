@@ -3,8 +3,10 @@ import { container } from '@sapphire/framework';
 const MainClientId = '266624760782258186';
 
 /**
- * Whether this is the main bot in production. Other bots are in other guilds, so if they used the same database, they
- * would see almost all of its guilds as removed.
+ * Whether this is the main bot in production, the only one that deletes the data of the guilds it left.
+ *
+ * This does not make it safe to share a database: the main bot deletes the data of every guild it is not in, including
+ * the ones that only the other bot is in.
  *
  * @remarks
  *

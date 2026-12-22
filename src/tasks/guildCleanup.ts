@@ -17,9 +17,11 @@ const ConfirmationKey = 'GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE';
 const UnconfirmedLimit = 100;
 
 /**
- * How many guilds can be deleted per day, so a mistake can be noticed before everything is gone.
+ * How many guilds can be deleted per run, so a mistake can be noticed before everything is gone.
  */
-const DailyLimit = 2000;
+const RunLimit = 2000;
+
+const ReturnedError = new Error('Skyra may have been invited back');
 
 /**
  * Deletes the data of the guilds Skyra was removed from at least 30 days ago.
@@ -28,9 +30,9 @@ const DailyLimit = 2000;
  * list Discord returns. The time starts over if it shows up in either of them on any of the daily runs.
  */
 export class UserTask extends Task {
-	public async run(): Promise<PartialResponseValue | null> {
-		// Wait for the next day instead of removing the task, as it may be the main bot's:
-		if (!isMainClient()) return null;
+	public async run(): Promise<PartialResponseValue> {
+		// Leave the task as it is, as it may be the main bot's:
+		if (!isMainClient()) return { type: ResponseType.Ignore };
 
 		// The cache is incomplete until all shards are ready:
 		if (!this.#isReady()) return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
@@ -68,7 +70,7 @@ export class UserTask extends Task {
 		}
 
 		let count = 0;
-		for (const { guildId } of due.slice(0, DailyLimit)) {
+		for (const { guildId } of due.slice(0, RunLimit)) {
 			// Check again, as this can take a while:
 			if (!this.#isReady()) break;
 			if (client.guilds.cache.has(guildId)) continue;
@@ -79,7 +81,9 @@ export class UserTask extends Task {
 
 		// 4. Remove the Twitch subscriptions that no guild uses anymore:
 		await this.#deleteUnusedTwitchSubscriptions();
-		return null;
+
+		// Do not use the recurring time, as it would be too soon if this run was late:
+		return { type: ResponseType.Update, value: new Date(Date.now() + days(1)) };
 	}
 
 	/**
@@ -125,8 +129,8 @@ export class UserTask extends Task {
 	}
 
 	async #deleteGuild(guildId: Snowflake, before: Date) {
-		const { prisma, schedule } = this.container;
-		const deleted = await prisma.$transaction(
+		const { client, prisma, schedule } = this.container;
+		const promise = prisma.$transaction(
 			async (trx) => {
 				// If Skyra was invited back in the meantime, the removal no longer exists:
 				const { count } = await trx.guildRemoval.deleteMany({ where: { guildId, removedAt: { lt: before } } });
@@ -136,10 +140,18 @@ export class UserTask extends Task {
 				await trx.moderation.deleteMany({ where: { guildId } });
 				await trx.guildSubscription.deleteMany({ where: { guildId } });
 				await trx.schedule.deleteMany({ where: { data: { path: ['guildID'], equals: guildId } } });
+
+				// The removal is locked until this ends, so `guildCreate` cannot stop it. Undo everything instead:
+				if (!this.#isReady() || client.guilds.cache.has(guildId)) throw ReturnedError;
 				return true;
 			},
 			{ timeout: minutes(1) }
 		);
+
+		const deleted = await promise.catch((error) => {
+			if (error === ReturnedError) return false;
+			throw error;
+		});
 		if (!deleted) return false;
 
 		deleteSettingsCached(guildId);

@@ -1,6 +1,7 @@
 import { ResponseType, ScheduleEntry, type ResponseValue } from '#lib/schedule/manager/ScheduleEntry';
 import { container } from '@sapphire/framework';
 import { Cron, Time } from '@sapphire/time-utilities';
+import type { Snowflake } from 'discord.js';
 
 export class ScheduleManager {
 	public queue: ScheduleEntry[] = [];
@@ -73,6 +74,13 @@ export class ScheduleManager {
 		this._remove(entityOrId);
 		this._checkInterval();
 		return true;
+	}
+
+	/**
+	 * Removes the entries of a guild from the queue, once they have been deleted from the database.
+	 */
+	public forgetGuild(guildId: Snowflake) {
+		this.queue = this.queue.filter((entry) => !(entry.data && 'guildID' in entry.data && entry.data.guildID === guildId));
 	}
 
 	public async execute() {

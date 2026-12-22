@@ -14,7 +14,7 @@ use twilight_model::{
 	},
 	id::{
 		Id,
-		marker::{GuildMarker, UserMarker},
+		marker::{GuildMarker, RoleMarker, UserMarker},
 	},
 	util::Timestamp,
 };
@@ -22,11 +22,12 @@ use twilight_model::{
 use crate::{
 	audit::created_at,
 	bot::Bot,
-	moderation::{Action, ModerationError, retry, role_of, times_of},
+	moderation::{Action, Banned, ModerationError, retry, role_of, times_of},
 	render::moderation::{self as render, By},
 };
 
 type GuildId = Id<GuildMarker>;
+type RoleId = Id<RoleMarker>;
 type UserId = Id<UserMarker>;
 
 type Result<T, E = ModerationError> = std::result::Result<T, E>;
@@ -309,27 +310,29 @@ impl Bot {
 		Ok(())
 	}
 
-	/// Whether someone else did the same since a case began, so its end must not
-	/// lift what they did. Skyra may have been offline when it happened, so this
-	/// asks Discord.
+	/// Whether someone else did the same as a case since it began, so its end must
+	/// not lift what they did.
 	pub async fn was_replaced(&self, action: &Action, case: &Case) -> Result<bool> {
-		let (guild, Some(user), Some(start)) = (case.guild_id, case.user_id, case.created_at) else {
+		let (Some(user), Some(start)) = (case.user_id, case.created_at) else {
 			return Ok(false);
 		};
 		let role = case.extra_data.as_ref().and_then(role_of);
+		self.was_done_since(case.guild_id, user, action, role, start).await
+	}
+
+	/// Whether someone else did the same since then. Skyra may have been offline
+	/// when it happened, so this asks Discord.
+	pub async fn was_done_since(
+		&self,
+		guild: GuildId,
+		user: UserId,
+		action: &Action,
+		role: Option<RoleId>,
+		start: OffsetDateTime,
+	) -> Result<bool> {
 		let (kind, key, given) = match action {
 			Action::Ban { .. } => {
-				let ban = match self.http.ban(guild, user).await {
-					Ok(response) => response.model().await?,
-					Err(error) => {
-						return match ModerationError::from(error) {
-							ModerationError::NotActive => Ok(false),
-							error => Err(error),
-						};
-					}
-				};
-				// Hers always have a reason that she wrote.
-				if ban.reason.is_some_and(|reason| render::is_audit_reason(&reason)) {
+				if self.ban(guild, user).await? != Some(Banned::BySomeoneElse) {
 					return Ok(false);
 				}
 				(AuditLogEventType::MemberBanAdd, None, false)

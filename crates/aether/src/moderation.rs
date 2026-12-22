@@ -380,6 +380,12 @@ impl Targets {
 	}
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Banned {
+	BySkyra,
+	BySomeoneElse,
+}
+
 /// What was read before acting.
 struct Context {
 	/// `None` when the action does not need it, or when a lift finds nobody.
@@ -529,10 +535,16 @@ impl Bot {
 		};
 		// The setting may have changed since.
 		let roles = self.roles(&request, data.extra_data.as_ref().and_then(role_of)).await?;
-		let is_done = self.targets.done.lock().contains(&(guild, user, created_at))
+		let was_done = self.targets.done.lock().contains(&(guild, user, created_at));
+		let is_done = was_done
 			|| self.has_happened(&request, &roles, data.extra_data.as_ref()).await?
 			|| (request.ends.is_some() && self.was_ended(&request, &roles, created_at).await?);
-		if !is_done {
+		// Its end would lift what someone else did since. Without an end, what
+		// Skyra certainly did still gets its case.
+		let is_replaceable = !request.lift && (!was_done || request.duration.is_some());
+		let role = roles.first().copied();
+		if !is_done || (is_replaceable && self.was_done_since(guild, user, &request.action, role, created_at).await?) {
+			self.targets.done.lock().remove(&(guild, user, created_at));
 			return Ok(self.database.forget_action(unfinished).await?);
 		}
 		tracing::info!(%guild, "completed an interrupted action");
@@ -547,7 +559,8 @@ impl Bot {
 	async fn has_happened(&self, request: &Request, roles: &[RoleId], extra_data: Option<&Value>) -> Result<bool> {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		if matches!(action, Action::Ban { .. } | Action::Softban { .. }) {
-			return Ok(self.is_banned(guild, user).await? != lift);
+			let ban = self.ban(guild, user).await?;
+			return Ok(if lift { ban.is_none() } else { ban == Some(Banned::BySkyra) });
 		}
 		let Some(member) = self.member(guild, user).await? else {
 			return Ok(lift || *action == Action::Kick);
@@ -579,9 +592,7 @@ impl Bot {
 		let role = roles.first().copied();
 		let (kind, change, given) = match action {
 			Action::Ban { .. } => {
-				// Hers always have a reason that she wrote.
-				let ban = self.http.ban(guild, user).await?.model().await?;
-				return Ok(!ban.reason.is_some_and(|reason| render::is_audit_reason(&reason)));
+				return Ok(self.ban(guild, user).await? != Some(Banned::BySkyra));
 			}
 			Action::VoiceMute => (AuditLogEventType::MemberUpdate, Some(("mute", json!(false))), false),
 			Action::Nickname(nickname) => (AuditLogEventType::MemberUpdate, Some(("nick", json!(nickname))), false),
@@ -699,7 +710,7 @@ impl Bot {
 		let mut context = Context { member: None, roles, mutes: vec![], old_name: None };
 		if matches!(action, Action::Ban { .. } | Action::Softban { .. }) {
 			// A softban would lift the ban.
-			if !lift && self.is_banned(guild, user).await? {
+			if !lift && self.ban(guild, user).await?.is_some() {
 				return Err(ModerationError::AlreadyActive);
 			}
 			return Ok(context);
@@ -838,10 +849,14 @@ impl Bot {
 		check.unwrap_or(Ok(()))
 	}
 
-	async fn is_banned(&self, guild: GuildId, user: UserId) -> Result<bool> {
+	pub async fn ban(&self, guild: GuildId, user: UserId) -> Result<Option<Banned>> {
 		match self.http.ban(guild, user).await {
-			Ok(_) => Ok(true),
-			Err(error) if error_code(&error) == Some(10_026) => Ok(false),
+			Ok(response) => {
+				// Hers always have a reason that she wrote.
+				let is_hers = response.model().await?.reason.is_some_and(|reason| render::is_audit_reason(&reason));
+				Ok(Some(if is_hers { Banned::BySkyra } else { Banned::BySomeoneElse }))
+			}
+			Err(error) if error_code(&error) == Some(10_026) => Ok(None),
 			Err(error) => Err(error.into()),
 		}
 	}

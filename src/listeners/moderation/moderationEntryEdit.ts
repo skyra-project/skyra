@@ -3,7 +3,7 @@ import type { ModerationManager } from '#lib/moderation';
 import { getEmbed, getUndoTaskName, reuseUploadedEvidence } from '#lib/moderation/common';
 import type { ScheduleEntry } from '#lib/schedule';
 import type { GuildMessage } from '#lib/types';
-import { resolveOnErrorCodes } from '#utils/common';
+import { isUnknownChannel, resolveOnErrorCodes } from '#utils/common';
 import { getModeration } from '#utils/functions';
 import { isUserSelf } from '#utils/util';
 import { canSendEmbeds, type GuildTextBasedChannelTypes } from '@sapphire/discord.js-utilities';
@@ -58,7 +58,8 @@ export class UserListener extends Listener {
 				RESTJSONErrorCodes.MissingPermissions
 			);
 		} catch (error) {
-			await writeSettings(entry.guild, { channelsLogsModeration: null });
+			if (isUnknownChannel(error)) await writeSettings(entry.guild, { channelsLogsModeration: null });
+			else this.container.logger.error(`Failed to update the log of case ${entry.id} in ${entry.guild.id}:`, error);
 		}
 	}
 

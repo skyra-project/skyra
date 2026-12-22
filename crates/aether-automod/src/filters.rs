@@ -5,7 +5,7 @@ use regex::Regex;
 
 /// A custom emoji, a flag, a keycap, or one of Unicode with all that is joined
 /// to it. Symbols such as `©` only count when they are shown as an emoji.
-static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
 	const PICTURE: &str = r"(?:\p{Emoji_Presentation}\x{FE0F}?|\p{Extended_Pictographic}\x{FE0F})\p{Emoji_Modifier}?|\p{Extended_Pictographic}\p{Emoji_Modifier}";
 	let joined = r"(?:\x{200D}\p{Extended_Pictographic}\x{FE0F}?\p{Emoji_Modifier}?)*";
 	let pattern = format!(

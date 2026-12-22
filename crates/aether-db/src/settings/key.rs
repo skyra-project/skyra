@@ -88,8 +88,8 @@ pub enum Problem {
 		minimum: i64,
 		maximum: i64,
 	},
-	/// A word has a range such as `[z-a]`.
-	ReversedRange {
+	/// A word has a range such as `[z-a]` or `[😀-😁]`.
+	WordRange {
 		value: String,
 	},
 	Structured,
@@ -139,7 +139,7 @@ impl Display for Problem {
 				RoleRefusal::NotAssignable => write!(f, "nobody can give @{name} to a member"),
 			},
 			Self::Range { value, minimum, maximum } => write!(f, "{value} is not between {minimum} and {maximum}"),
-			Self::ReversedRange { value } => {
+			Self::WordRange { value } => {
 				write!(f, "{value} has a range that does not go from a lower to a higher letter")
 			}
 			Self::Structured => f.write_str("this setting cannot be changed here"),

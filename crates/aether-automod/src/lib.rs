@@ -7,6 +7,7 @@ mod invites;
 mod links;
 mod rule;
 mod state;
+mod words;
 
 use std::ops::Range;
 
@@ -19,6 +20,7 @@ use twilight_model::id::{
 	Id,
 	marker::{ChannelMarker, MessageMarker, RoleMarker, UserMarker},
 };
+pub use words::{WordProblem, check_word};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]

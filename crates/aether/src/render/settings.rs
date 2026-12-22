@@ -141,7 +141,7 @@ pub fn invalid(errors: &[InvalidValue]) -> String {
 			"",
 		),
 		Problem::Type { value: Value::String(text) } => unknown_value(key, text),
-		Problem::ReversedRange { value } => refusal(
+		Problem::WordRange { value } => refusal(
 			&format!("**{}** has a range I can't use.", escape(value)),
 			"Write the lower letter first, such as `[a-z]`. Emoji can't be in a range.",
 		),

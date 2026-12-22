@@ -23,10 +23,10 @@ import {
 } from 'discord.js';
 
 /** The library returns `undefined` after `timeout` milliseconds, which its types do not have. */
-const DiffOptions = { ignoreCase: false, timeout: 50 };
+const DiffOptions = { ignoreCase: false, timeout: 15 };
 
-/** The longest difference to show, as an embed can have 6,000 characters in total. */
-const MaximumDifferenceLength = 5500;
+/** The longest difference to show, so that it fits in the description. */
+const MaximumDifferenceLength = 4000;
 
 /** The most to show of each text when there is no difference to show, so that both fit in the description. */
 const MaximumTextLength = 2000;

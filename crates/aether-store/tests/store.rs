@@ -154,6 +154,12 @@ fn voice_states_say_whether_the_previous_one_is_known() {
 
 	let saved = store.read(GUILD, |guild| serde_json::to_value(guild).unwrap()).unwrap();
 	assert!(["members", "messages", "voice_states"].iter().all(|key| saved.get(key).is_none()));
+
+	// A restart that cannot resume connects before the settings are loaded.
+	store.restore(serde_json::from_value(saved).unwrap());
+	connect(&store);
+	store.set_retention(GUILD, Retention { voice_states: true, ..Retention::default() });
+	assert_eq!(store.apply(&voice(5, Some("20"))), Before::VoiceState(None));
 }
 
 #[test]

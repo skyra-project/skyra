@@ -62,12 +62,16 @@ impl Bot {
 	pub fn prepare(self: &Arc<Self>, guild: Id<GuildMarker>, shard: MessageSender) {
 		let bot = Arc::clone(self);
 		tokio::spawn(async move {
-			let settings = match bot.settings.get(guild).await {
-				Ok(settings) => settings,
-				Err(error) => {
-					// Without settings, nothing may be kept.
-					bot.store.set_retention(guild, Retention::default());
-					return tracing::error!(%guild, %error, "could not load the settings");
+			let settings = loop {
+				match bot.settings.get(guild).await {
+					Ok(settings) => break settings,
+					Err(error) => tracing::error!(%guild, %error, "could not load the settings"),
+				}
+				// Without settings, nothing may be kept.
+				bot.store.set_retention(guild, Retention::default());
+				tokio::time::sleep(Duration::from_secs(30)).await;
+				if bot.store.read(guild, |_| ()).is_none() {
+					return;
 				}
 			};
 			bot.store.set_retention(guild, retention(&settings));

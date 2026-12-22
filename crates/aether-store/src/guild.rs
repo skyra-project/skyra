@@ -29,6 +29,8 @@ pub struct Guild {
 	/// them.
 	#[serde(skip)]
 	pub voice_states: Option<VoiceStates>,
+	#[serde(skip)]
+	is_retention_known: bool,
 	/// Skyra's own member, kept in every guild for permission checks.
 	pub me: Option<Member>,
 	/// `None` when no feature of this guild needs them.
@@ -56,6 +58,7 @@ impl Guild {
 			emojis: guild.emojis.iter().map(|emoji| (emoji.id, emoji.into())).collect(),
 			roles: guild.roles.iter().map(|role| (role.id, role.into())).collect(),
 			voice_states: Some(VoiceStates::from_create(guild)),
+			is_retention_known: false,
 			me: guild.members.iter().find(|member| member.user.id == me).map(Into::into),
 			members: None,
 			messages: None,
@@ -69,7 +72,8 @@ impl Guild {
 		next.me = next.me.or_else(|| self.me.take());
 		next.members = self.members.take();
 		next.messages = self.messages.take();
-		next.voice_states = next.voice_states.filter(|_| self.voice_states.is_some());
+		next.voice_states = next.voice_states.filter(|_| self.voice_states.is_some() || !self.is_retention_known);
+		next.is_retention_known = self.is_retention_known;
 		if let Some(members) = &mut next.members {
 			members.mark_incomplete();
 		}
@@ -91,6 +95,7 @@ impl Guild {
 	}
 
 	pub(crate) fn set_retention(&mut self, retention: Retention) {
+		self.is_retention_known = true;
 		let current = self.retention();
 		let members = retention.members || retention.usernames;
 		if current.members != members || current.usernames != retention.usernames {

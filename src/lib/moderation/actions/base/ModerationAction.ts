@@ -9,10 +9,11 @@ import { getFullEmbedAuthor } from '#utils/util';
 import { EmbedBuilder } from '@discordjs/builders';
 import { container } from '@sapphire/framework';
 import { fetchT } from '@sapphire/plugin-i18next';
-import { isNullish, isNullishOrEmpty, isNullishOrZero, type Awaitable } from '@sapphire/utilities';
+import { cutText, isNullish, isNullishOrEmpty, isNullishOrZero, type Awaitable } from '@sapphire/utilities';
 import { DiscordAPIError, HTTPError, RESTJSONErrorCodes, type Guild, type Snowflake, type User } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
+const MaximumAuditLogReasonLength = 512;
 
 export abstract class ModerationAction<ContextType = never, Type extends TypeVariation = TypeVariation> {
 	/**
@@ -350,9 +351,17 @@ export abstract class ModerationAction<ContextType = never, Type extends TypeVar
 	protected async getReason(guild: Guild, reason: string | null | undefined, undo = false) {
 		const t = await fetchT(guild);
 		const action = t(this.actionKey);
-		return isNullishOrEmpty(reason)
+		const content = isNullishOrEmpty(reason)
 			? t(undo ? Root.ActionRevokeNoReason : Root.ActionApplyNoReason, { action })
 			: t(undo ? Root.ActionRevokeReason : Root.ActionApplyReason, { action, reason });
+		return this.cutReason(content);
+	}
+
+	/**
+	 * Shortens a reason for the audit logs, as Discord refuses the whole action if it is too long. The case keeps it in full.
+	 */
+	protected cutReason(reason: string) {
+		return cutText(reason, MaximumAuditLogReasonLength);
 	}
 
 	async #buildEmbed(guild: Guild, entry: ModerationManager.Entry, data: ModerationAction.Data<ContextType>) {

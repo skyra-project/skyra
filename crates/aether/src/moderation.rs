@@ -673,8 +673,11 @@ impl Bot {
 				if current.is_none() && !request.lift {
 					return Err(ModerationError::RoleNotConfigured);
 				}
-				let given = given.filter(|given| Some(*given) != current);
-				current.into_iter().chain(given).collect()
+				let replaced = current.map(|role| settings.replaced(request.user, role)).unwrap_or_default();
+				let earlier = given.into_iter().chain(replaced).filter(|role| Some(*role) != current);
+				// The first has to stay the first.
+				let earlier = earlier.collect::<BTreeSet<_>>();
+				current.into_iter().chain(earlier).collect()
 			}
 			_ => vec![],
 		})

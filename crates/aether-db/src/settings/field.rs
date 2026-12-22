@@ -82,6 +82,16 @@ impl<'de, T: Deserialize<'de> + PartialEq> Deserialize<'de> for List<T> {
 pub struct StickyRoles {
 	pub user: Id<UserMarker>,
 	pub roles: List<Id<RoleMarker>>,
+	/// Roles that the member may still have, although a restriction has another
+	/// one now.
+	#[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+	pub replaced: List<ReplacedRole>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ReplacedRole {
+	pub from: Id<RoleMarker>,
+	pub to: Id<RoleMarker>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

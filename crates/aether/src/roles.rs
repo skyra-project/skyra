@@ -190,7 +190,7 @@ impl Bot {
 		let settings = self.settings.get(guild).await?;
 		let current = restriction.role(&settings);
 		if let Some(role) = selected {
-			restricted(&settings, restriction, role)?;
+			check_not_shared(&settings, restriction, role)?;
 		}
 		let existing =
 			current.filter(|role| self.store.read(guild, |guild| guild.roles.contains_key(role)) == Some(true));
@@ -216,10 +216,7 @@ impl Bot {
 		}
 
 		// The channels are ready before anyone gets the new role.
-		let failed_members = match selected {
-			Some(role) => self.replace_role(guild, restriction, role, reason).await?,
-			None => Vec::new(),
-		};
+		let failed_members = self.replace_role(guild, restriction, role, reason).await?;
 		Ok(Setup { role, failed_channels, failed_members })
 	}
 
@@ -245,28 +242,34 @@ impl Bot {
 		reason: &str,
 	) -> Result<Vec<UserId>, SetupError> {
 		let mut settings = self.settings.edit(guild).await?;
-		let users = restricted(&settings, restriction, role)?;
-		let Some(previous) = restriction.role_mut(&mut settings).replace(role) else {
-			settings.save().await?;
-			return Ok(Vec::new());
-		};
-		for user in &users {
-			settings.set_sticky(*user, previous, false);
-			settings.set_sticky(*user, role, true);
+		check_not_shared(&settings, restriction, role)?;
+		let previous = restriction.role_mut(&mut settings).replace(role);
+		if let Some(previous) = previous.filter(|previous| *previous != role) {
+			settings.replace_sticky(previous, role);
 		}
-		settings.save().await?;
+		let settings = settings.save().await?;
 
-		let mut failed = Vec::new();
-		for user in users {
+		// Some may be left from an earlier time.
+		let restricted = settings.sticky_roles.iter().filter(|sticky| sticky.roles.contains(&role));
+		let restricted = restricted.map(|sticky| (sticky.user, settings.replaced(sticky.user, role)));
+		let (mut moved, mut failed) = (Vec::new(), Vec::new());
+		for (user, replaced) in restricted.filter(|(_, replaced)| !replaced.is_empty()) {
 			let _lock = self.targets.lock(guild, user).await;
-			match self.move_member(guild, user, previous, role, reason).await {
+			match self.move_member(guild, user, &replaced, role, reason).await {
 				// They get the new role if they come back.
-				Ok(()) | Err(ModerationError::NotMember) => {}
+				Ok(()) | Err(ModerationError::NotMember) => moved.push(user),
 				Err(error) => {
 					tracing::warn!(%guild, %error, "could not replace the role of a restricted member");
 					failed.push(user);
 				}
 			}
+		}
+		if !moved.is_empty() {
+			let mut settings = self.settings.edit(guild).await?;
+			for user in moved {
+				settings.forget_replaced(user, role);
+			}
+			settings.save().await?;
 		}
 		Ok(failed)
 	}
@@ -275,15 +278,15 @@ impl Bot {
 		&self,
 		guild: GuildId,
 		user: UserId,
-		previous: RoleId,
+		previous: &[RoleId],
 		role: RoleId,
 		reason: &str,
 	) -> Result<(), ModerationError> {
 		let mut roles = self.http.guild_member(guild, user).await?.model().await?.roles;
-		if !roles.contains(&previous) {
+		if !roles.iter().any(|role| previous.contains(role)) {
 			return Ok(());
 		}
-		roles.retain(|other| *other != previous && *other != role);
+		roles.retain(|other| !previous.contains(other) && *other != role);
 		// A moderator may have lifted it meanwhile.
 		let settings = self.settings.get(guild).await?;
 		if settings.sticky_roles.iter().any(|sticky| sticky.user == user && sticky.roles.contains(&role)) {
@@ -294,14 +297,13 @@ impl Bot {
 	}
 }
 
-/// Who has to get another role when it replaces the restriction's.
-fn restricted(settings: &GuildSettings, restriction: Restriction, role: RoleId) -> Result<Vec<UserId>, SetupError> {
-	let Some(current) = restriction.role(settings).filter(|current| *current != role) else { return Ok(Vec::new()) };
-	let sticky = settings.sticky_roles.iter().filter(|sticky| sticky.roles.contains(&current));
-	let users = sticky.map(|sticky| sticky.user).collect::<Vec<_>>();
+/// Nobody can tell which restriction a member has if they share the role.
+fn check_not_shared(settings: &GuildSettings, restriction: Restriction, role: RoleId) -> Result<(), SetupError> {
+	let Some(current) = restriction.role(settings).filter(|current| *current != role) else { return Ok(()) };
 	let mut others = Restriction::ALL.into_iter().filter(|other| *other != restriction);
 	let is_shared = settings.roles_muted == Some(current) || others.any(|other| other.role(settings) == Some(current));
-	if is_shared && !users.is_empty() { Err(SetupError::Shared) } else { Ok(users) }
+	let is_used = settings.sticky_roles.iter().any(|sticky| sticky.roles.contains(&current));
+	if is_shared && is_used { Err(SetupError::Shared) } else { Ok(()) }
 }
 
 /// What the role needs in each channel that does not have it yet, or `None`

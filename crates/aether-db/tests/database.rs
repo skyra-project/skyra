@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use aether_db::{
 	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, Owner, PgPool, SettingsStore,
 	StreamEvent, StreamNotification, StreamSubscription, UnfinishedAction, UnfinishedCase,
-	settings::{KEYS, Kind, ReactionRole, StickyRoles, UniqueRoleSet},
+	settings::{KEYS, Kind, ReactionRole, UniqueRoleSet},
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -55,7 +55,8 @@ async fn every_setting_survives_a_round_trip(pool: PgPool) {
 		edit.set(key, if is_list { json!([entry]) } else { entry }).unwrap();
 	}
 	edit.sticky_roles =
-		[StickyRoles { user: Id::new(5), roles: [Id::new(6)].into_iter().collect() }].into_iter().collect();
+		serde_json::from_value(json!([{ "user": "5", "roles": ["6"], "replaced": [{ "from": "4", "to": "6" }] }]))
+			.unwrap();
 	edit.reaction_roles = [ReactionRole { channel: Id::new(1), emoji: "s2".into(), message: None, role: Id::new(3) }]
 		.into_iter()
 		.collect();

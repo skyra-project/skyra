@@ -288,7 +288,7 @@ pub fn set_up(setup: &Setup) -> String {
 	if !setup.failed_members.is_empty() {
 		let members = setup.failed_members.iter().take(20).map(|user| format!("<@{user}>")).collect::<Vec<_>>();
 		answer = format!(
-			"{answer}\n{CROSS} I couldn't take the previous role from {} of the restricted members: {}\n-# Please take it from them.",
+			"{answer}\n{CROSS} I couldn't take the previous role from {} of the restricted members: {}\n-# Use the command again to try again, or take it from them.",
 			setup.failed_members.len(),
 			members.join(" ")
 		);

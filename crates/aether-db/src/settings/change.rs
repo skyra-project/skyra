@@ -4,7 +4,7 @@ use twilight_model::id::{
 	marker::{ChannelMarker, RoleMarker, UserMarker},
 };
 
-use super::{GuildSettings, InvalidValue, KEYS, Key, Kind, List, Problem, StickyRoles};
+use super::{GuildSettings, InvalidValue, KEYS, Key, Kind, List, Problem, ReplacedRole, StickyRoles};
 
 /// The automod punishments that are timeouts, whose duration has to be chosen.
 const MUTE: i16 = 3;
@@ -55,15 +55,54 @@ impl GuildSettings {
 	/// when it was already so.
 	pub fn set_sticky(&mut self, user: Id<UserMarker>, role: Id<RoleMarker>, is_sticky: bool) -> bool {
 		let entry = self.sticky_roles.iter().find(|entry| entry.user == user).cloned();
-		let mut entry = entry.unwrap_or_else(|| StickyRoles { user, roles: List::default() });
+		let empty = || StickyRoles { user, roles: List::default(), replaced: List::default() };
+		let mut entry = entry.unwrap_or_else(empty);
 		let is_changed = if is_sticky { entry.roles.add(role) } else { entry.roles.retain(|other| *other != role) };
-		if is_changed {
-			self.sticky_roles.retain(|other| other.user != user);
-			if !entry.roles.is_empty() {
-				self.sticky_roles.add(entry);
-			}
+		let is_forgotten = !is_sticky && entry.replaced.retain(|replaced| replaced.from != role && replaced.to != role);
+		if is_changed || is_forgotten {
+			self.save_sticky(entry);
 		}
 		is_changed
+	}
+
+	/// Changes the role of a restriction for those who get it back. Until
+	/// [`forget_replaced`](Self::forget_replaced), they may still have the
+	/// previous one.
+	pub fn replace_sticky(&mut self, from: Id<RoleMarker>, to: Id<RoleMarker>) {
+		let entries = self.sticky_roles.iter().filter(|entry| entry.roles.contains(&from)).cloned().collect::<Vec<_>>();
+		for mut entry in entries {
+			entry.roles = entry.roles.iter().map(|role| if *role == from { to } else { *role }).collect();
+			// They may have an even older one.
+			let older =
+				entry.replaced.iter().map(|old| if old.to == from { ReplacedRole { to, ..*old } } else { *old });
+			entry.replaced = older.chain([ReplacedRole { from, to }]).filter(|old| old.from != old.to).collect();
+			self.save_sticky(entry);
+		}
+	}
+
+	/// The previous roles of a restriction that a user may still have.
+	pub fn replaced(&self, user: Id<UserMarker>, role: Id<RoleMarker>) -> Vec<Id<RoleMarker>> {
+		let Some(entry) = self.sticky_roles.iter().find(|entry| entry.user == user) else { return Vec::new() };
+		// They may have got it again for something else.
+		let replaced = entry.replaced.iter().filter(|old| old.to == role && !entry.roles.contains(&old.from));
+		replaced.map(|old| old.from).collect()
+	}
+
+	/// The user no longer has the roles that this one replaced.
+	pub fn forget_replaced(&mut self, user: Id<UserMarker>, role: Id<RoleMarker>) {
+		let entry = self.sticky_roles.iter().find(|entry| entry.user == user).cloned();
+		if let Some(mut entry) = entry
+			&& entry.replaced.retain(|old| old.to != role)
+		{
+			self.save_sticky(entry);
+		}
+	}
+
+	fn save_sticky(&mut self, entry: StickyRoles) {
+		self.sticky_roles.retain(|other| other.user != entry.user);
+		if !entry.roles.is_empty() {
+			self.sticky_roles.add(entry);
+		}
 	}
 
 	/// Turns off the logs in a channel that no longer exists.
@@ -92,7 +131,10 @@ impl GuildSettings {
 			self.set(key, value).expect("it was valid with the role");
 		}
 		self.reaction_roles.retain(|entry| entry.role != role);
-		let users = self.sticky_roles.iter().filter(|entry| entry.roles.contains(&role)).map(|entry| entry.user);
+		let users = self.sticky_roles.iter().filter(|entry| {
+			entry.roles.contains(&role) || entry.replaced.iter().any(|old| old.from == role || old.to == role)
+		});
+		let users = users.map(|entry| entry.user);
 		for user in users.collect::<Vec<_>>() {
 			self.set_sticky(user, role, false);
 		}

@@ -1,4 +1,5 @@
 import { ratelimit } from '#lib/api/utils';
+import type { LanguageHelpDisplayOptions } from '#lib/i18n/LanguageHelp';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getT } from '#lib/i18n/translate';
 import type { SkyraCommand } from '#lib/structures';
@@ -27,20 +28,31 @@ export class UserRoute extends Route {
 		const command = cmd as SkyraCommand;
 		const slashOnly = command.detailedDescription === LanguageKeys.Commands.Shared.SlashOnlyDetailedDescription;
 		const data = getChatInputCommandData(command);
+		const locale = t.lng as Locale;
+		const help = slashOnly ? {} : t(command.detailedDescription, { prefix: getDisplayPrefix() });
 		return {
 			category: command.category,
 			description: t(command.description),
-			// Describes the message command, except for `extendedHelp` and `reminder`, which apply to both:
-			extendedHelp: slashOnly ? {} : t(command.detailedDescription, { prefix: getDisplayPrefix() }),
+			// Describes the message command, the slash command has its own fields:
+			extendedHelp: help,
 			guarded: command.guarded,
 			// The settings refer to commands by this name, `slashName` is only for display:
 			name: command.name,
-			slashName: getChatInputCommandName(command),
-			slashOptions: UserRoute.processOptions(t.lng as Locale, data?.options),
+			slashName: data?.name_localizations?.[locale] ?? data?.name ?? null,
+			slashDescription: data?.description_localizations?.[locale] ?? data?.description ?? null,
+			slashHelp: UserRoute.processSlashHelp(command, help),
+			slashOptions: UserRoute.processOptions(locale, data?.options),
 			slashPermissions: data?.default_member_permissions ?? null,
 			permissionLevel: command.permissionLevel,
 			preconditions: command.preconditions
 		};
+	}
+
+	/** Gets the parts of the help that also apply to the slash command, which has no usages, flags or examples. */
+	private static processSlashHelp(command: SkyraCommand, { extendedHelp, reminder }: LanguageHelpDisplayOptions) {
+		// `/mute` only points to `/timeout`, the message command is the one that gives the role:
+		if (getChatInputCommandName(command) === null || command.name === 'mute') return {};
+		return { extendedHelp, reminder };
 	}
 
 	private static processOptions(locale: Locale, options: readonly APIApplicationCommandOption[] = []): SlashOption[] {

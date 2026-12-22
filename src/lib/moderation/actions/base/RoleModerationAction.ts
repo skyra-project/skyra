@@ -238,6 +238,12 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		const { keepRoles, removedRoles } = this.#extractRoles(member, position);
 		keepRoles.add(role.id);
 
+		// If the member already has the role, take over the roles from the entry that added it, as this one ends last:
+		if (member.roles.cache.has(role.id)) {
+			const entry = await this.retrieveLastModerationEntryFromUser({ guild: member.guild, userId: member.id });
+			if (Array.isArray(entry?.extraData)) for (const roleId of entry.extraData) removedRoles.add(roleId);
+		}
+
 		await member.edit({ roles: [...keepRoles], reason });
 		return [...removedRoles];
 	}

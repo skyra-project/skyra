@@ -1,0 +1,19 @@
+[package]
+name = "aether-automod"
+
+edition.workspace      = true
+license.workspace      = true
+publish.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+
+[dependencies]
+aether-db.workspace      = true
+bitflags.workspace       = true
+parking_lot.workspace    = true
+regex.workspace          = true
+twilight-model.workspace = true
+word-match.workspace     = true
+
+[lints]
+workspace = true

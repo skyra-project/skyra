@@ -165,6 +165,8 @@ pub fn notice(notice: Notice) -> String {
 		(CaseKind::SetNickname, true) => format!("Your nickname in {guild} was restored"),
 		(CaseKind::RoleAdd, false) | (CaseKind::RoleRemove, true) => format!("You were given a role in {guild}"),
 		(CaseKind::RoleRemove, false) | (CaseKind::RoleAdd, true) => format!("A role was taken from you in {guild}"),
+		// Nobody is told about a note, and Discord refuses an empty message.
+		(CaseKind::Note, _) => return String::new(),
 		(CaseKind::RestrictedReaction, lift) => restriction(lift, "reactions", &guild),
 		(CaseKind::RestrictedEmbed, lift) => restriction(lift, "embeds", &guild),
 		(CaseKind::RestrictedAttachment, lift) => restriction(lift, "attachments", &guild),
@@ -225,6 +227,7 @@ pub fn title(kind: CaseKind, lift: bool, temporary: bool) -> &'static str {
 		(CaseKind::Timeout, true) => "Timeout lifted",
 		(CaseKind::Warning, false) => "Warning",
 		(CaseKind::Warning, true) => "Warning lifted",
+		(CaseKind::Note, _) => "Note",
 		(CaseKind::VoiceKick, _) => "Voice kick",
 		(CaseKind::VoiceMute, false) => "Voice mute",
 		(CaseKind::VoiceMute, true) => "Voice unmute",
@@ -258,6 +261,7 @@ fn tone(kind: CaseKind, lift: bool) -> Tone {
 		}
 		_ if lift => Tone::Green,
 		CaseKind::Warning | CaseKind::SetNickname => Tone::Amber,
+		CaseKind::Note => Tone::Blue,
 		_ => Tone::Red,
 	}
 }

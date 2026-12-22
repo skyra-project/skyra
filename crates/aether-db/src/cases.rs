@@ -28,10 +28,13 @@ pub enum CaseKind {
 	RoleRemove = 13,
 	RestrictedEmoji = 14,
 	Timeout = 15,
+	/// Something that moderators want to remember about a user, and that only
+	/// they may see.
+	Note = 16,
 }
 
 impl CaseKind {
-	pub const ALL: [Self; 16] = [
+	pub const ALL: [Self; 17] = [
 		Self::Ban,
 		Self::Kick,
 		Self::Mute,
@@ -48,6 +51,7 @@ impl CaseKind {
 		Self::RoleRemove,
 		Self::RestrictedEmoji,
 		Self::Timeout,
+		Self::Note,
 	];
 
 	pub fn from_i16(kind: i16) -> Option<Self> {
@@ -70,7 +74,7 @@ impl CaseKind {
 			Self::RoleAdd => "moderationEndAddRole",
 			Self::RoleRemove => "moderationEndRemoveRole",
 			Self::Timeout => "moderationEndTimeout",
-			Self::Kick | Self::Softban | Self::VoiceKick => return None,
+			Self::Kick | Self::Softban | Self::VoiceKick | Self::Note => return None,
 		})
 	}
 }
@@ -158,12 +162,15 @@ pub struct CaseFilter {
 	pub kind: Option<CaseKind>,
 	/// Only those that still have to end.
 	pub is_pending: bool,
+	/// Leaves the notes out, for what others may see.
+	pub without_notes: bool,
 }
 
 /// The first parameters are the guild and the fields of a [`CaseFilter`].
 const FILTER: &str = r#""guild_id" = $1 AND ($2::varchar IS NULL OR "user_id" = $2)
 	AND ($3::smallint IS NULL OR "type" = $3)
-	AND ($4::smallint IS NULL OR ("duration" > 0 AND "metadata" & $4 = 0))"#;
+	AND ($4::smallint IS NULL OR ("duration" > 0 AND "metadata" & $4 = 0))
+	AND ($5::smallint IS NULL OR "type" != $5)"#;
 
 #[derive(Clone, Debug)]
 pub struct CreatedCase {
@@ -321,13 +328,14 @@ impl Database {
 	) -> Result<Vec<Case>> {
 		let query = format!(
 			r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation"
-			WHERE {FILTER} ORDER BY "case_id" DESC LIMIT $5 OFFSET $6"#
+			WHERE {FILTER} ORDER BY "case_id" DESC LIMIT $6 OFFSET $7"#
 		);
 		let rows = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(guild))
 			.bind(filter.user.map(ids::text))
 			.bind(filter.kind.map(|kind| kind as i16))
 			.bind(filter.is_pending.then_some(CLOSED.bits()))
+			.bind(filter.without_notes.then_some(CaseKind::Note as i16))
 			.bind(limit)
 			.bind(offset)
 			.fetch_all(&self.pool)
@@ -343,7 +351,7 @@ impl Database {
 		filter: CaseFilter,
 	) -> Result<Vec<(Option<CaseKind>, i64)>> {
 		let query = format!(
-			r#"SELECT CASE WHEN "metadata" & $5 = 0 THEN "type" END, COUNT(*) FROM "moderation"
+			r#"SELECT CASE WHEN "metadata" & $6 = 0 THEN "type" END, COUNT(*) FROM "moderation"
 			WHERE {FILTER} GROUP BY 1 ORDER BY 2 DESC, 1"#
 		);
 		let rows = sqlx::query_as::<_, (Option<i16>, i64)>(sqlx::AssertSqlSafe(query))
@@ -351,6 +359,7 @@ impl Database {
 			.bind(filter.user.map(ids::text))
 			.bind(filter.kind.map(|kind| kind as i16))
 			.bind(filter.is_pending.then_some(CLOSED.bits()))
+			.bind(filter.without_notes.then_some(CaseKind::Note as i16))
 			.bind((CaseFlags::UNDO | CaseFlags::ARCHIVED).bits())
 			.fetch_all(&self.pool)
 			.await?;

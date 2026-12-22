@@ -151,6 +151,7 @@ impl Action {
 			CaseKind::Kick => Self::Kick,
 			CaseKind::Timeout => Self::Timeout,
 			CaseKind::Warning => Self::Warning,
+			CaseKind::Note => return None,
 			CaseKind::Mute => Self::Mute,
 			CaseKind::VoiceMute => Self::VoiceMute,
 			CaseKind::VoiceKick => Self::VoiceKick,
@@ -1243,6 +1244,10 @@ impl Bot {
 
 	/// Shows a change of a case in the moderation log.
 	pub async fn update_log(&self, case: Case) {
+		// Not everyone who sees the log may see the notes.
+		if case.kind == Some(CaseKind::Note) {
+			return;
+		}
 		let Some((channel, message)) = case.log else {
 			self.announce(case, None, None).await;
 			return;
@@ -1286,7 +1291,7 @@ impl Bot {
 
 	/// The case of a removal of the user a moment ago.
 	pub async fn recent_removal(&self, guild: GuildId, user: UserId) -> Result<Option<Case>> {
-		let filter = CaseFilter { user: Some(user), ..CaseFilter::default() };
+		let filter = CaseFilter { user: Some(user), without_notes: true, ..CaseFilter::default() };
 		let latest = self.database.cases(guild, filter, 1, 0).await?.into_iter().next();
 		Ok(latest.filter(|case| {
 			matches!(case.kind, Some(CaseKind::Ban | CaseKind::Softban | CaseKind::Kick))

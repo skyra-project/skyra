@@ -8,6 +8,7 @@ mod dehoist;
 mod info;
 mod lockdown;
 mod moderation;
+mod note;
 mod options;
 mod prune;
 mod public_roles;
@@ -71,6 +72,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	let mut commands = moderation::definitions().into_iter().map(|command| ("Moderation", command)).collect::<Vec<_>>();
 	commands.push(("Moderation", case::definition()));
 	commands.push(("Moderation", dehoist::definition()));
+	commands.push(("Moderation", note::definition()));
 	commands.push(("Moderation", lockdown::definition()));
 	commands.push(("Moderation", prune::definition()));
 	commands.push(("Moderation", slowmode::definition()));
@@ -339,6 +341,7 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 				"guild-info" => info::guild(invocation).await,
 				"info" => info::skyra(invocation).await,
 				"lockdown" => lockdown::run(invocation, &options).await,
+				"note" => note::run(invocation, &options).await,
 				"permissions" | info::INSPECT => info::permissions(invocation, &options).await,
 				"prune" => prune::run(invocation, &options).await,
 				"reaction-roles" => roles::reaction_roles(invocation, &options).await,

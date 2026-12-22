@@ -54,14 +54,20 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 	let show = options.boolean("show").unwrap_or(false);
 	let id = || options.integer("case").context("a required option is missing");
 	let answer = match options.subcommand.as_deref() {
-		Some("view") => Answer::card(invocation.view(id()?).await?).public(show),
+		Some("view") => {
+			let case = invocation.case(id()?).await?;
+			let show = show && case.kind != Some(CaseKind::Note);
+			Answer::card(invocation.view(&case).await).public(show)
+		}
 		Some("list") => {
 			let kind = options.integer("type").and_then(|kind| CaseKind::from_i16(kind.try_into().ok()?));
 			let user = options.user("user");
+			let show = show && kind != Some(CaseKind::Note);
 			let filter = CaseFilter {
 				user: user.map(|user| user.id),
 				kind,
 				is_pending: options.boolean("pending-only").unwrap_or(false),
+				without_notes: show,
 			};
 			let page = if options.boolean("overview").unwrap_or(false) { None } else { Some(0) };
 			let name = user.map(|user| user.name.clone());
@@ -86,7 +92,7 @@ pub async fn press(invocation: &mut Invocation, id: &str, values: &[String]) -> 
 	match kind {
 		"open" => {
 			let id = values.first().context("a menu has no choice")?.parse()?;
-			let card = invocation.view(id).await?;
+			let card = invocation.view(&invocation.case(id).await?).await;
 			invocation.answer(Answer::card(card)).await
 		}
 		"list" => {
@@ -95,6 +101,7 @@ pub async fn press(invocation: &mut Invocation, id: &str, values: &[String]) -> 
 				user: Id::new_checked(next()?.parse()?),
 				kind: CaseKind::from_i16(next()?.parse()?),
 				is_pending: next()? == "1",
+				without_notes: next()? == "1",
 			};
 			let name = match filter.user {
 				Some(user) => Some(invocation.bot.username(Some(user)).await),
@@ -115,7 +122,7 @@ fn failed(id: i64) -> impl FnOnce(CaseError) -> Failure {
 }
 
 impl Invocation {
-	async fn case(&self, id: i64) -> Result<Case> {
+	pub(super) async fn case(&self, id: i64) -> Result<Case> {
 		let case = match i32::try_from(id) {
 			Ok(id) => self.bot.database.case(self.guild()?, id).await?,
 			Err(_) => None,
@@ -128,14 +135,17 @@ impl Invocation {
 		Some(self.bot.targets.lock(case.guild_id, case.user_id?).await)
 	}
 
-	async fn view(&self, id: i64) -> Result<Vec<Component>> {
-		let case = self.case(id).await?;
-		let username = self.bot.username(case.user_id).await;
-		Ok(render_moderation::view(&case, &username))
+	async fn view(&self, case: &Case) -> Vec<Component> {
+		render_moderation::view(case, &self.bot.username(case.user_id).await)
 	}
 
 	/// Without a page, only the counts.
-	async fn list(&self, filter: CaseFilter, user: Option<String>, page: Option<i64>) -> Result<Vec<Component>> {
+	pub(super) async fn list(
+		&self,
+		filter: CaseFilter,
+		user: Option<String>,
+		page: Option<i64>,
+	) -> Result<Vec<Component>> {
 		let guild = self.guild()?;
 		let counts = self.bot.database.count_cases(guild, filter).await?;
 		let total = counts.iter().map(|(_, count)| count).sum::<i64>();

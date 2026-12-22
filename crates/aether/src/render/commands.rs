@@ -132,6 +132,7 @@ impl Deed<'_> {
 			(CaseKind::Timeout, true) => both("lift the timeout of", "Lifted the timeout of"),
 			(CaseKind::Warning, false) => both("warn", "Warned"),
 			(CaseKind::Warning, true) => both("lift a warning of", "Lifted a warning of"),
+			(CaseKind::Note, _) => both("add a note to", "Added a note to"),
 			(CaseKind::Mute, false) => both("mute", "Muted"),
 			(CaseKind::Mute, true) => both("unmute", "Unmuted"),
 			(CaseKind::VoiceKick, _) => {
@@ -293,6 +294,22 @@ pub fn bad_evidence() -> String {
 	refusal("The evidence has to be a PNG, JPEG, GIF or WebP image of at most 10 MB.", "")
 }
 
+pub fn note_added(user: &str, id: i32) -> String {
+	format!("{TICK} Added a note to **{}** as case {id}.\n-# Only moderators can see it.", escape(user))
+}
+
+pub fn note_removed(id: i64) -> String {
+	format!("{TICK} Removed note {id}.")
+}
+
+pub fn no_such_note(id: i64) -> String {
+	refusal(&format!("You have no note with number {id}."), "Someone with `/case` can delete the notes of others.")
+}
+
+pub fn empty_note() -> String {
+	refusal("A note needs some text.", "")
+}
+
 pub fn case_edited(id: i32) -> String {
 	format!("{TICK} Changed case {id}.")
 }
@@ -391,7 +408,8 @@ pub fn case_list(list: &CaseList<'_>) -> Vec<Component> {
 fn page_id(list: &CaseList<'_>, page: i64) -> String {
 	let user = list.filter.user.map_or(0, Id::get);
 	let kind = list.filter.kind.map_or(-1, |kind| kind as i16);
-	format!("case:list:{}:{page}:{user}:{kind}:{}", list.owner, u8::from(list.filter.is_pending))
+	let [is_pending, without_notes] = [list.filter.is_pending, list.filter.without_notes].map(u8::from);
+	format!("case:list:{}:{page}:{user}:{kind}:{is_pending}:{without_notes}", list.owner)
 }
 
 fn case_line(case: &Case, shows_user: bool) -> String {

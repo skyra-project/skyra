@@ -251,7 +251,7 @@ async fn a_case_replaces_the_open_one_and_its_schedule(pool: PgPool) {
 	assert_eq!(scheduled(&pool).await.len(), 1);
 	assert!(database.case(GUILD, 1).await.unwrap().unwrap().flags.contains(CaseFlags::COMPLETED));
 	let of_user = CaseFilter { user: Some(Id::new(5)), ..CaseFilter::default() };
-	let pending = CaseFilter { is_pending: true, kind: Some(CaseKind::Ban), user: None };
+	let pending = CaseFilter { is_pending: true, kind: Some(CaseKind::Ban), ..CaseFilter::default() };
 	for (filter, ids, counts) in [
 		(of_user, &[3, 1][..], &[(Some(CaseKind::Ban), 1), (None, 1)][..]),
 		(pending, &[2], &[(Some(CaseKind::Ban), 1)]),

@@ -4,8 +4,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use aether_db::{
-	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, PgPool, SettingsStore, UnfinishedAction,
-	UnfinishedCase,
+	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, Owner, PgPool, SettingsStore,
+	UnfinishedAction, UnfinishedCase,
 	settings::{KEYS, Kind, ReactionRole, StickyRoles, UniqueRoleSet},
 };
 use serde_json::{Value, json};
@@ -407,4 +407,16 @@ async fn deletes_everything_about_a_removed_guild(pool: PgPool) {
 	assert_eq!(scheduled(&pool).await.len(), 2);
 	assert_eq!(database.removals().await.unwrap(), []);
 	assert!(!database.delete_guild(other, now, || true).await.unwrap(), "it was never removed");
+}
+
+#[sqlx::test]
+async fn knows_whose_data_it_has(pool: PgPool) {
+	let database = Database::new(pool);
+	assert_eq!(database.owner().await.unwrap(), Owner::Nobody);
+	database.create_case(case(5, CaseKind::Warning)).await.unwrap();
+	assert_eq!(database.owner().await.unwrap(), Owner::Unknown);
+	for id in [Id::new(1), Id::new(2)] {
+		database.set_owner(id).await.unwrap();
+		assert_eq!(database.owner().await.unwrap(), Owner::Application(id));
+	}
 }

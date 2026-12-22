@@ -1,6 +1,7 @@
 //! Aether's side of the PostgreSQL database, which has the TypeScript bot's
 //! schema until that bot is retired.
 
+mod application;
 mod cases;
 mod ids;
 mod lockdowns;
@@ -10,6 +11,7 @@ pub mod settings;
 mod unfinished;
 mod users;
 
+pub use application::Owner;
 pub use cases::{Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, CreatedCase, MAXIMUM_TIMEOUT, NewCase};
 pub use lockdowns::{Lockdown, Locked, SavedLockdown};
 pub use schedule::{ModerationTask, ScheduleRow};

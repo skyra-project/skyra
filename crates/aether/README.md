@@ -21,6 +21,8 @@ Aether uses the same tables as the TypeScript bot, so it can take over that bot'
 
 Two Aether processes cannot share a database either.
 
+It remembers which application its data belongs to, and refuses to start with the token of another one. When it takes over the TypeScript bot's database, or the data moves to another application, run `aether adopt <application ID>` once.
+
 ## It deletes old data
 
 30 days after Skyra was removed from a server, everything about it is deleted from the database, unless she was invited back. Servers that she left while Aether wasn't running count from the first daily check.

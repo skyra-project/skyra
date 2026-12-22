@@ -1,12 +1,15 @@
 use std::{
+	future::poll_fn,
+	pin::pin,
 	sync::Arc,
-	time::{Duration, SystemTime},
+	task::Poll,
+	time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, ensure};
 use tokio::{sync::watch, task::JoinSet, time};
 use twilight_gateway::{
-	CloseFrame, ConfigBuilder, Event, Intents, Shard, ShardId, StreamExt,
+	CloseFrame, ConfigBuilder, Event, Intents, Shard, ShardId, ShardState, StreamExt,
 	error::{ReceiveMessageError, ReceiveMessageErrorType},
 	queue::InMemoryQueue,
 };
@@ -32,6 +35,14 @@ const INTENTS: Intents = Intents::GUILDS
 
 /// How long a stopping process waits for its shards. Docker kills it after 10 seconds.
 const SHUTDOWN: Duration = Duration::from_secs(4);
+
+/// How long a connection has to last to be a good one, and the longest pause
+/// after one that did not.
+const LASTING: Duration = Duration::from_secs(60);
+/// How many connections in a row have to be lost for a warning.
+const WARNING: u32 = 3;
+
+type NextEvent = Option<Result<Event, ReceiveMessageError>>;
 
 /// Runs every shard until `shutdown` completes, then leaves a snapshot.
 pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
@@ -142,13 +153,15 @@ async fn run_shard(
 	mut stopping: watch::Receiver<bool>,
 ) -> (u32, Option<ShardSession>) {
 	let number = shard.id().number();
+	let mut connection = Connection::default();
 	loop {
-		let event = tokio::select! {
+		let (event, pause) = tokio::select! {
 			_ = stopping.wait_for(|stopping| *stopping) => break,
-			event = shard.next_event(EVENTS) => event,
+			next = connection.next_event(&mut shard) => next,
 		};
 		match event {
-			Some(Ok(event)) => {
+			None | Some(Some(Ok(Event::GatewayClose(_)))) => {}
+			Some(Some(Ok(event))) => {
 				if let Event::Ready(_) | Event::Resumed = event {
 					tracing::info!(shard = number, event = ?event.kind(), "connected");
 				}
@@ -156,10 +169,22 @@ async fn run_shard(
 				bot.handle(&event);
 			}
 			// The shard reconnects by itself.
-			Some(Err(error)) => log_error(number, &error),
-			None => {
+			Some(Some(Err(error))) => log_error(number, &error),
+			Some(None) => {
 				tracing::error!(shard = number, "Discord closed the shard for good");
 				return (number, None);
+			}
+		}
+		if let Some(pause) = pause {
+			if connection.losses == WARNING {
+				tracing::warn!(
+					shard = number,
+					"Discord keeps closing the connection, so the shard waits before each new one"
+				);
+			}
+			tokio::select! {
+				_ = stopping.wait_for(|stopping| *stopping) => break,
+				() = time::sleep(pause) => {}
 			}
 		}
 	}
@@ -179,6 +204,56 @@ async fn run_shard(
 	}
 	let resume_url = shard.resume_url().map(ToOwned::to_owned);
 	(number, shard.session().map(|session| ShardSession { session: session.clone(), resume_url }))
+}
+
+/// Counts the connections that Discord closes soon. The library only waits after
+/// one that it could not open.
+#[derive(Default)]
+struct Connection {
+	open_since: Option<Instant>,
+	/// The shard closed it, and Discord still has to confirm that.
+	is_closing: bool,
+	/// How many in a row did not last.
+	losses: u32,
+}
+
+impl Connection {
+	/// The next event, or `None` if there is none yet, and how long to wait if
+	/// the connection was lost.
+	async fn next_event(&mut self, shard: &mut Shard<InMemoryQueue>) -> (Option<NextEvent>, Option<Duration>) {
+		poll_fn(|cx| {
+			let event = pin!(shard.next_event(EVENTS)).poll(cx);
+			let is_open = !matches!(shard.state(), ShardState::Disconnected { .. });
+			let is_close = matches!(event, Poll::Ready(Some(Ok(Event::GatewayClose(_)))));
+			match (event, self.update(is_open, is_close)) {
+				(Poll::Ready(event), pause) => Poll::Ready((Some(event), pause)),
+				(Poll::Pending, None) => Poll::Pending,
+				(Poll::Pending, pause) => Poll::Ready((None, pause)),
+			}
+		})
+		.await
+	}
+
+	fn update(&mut self, is_open: bool, is_close: bool) -> Option<Duration> {
+		if is_open {
+			self.open_since.get_or_insert_with(Instant::now);
+			self.is_closing = false;
+			return None;
+		}
+		let open_since = self.open_since.take();
+		// It can open and close at once.
+		let is_lost = open_since.is_some() || (is_close && !self.is_closing);
+		if is_close || is_lost {
+			self.is_closing = !is_close;
+		}
+		if !is_lost {
+			return None;
+		}
+		let has_lasted = open_since.is_some_and(|since| since.elapsed() >= LASTING);
+		self.losses = if has_lasted { 0 } else { self.losses.saturating_add(1) };
+		let pause = self.losses.checked_sub(1).map(|losses| Duration::from_secs(1 << losses.min(6)));
+		Some(pause.unwrap_or_default().min(LASTING))
+	}
 }
 
 /// The error of an event that could not be read has the whole event, with what

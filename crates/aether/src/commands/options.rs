@@ -24,6 +24,7 @@ pub struct Options {
 	pub subcommand: Option<String>,
 	values: Vec<CommandDataOption>,
 	resolved: Option<InteractionDataResolved>,
+	target: Option<Id<UserMarker>>,
 }
 
 impl Options {
@@ -33,7 +34,7 @@ impl Options {
 		if let Some(CommandDataOption { name, value: CommandOptionValue::SubCommand(options) }) = values.first() {
 			(subcommand, values) = (Some(name.clone()), options.clone());
 		}
-		Self { subcommand, values, resolved: data.resolved }
+		Self { subcommand, values, resolved: data.resolved, target: data.target_id.map(Id::cast) }
 	}
 
 	fn get(&self, name: &str) -> Option<&CommandOptionValue> {
@@ -97,6 +98,11 @@ impl Options {
 			CommandOptionValue::User(id) => self.resolved.as_ref()?.users.get(id),
 			_ => None,
 		}
+	}
+
+	/// The user whose menu has the command.
+	pub fn target(&self) -> Option<&User> {
+		self.resolved.as_ref()?.users.get(&self.target?)
 	}
 
 	/// `None` for a user who is not in the guild.

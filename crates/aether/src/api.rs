@@ -24,9 +24,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::task::JoinSet;
-use twilight_model::id::{
-	Id,
-	marker::{GuildMarker, RoleMarker, UserMarker},
+use twilight_model::{
+	application::command::CommandType,
+	id::{
+		Id,
+		marker::{GuildMarker, RoleMarker, UserMarker},
+	},
 };
 
 use crate::{
@@ -304,7 +307,9 @@ async fn change_settings(
 
 /// The commands for the website's list, which everybody can see.
 fn list_commands() -> Value {
-	let commands = commands::definitions().into_iter().map(|(category, command)| {
+	// The entries of a user's menu have no description.
+	let commands = commands::definitions().into_iter().filter(|(_, command)| command.kind == CommandType::ChatInput);
+	let commands = commands.map(|(category, command)| {
 		let command = serde_json::to_value(command).expect("commands are JSON");
 		json!({
 			"category": category,

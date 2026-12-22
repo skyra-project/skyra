@@ -63,6 +63,7 @@ pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
 
 /// What every feature shares.
 pub struct Bot {
+	pub started_at: OffsetDateTime,
 	pub me: Id<UserMarker>,
 	pub http: Client,
 	/// For everything that is not Discord's API.
@@ -101,6 +102,7 @@ impl Bot {
 				}
 			});
 			Self {
+				started_at: OffsetDateTime::now_utc(),
 				me,
 				http,
 				web: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("TLS is set up"),

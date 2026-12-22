@@ -25,6 +25,9 @@ fn title(name: &str) -> String {
 		"MODERATE_MEMBERS" => "Timeout Members",
 		"VIEW_CREATOR_MONETIZATION_ANALYTICS" => "View Server Subscription Insights",
 		"SEND_POLLS" => "Create Polls",
+		"VIEW_CHANNEL" => "View Channels",
+		"REQUEST_TO_SPEAK" => "Request to Speak",
+		"SEND_MESSAGES_IN_THREADS" => "Send Messages in Threads",
 		_ => {
 			let words = name.split('_').map(|word| format!("{}{}", &word[..1], word[1..].to_lowercase()));
 			return words.collect::<Vec<_>>().join(" ");

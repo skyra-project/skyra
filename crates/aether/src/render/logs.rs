@@ -529,7 +529,7 @@ fn value(text: &str) -> String {
 }
 
 /// The name of a variant in words, such as `very high`.
-fn words(variant: impl Debug) -> String {
+pub(super) fn words(variant: impl Debug) -> String {
 	let mut words = String::new();
 	for c in format!("{variant:?}").chars() {
 		if c.is_uppercase() && !words.is_empty() {

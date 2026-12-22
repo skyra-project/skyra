@@ -6,6 +6,7 @@
 
 pub mod automod;
 pub mod commands;
+pub mod info;
 pub mod lockdown;
 pub mod logs;
 pub mod moderation;

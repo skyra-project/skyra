@@ -5,6 +5,7 @@ mod automod;
 mod case;
 mod conf;
 mod dehoist;
+mod info;
 mod lockdown;
 mod moderation;
 mod options;
@@ -76,6 +77,7 @@ pub fn definitions() -> Vec<(&'static str, Command)> {
 	commands.extend(automod::definitions().into_iter().map(|command| ("Management", command)));
 	commands.extend(roles::definitions().into_iter().map(|command| ("Management", command)));
 	commands.push(("Management", public_roles::definition()));
+	commands.extend(info::definitions());
 	commands.push((
 		"Moderation",
 		CommandBuilder::new(
@@ -328,18 +330,24 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			let name = data.name.clone();
 			let options = Options::new(*data);
 			match &*name {
+				"avatar" => info::avatar(invocation, &options).await,
 				"case" => case::run(invocation, &options).await,
 				"conf" => conf::run(invocation, &options).await,
 				"dehoist" => dehoist::run(invocation).await,
+				"guild-info" => info::guild(invocation).await,
+				"info" => info::skyra(invocation).await,
 				"lockdown" => lockdown::run(invocation, &options).await,
+				"permissions" | info::INSPECT => info::permissions(invocation, &options).await,
 				"prune" => prune::run(invocation, &options).await,
 				"reaction-roles" => roles::reaction_roles(invocation, &options).await,
+				"role-info" => info::role(invocation, &options).await,
 				"role-sets" => roles::role_sets(invocation, &options).await,
 				"roles" => public_roles::run(invocation, &options).await,
 				"setup" => roles::setup(invocation, &options).await,
 				"sticky-roles" => roles::sticky_roles(invocation, &options).await,
 				"slowmode" => slowmode::run(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
+				"whois" | info::GET_INFORMATION => info::whois(invocation, &options).await,
 				_ => match name.strip_prefix("automod-") {
 					Some(filter) => automod::run(invocation, filter, &options).await,
 					None => moderation::run(invocation, &name, &options).await,

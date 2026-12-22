@@ -32,7 +32,7 @@ pub fn setup_reason(user: &User) -> String {
 	format!("Restriction role set up by {} ({})", user.name, user.id)
 }
 
-fn roles(roles: &[Id<RoleMarker>]) -> String {
+pub(super) fn roles(roles: &[Id<RoleMarker>]) -> String {
 	let mut shown = String::new();
 	for (index, role) in roles.iter().enumerate() {
 		if index > 0 {

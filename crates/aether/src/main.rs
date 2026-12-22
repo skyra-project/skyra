@@ -3,6 +3,7 @@ mod api;
 mod audit;
 mod automod;
 mod bot;
+mod by_hand;
 mod commands;
 mod config;
 mod gateway;

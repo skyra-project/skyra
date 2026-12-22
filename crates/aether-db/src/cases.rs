@@ -383,6 +383,21 @@ impl Database {
 		.map(drop)
 	}
 
+	/// Changes what Skyra has to remember about a case.
+	pub async fn set_case_data(&self, case: &Case, data: &Value) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "moderation" SET "extra_data" = $3
+			WHERE "guild_id" = $1 AND "case_id" = $2 AND "created_at" IS NOT DISTINCT FROM $4"#,
+		)
+		.bind(ids::text(case.guild_id))
+		.bind(case.id)
+		.bind(Json(data))
+		.bind(case.created_at.map(utc))
+		.execute(&self.pool)
+		.await
+		.map(drop)
+	}
+
 	pub async fn edit_case_reason(
 		&self,
 		guild: Id<GuildMarker>,

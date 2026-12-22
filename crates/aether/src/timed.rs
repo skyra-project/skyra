@@ -3,17 +3,21 @@
 use std::{sync::Arc, time::Duration as StdDuration};
 
 use aether_db::{Case, CaseError, CaseFlags, CaseKind, ModerationTask, ScheduleRow, UnfinishedAction};
+use serde_json::json;
 use time::{Duration, OffsetDateTime};
 use tokio::{
 	task::JoinSet,
 	time::{Instant, MissedTickBehavior, interval},
 };
 use twilight_http::request::AuditLogReason;
-use twilight_model::id::{Id, marker::UserMarker};
+use twilight_model::{
+	guild::audit_log::AuditLogEventType,
+	id::{Id, marker::UserMarker},
+};
 
 use crate::{
 	bot::Bot,
-	moderation::{Action, DirectMessage, ModerationError, Request, timeout_until},
+	moderation::{Action, DirectMessage, ModerationError, Request, TIMES, timeout_until, times_of, timestamp},
 	render::moderation as render,
 };
 
@@ -157,17 +161,9 @@ impl Bot {
 			return Ok(());
 		}
 
-		let renewed = match self.member(case.guild_id, user).await {
-			// A timeout that ran out leaves its time, unlike one that was lifted.
-			Ok(Some(member)) if member.communication_disabled_until.is_none() => {
-				return self.complete(row, &case).await;
-			}
-			Ok(Some(_)) => match self.was_replaced(&Action::Timeout, &case).await {
-				Ok(true) => return self.complete(row, &case).await,
-				Ok(false) => self.set_timeout(&case, user, end - now).await,
-				Err(error) => Err(error),
-			},
-			Ok(None) => Err(ModerationError::NotMember),
+		let renewed = match self.own_timeout(&case, user).await {
+			Ok(None) => return self.complete(row, &case).await,
+			Ok(Some(current)) => self.set_timeout_again(&case, user, current, end - now).await,
 			Err(error) => Err(error),
 		};
 		let next = match renewed {
@@ -181,11 +177,43 @@ impl Bot {
 		self.database.postpone_task(row, next).await
 	}
 
-	async fn set_timeout(&self, case: &Case, user: Id<UserMarker>, rest: Duration) -> Result<(), ModerationError> {
+	/// When the timeout that Skyra set ends or ended, or `None` if someone else
+	/// lifted or changed it.
+	async fn own_timeout(&self, case: &Case, user: Id<UserMarker>) -> Result<Option<i64>, ModerationError> {
+		let member = self.member(case.guild_id, user).await?.ok_or(ModerationError::NotMember)?;
+		let times = times_of(case.extra_data.as_ref());
+		if let Some(until) = member.communication_disabled_until {
+			return Ok(Some(until.as_secs()).filter(|until| times.is_empty() || times.contains(until)));
+		}
+		let now = OffsetDateTime::now_utc().unix_timestamp();
+		let past = times.into_iter().filter(|time| *time <= now).max();
+		let (Some(past), Some(start)) = (past, case.created_at) else { return Ok(None) };
+		// It ran out while Skyra was offline, or someone lifted it before that.
+		let kind = AuditLogEventType::MemberUpdate;
+		let is_changed = self.is_in_audit_log(case.guild_id, user, kind, start, |entry| {
+			entry.user_id != Some(self.me) && entry.has("communication_disabled_until")
+		});
+		let is_changed = is_changed.await?;
+		Ok((is_changed != Some(true)).then_some(past))
+	}
+
+	async fn set_timeout_again(
+		&self,
+		case: &Case,
+		user: Id<UserMarker>,
+		current: i64,
+		rest: Duration,
+	) -> Result<(), ModerationError> {
+		let until = timeout_until(rest);
+		let mut data = case.extra_data.clone().unwrap_or_else(|| json!({}));
+		// It may stay the current one if this is interrupted.
+		data[TIMES] = json!([current, until]);
+		self.database.set_case_data(case, &data).await?;
 		let reason = render::audit_reason(CaseKind::Timeout, false, case.reason.as_deref());
 		let request = self.http.update_guild_member(case.guild_id, user);
-		request.communication_disabled_until(Some(timeout_until(rest))).reason(&reason).await?;
-		Ok(())
+		request.communication_disabled_until(Some(timestamp(until))).reason(&reason).await?;
+		data[TIMES] = json!([until]);
+		Ok(self.database.set_case_data(case, &data).await?)
 	}
 
 	/// Tries to complete what was interrupted, and waits longer each time.

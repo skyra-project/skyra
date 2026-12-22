@@ -27,6 +27,9 @@ pub struct UnfinishedCase {
 	pub moderator_id: Id<UserMarker>,
 	pub kind: i16,
 	pub undo: bool,
+	/// The case whose time was over.
+	#[serde(default)]
+	pub ends: Option<i32>,
 	/// In milliseconds.
 	pub duration: Option<i64>,
 	pub reason: Option<String>,
@@ -34,11 +37,14 @@ pub struct UnfinishedCase {
 }
 
 impl Database {
-	/// Remembers an action before it happens. A user has at most one.
+	/// Remembers an action before it happens. A user has at most one, so this
+	/// replaces an earlier one that nobody could look into.
 	pub async fn begin_action(&self, action: &UnfinishedAction) -> Result<()> {
 		sqlx::query(
 			r#"INSERT INTO "unfinished_action" ("guild_id", "user_id", "created_at", "check_at", "data")
-			VALUES ($1, $2, $3, $4, $5)"#,
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT ("guild_id", "user_id") DO UPDATE
+			SET "created_at" = EXCLUDED."created_at", "check_at" = EXCLUDED."check_at", "data" = EXCLUDED."data""#,
 		)
 		.bind(ids::text(action.guild_id))
 		.bind(ids::text(action.user_id))
@@ -60,10 +66,11 @@ impl Database {
 			.bind(ids::text(user))
 			.fetch_optional(&self.pool)
 			.await?;
-		row.as_ref().map(read).transpose()
+		Ok(row.as_ref().and_then(readable))
 	}
 
-	/// The actions to look into at `now`, oldest first.
+	/// The actions to look into at `now`, oldest first. Those that cannot be read
+	/// wait for a version that can.
 	pub async fn interrupted_actions(&self, now: OffsetDateTime, limit: i64) -> Result<Vec<UnfinishedAction>> {
 		let rows =
 			sqlx::query(r#"SELECT * FROM "unfinished_action" WHERE "check_at" <= $1 ORDER BY "check_at" LIMIT $2"#)
@@ -71,7 +78,23 @@ impl Database {
 				.bind(limit)
 				.fetch_all(&self.pool)
 				.await?;
-		rows.iter().map(read).collect()
+		let mut actions = Vec::with_capacity(rows.len());
+		for row in &rows {
+			match readable(row) {
+				Some(action) => actions.push(action),
+				None => {
+					sqlx::query(
+						r#"UPDATE "unfinished_action" SET "check_at" = $3 WHERE "guild_id" = $1 AND "user_id" = $2"#,
+					)
+					.bind(row.try_get::<&str, _>("guild_id")?)
+					.bind(row.try_get::<&str, _>("user_id")?)
+					.bind(cases::utc(now + Duration::DAY))
+					.execute(&self.pool)
+					.await?;
+				}
+			}
+		}
+		Ok(actions)
 	}
 
 	pub async fn postpone_action(
@@ -98,6 +121,10 @@ impl Database {
 			.await
 			.map(drop)
 	}
+}
+
+fn readable(row: &PgRow) -> Option<UnfinishedAction> {
+	read(row).inspect_err(|error| tracing::error!(%error, "skipped an unfinished action that cannot be read")).ok()
 }
 
 fn read(row: &PgRow) -> Result<UnfinishedAction> {

@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
 use time::Duration;
 use twilight_model::{
 	application::interaction::{
@@ -5,9 +8,10 @@ use twilight_model::{
 		application_command::{CommandData, CommandDataOption, CommandOptionValue},
 	},
 	channel::Attachment,
+	guild::Permissions,
 	id::{
 		Id,
-		marker::{ChannelMarker, RoleMarker, UserMarker},
+		marker::{ChannelMarker, MessageMarker, RoleMarker, UserMarker},
 	},
 	user::User,
 };
@@ -79,6 +83,11 @@ impl Options {
 		}
 	}
 
+	/// What whoever used the command can do in a channel.
+	pub fn channel_permissions(&self, name: &str) -> Option<Permissions> {
+		Some(self.resolved.as_ref()?.channels.get(&self.channel(name)?)?.permissions)
+	}
+
 	pub fn user(&self, name: &str) -> Option<&User> {
 		match self.get(name)? {
 			CommandOptionValue::User(id) => self.resolved.as_ref()?.users.get(id),
@@ -109,6 +118,16 @@ pub fn read_duration(text: &str, minimum: Duration, maximum: Duration) -> Result
 		return Err(Failure::Told(render::duration_out_of_range(minimum, maximum)));
 	}
 	Ok(duration)
+}
+
+/// Reads the link of a message, or its ID, which does not say its channel.
+pub fn read_message(text: &str) -> Option<(Option<Id<ChannelMarker>>, Id<MessageMarker>)> {
+	static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
+		Regex::new(r"^(?:https://(?:\w+\.)?discord(?:app)?\.com/channels/\d+/(\d+)/)?(\d+)$").expect("it is valid")
+	});
+	let ids = MESSAGE.captures(text.trim())?;
+	let channel = ids.get(1).map(|id| id.as_str().parse()).transpose().ok()?;
+	Some((channel, ids[2].parse().ok()?))
 }
 
 /// Reads `1d 12h`, `2 weeks and 3 days`, or a number of seconds.

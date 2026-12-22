@@ -4,10 +4,13 @@
 mod automod;
 mod case;
 mod conf;
+mod dehoist;
 mod moderation;
 mod options;
+mod prune;
 mod public_roles;
 mod roles;
+mod slowmode;
 
 use std::sync::Arc;
 
@@ -64,6 +67,9 @@ const CHOICE: usize = 100;
 pub fn definitions() -> Vec<(&'static str, Command)> {
 	let mut commands = moderation::definitions().into_iter().map(|command| ("Moderation", command)).collect::<Vec<_>>();
 	commands.push(("Moderation", case::definition()));
+	commands.push(("Moderation", dehoist::definition()));
+	commands.push(("Moderation", prune::definition()));
+	commands.push(("Moderation", slowmode::definition()));
 	commands.push(("Management", conf::definition()));
 	commands.extend(automod::definitions().into_iter().map(|command| ("Management", command)));
 	commands.extend(roles::definitions().into_iter().map(|command| ("Management", command)));
@@ -152,6 +158,18 @@ impl Invocation {
 		Ok(self.guild.context("a guild command ran outside of a guild")?)
 	}
 
+	/// Checks what Skyra needs in a channel.
+	fn check_own_permissions(&self, channel: Id<ChannelMarker>, needed: Permissions) -> Result {
+		let has = self
+			.bot
+			.store
+			.read(self.guild()?, |guild| guild.permissions_in(self.bot.me, &guild.me.as_ref()?.roles, channel));
+		match needed - has.flatten().unwrap_or(needed) {
+			missing if missing.is_empty() => Ok(()),
+			missing => Err(Failure::Told(render::lacks(missing, channel))),
+		}
+	}
+
 	/// Shows that the answer takes a moment. Discord waits three seconds.
 	async fn defer(&mut self, public: bool) -> Result {
 		let flags = if public { MessageFlags::empty() } else { MessageFlags::EPHEMERAL };
@@ -187,6 +205,15 @@ impl Invocation {
 		}
 		self.reply = Reply::Done;
 		self.respond(InteractionResponseType::ChannelMessageWithSource, Some(data(answer))).await
+	}
+
+	/// Shows how far something is, before the answer. It only works once it is
+	/// deferred, and does not have to.
+	async fn report(&self, text: &str) {
+		let client = self.bot.http.interaction(self.application);
+		if let Err(error) = client.update_response(&self.token).content(Some(text)).await {
+			tracing::debug!(%error, "could not show the progress of a command");
+		}
 	}
 
 	/// Shows a menu while the member writes an option.
@@ -286,11 +313,14 @@ async fn run(invocation: &mut Invocation, interaction: Interaction) -> Result {
 			match &*name {
 				"case" => case::run(invocation, &options).await,
 				"conf" => conf::run(invocation, &options).await,
+				"dehoist" => dehoist::run(invocation).await,
+				"prune" => prune::run(invocation, &options).await,
 				"reaction-roles" => roles::reaction_roles(invocation, &options).await,
 				"role-sets" => roles::role_sets(invocation, &options).await,
 				"roles" => public_roles::run(invocation, &options).await,
 				"setup" => roles::setup(invocation, &options).await,
 				"sticky-roles" => roles::sticky_roles(invocation, &options).await,
+				"slowmode" => slowmode::run(invocation, &options).await,
 				"moderation-dm" => moderation_dm(invocation, &options).await,
 				_ => match name.strip_prefix("automod-") {
 					Some(filter) => automod::run(invocation, filter, &options).await,

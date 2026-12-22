@@ -226,7 +226,15 @@ impl Bot {
 		deeds.push_back(Deed { guild, kind, target: target.get(), by, at, received_at: Instant::now() });
 	}
 
-	/// Who did something about then, and what it was.
+	/// Says who is behind something that Skyra does next, which the audit log
+	/// cannot know.
+	pub fn on_behalf(&self, guild: GuildId, kind: AuditLogEventType, target: u64, by: UserId) {
+		let (at, received_at) = (OffsetDateTime::now_utc(), Instant::now());
+		self.logs.audit.lock().push_back(Deed { guild, kind, target, by, at, received_at });
+	}
+
+	/// Who did something about then, and what it was. If Skyra did it for
+	/// someone, it is that person.
 	fn who_did(
 		&self,
 		guild: GuildId,
@@ -239,7 +247,11 @@ impl Bot {
 		let is_it = |deed: &&Deed| {
 			deed.guild == guild && deed.target == target && kinds.contains(&deed.kind) && distance(deed) < NEAR
 		};
-		deeds.iter().filter(is_it).min_by_key(distance).map(|deed| (deed.by, deed.kind))
+		deeds
+			.iter()
+			.filter(is_it)
+			.min_by_key(|deed| (deed.by == self.me, distance(deed)))
+			.map(|deed| (deed.by, deed.kind))
 	}
 
 	fn enqueue(self: &Arc<Self>, guild: GuildId, channel: ChannelId, entry: Entry) {

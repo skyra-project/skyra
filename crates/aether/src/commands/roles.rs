@@ -18,7 +18,10 @@ use twilight_util::builder::command::{
 	ChannelBuilder, IntegerBuilder, RoleBuilder, StringBuilder, SubCommandBuilder, UserBuilder,
 };
 
-use super::{Answer, Choice, Failure, Invocation, Result, conf, guild_command, options::Options};
+use super::{
+	Answer, Choice, Failure, Invocation, Result, conf, guild_command,
+	options::{Options, read_message},
+};
 use crate::{
 	moderation::{Action, Restriction, error_code},
 	render::{commands as render_commands, moderation as render_moderation, roles as render},
@@ -304,21 +307,13 @@ pub async fn reaction_roles(invocation: &mut Invocation, options: &Options) -> R
 
 /// The channel to watch, and the message in it unless it is about all of them.
 async fn target(invocation: &Invocation, options: &Options) -> Result<(Id<ChannelMarker>, Option<Id<MessageMarker>>)> {
-	static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
-		Regex::new(r"^(?:https://(?:\w+\.)?discord(?:app)?\.com/channels/\d+/(\d+)/)?(\d+)$").expect("it is valid")
-	});
 	let unknown = || Failure::Told(render::unknown_message());
 	let selected = options.channel("channel");
 	let Some(text) = options.string("message") else {
 		return Ok((selected.ok_or_else(|| Failure::Told(render::no_target()))?, None));
 	};
-	let ids = MESSAGE.captures(text.trim()).ok_or_else(unknown)?;
-	let channel = match ids.get(1) {
-		Some(id) => Some(id.as_str().parse().map_err(|_| unknown())?),
-		None => selected.or(invocation.channel),
-	};
-	let channel = channel.ok_or_else(unknown)?;
-	let message = ids[2].parse().map_err(|_| unknown())?;
+	let (channel, message) = read_message(text).ok_or_else(unknown)?;
+	let channel = channel.or(selected).or(invocation.channel).ok_or_else(unknown)?;
 
 	// Its text is not shown, but the member must not learn that it exists.
 	let permissions = invocation

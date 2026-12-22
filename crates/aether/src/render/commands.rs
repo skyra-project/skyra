@@ -13,14 +13,16 @@ use twilight_model::{
 	guild::Permissions,
 	id::{
 		Id,
-		marker::{RoleMarker, UserMarker},
+		marker::{ChannelMarker, RoleMarker, UserMarker},
 	},
 };
 
 use super::{
 	Tone, at, card, duration, escape,
 	moderation::{ending, title},
-	moderator, person, quoted, shorten, text,
+	moderator,
+	permissions::names,
+	person, quoted, shorten, text,
 };
 use crate::moderation::ModerationError;
 
@@ -47,6 +49,19 @@ pub fn not_yours() -> String {
 
 pub fn not_ready() -> String {
 	refusal("I've just started and don't know this server yet.", "Try again in a minute.")
+}
+
+/// What Skyra needs in a channel.
+pub fn lacks(missing: Permissions, channel: Id<ChannelMarker>) -> String {
+	refusal(
+		&format!("I need these permissions in <#{channel}>: **{}**.", names(missing)),
+		"Give them to my role in the channel's settings, then try again.",
+	)
+}
+
+/// What a member needs in a channel other than the one they are in.
+pub fn member_lacks(missing: Permissions, channel: Id<ChannelMarker>) -> String {
+	refusal(&format!("You need these permissions in <#{channel}>: **{}**.", names(missing)), "")
 }
 
 pub fn unknown_duration(text: &str) -> String {

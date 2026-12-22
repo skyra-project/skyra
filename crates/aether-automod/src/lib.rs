@@ -127,6 +127,16 @@ pub enum Punishment {
 	Timeout,
 }
 
+/// Whether a text has an invite to a server.
+pub fn has_invite(content: &str) -> bool {
+	!invites::find(content, &[]).is_empty()
+}
+
+/// Whether a text has a link.
+pub fn has_link(content: &str) -> bool {
+	links::find(content).is_none_or(|links| !links.is_empty())
+}
+
 /// Whether any filter reads the guild's messages. When none does, the caller
 /// can skip building a [`Message`].
 pub fn reads_messages(settings: &GuildSettings) -> bool {

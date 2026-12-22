@@ -11,6 +11,7 @@ pub mod moderation;
 mod permissions;
 pub mod roles;
 pub mod settings;
+pub mod tools;
 
 use time::{Duration, OffsetDateTime};
 use twilight_model::{

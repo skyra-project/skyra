@@ -73,6 +73,8 @@ pub struct Bot {
 	pub invites: Invites,
 	pub logs: Logs,
 	pub targets: Targets,
+	/// The guilds whose members are being renamed.
+	pub dehoisting: Mutex<HashSet<Id<GuildMarker>>>,
 	/// What a stopping process waits for.
 	pub tasks: TaskTracker,
 	/// By shard number. Empty until the shards start.
@@ -106,6 +108,7 @@ impl Bot {
 				invites: Invites::default(),
 				logs: Logs::default(),
 				targets: Targets::default(),
+				dehoisting: Mutex::default(),
 				tasks: TaskTracker::new(),
 				shards: OnceLock::new(),
 				arriving: Mutex::default(),

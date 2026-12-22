@@ -75,6 +75,11 @@ pub fn reason(filter: Filter, threshold: Option<Threshold>) -> String {
 	}
 }
 
+/// The reason of a mute whose duration nobody chose.
+pub fn without_duration(reason: &str) -> String {
+	format!("{reason}\nThe mute of this filter has no duration, so I used 28 days. Please choose one in my settings.")
+}
+
 fn name(filter: Filter) -> &'static str {
 	match filter {
 		Filter::Attachments => "attachment filter",

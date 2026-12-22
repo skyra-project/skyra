@@ -193,6 +193,30 @@ fn refused_values_name_the_key_and_the_value() {
 	assert_eq!(settings.selfmod_links_threshold_maximum, 10);
 }
 
+#[test]
+fn a_mute_by_automod_needs_a_duration() {
+	let mut settings = aether_db::GuildSettings { selfmod_capitals_hard_action: 3, ..Default::default() };
+	let mut change = |changes: &[(&str, Value)]| {
+		let find = |property: &str| KEYS.iter().find(|key| key.property == property).unwrap();
+		let changes = changes.iter().map(|(property, value)| (find(property), value.clone())).collect();
+		settings.change(changes).map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())
+	};
+	let error = |value: &str| {
+		Err(vec![format!(
+			"selfmodLinksHardActionDuration: {value} is not between 5000 and 2419200000, and a mute or timeout needs a duration"
+		)])
+	};
+	// The capitals filter already lacks one, which is not what this changes.
+	assert_eq!(change(&[("selfmodLinksEnabled", json!(true))]), Ok(()));
+	assert_eq!(change(&[("selfmodLinksHardAction", json!(3))]), error("null"));
+	let changes =
+		|duration| [("selfmodLinksHardActionDuration", json!(duration)), ("selfmodLinksHardAction", json!(6))];
+	assert_eq!(change(&changes(2_419_200_001_i64)), error("2419200001"));
+	assert_eq!(change(&changes(60_000)), Ok(()));
+	assert_eq!(change(&[("selfmodLinksHardActionDuration", Value::Null)]), error("null"));
+	assert_eq!(change(&[("selfmodLinksHardAction", json!(5))]), Ok(()));
+}
+
 #[sqlx::test]
 async fn cases_made_at_the_same_time_get_consecutive_numbers(pool: PgPool) {
 	let database = Database::new(pool);

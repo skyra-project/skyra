@@ -1,5 +1,6 @@
 //! The settings of a guild: one row of `guilds`, one field per column.
 
+mod change;
 mod field;
 mod key;
 mod store;

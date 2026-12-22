@@ -1,4 +1,7 @@
-use std::fmt::{self, Display, Formatter};
+use std::{
+	fmt::{self, Display, Formatter},
+	ops::RangeInclusive,
+};
 
 use serde_json::Value;
 use twilight_model::id::marker::GenericMarker;
@@ -58,11 +61,33 @@ pub struct Key {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
-	Entries { count: usize, maximum: usize },
-	Length { value: String, maximum: usize },
-	Range { value: i64, minimum: i64, maximum: i64 },
+	Entries {
+		count: usize,
+		maximum: usize,
+	},
+	Length {
+		value: String,
+		maximum: usize,
+	},
+	Range {
+		value: i64,
+		minimum: i64,
+		maximum: i64,
+	},
 	Structured,
-	Type { value: Value },
+	/// Milliseconds.
+	TimeoutDuration {
+		value: Option<i64>,
+	},
+	Type {
+		value: Value,
+	},
+}
+
+impl Problem {
+	/// The durations to choose from for a timeout by automod: at most what
+	/// Discord allows.
+	pub(super) const TIMEOUT: RangeInclusive<i64> = 5000..=28 * 86_400_000;
 }
 
 /// Displays as `<key>: <reason>`, which the dashboard relies on.
@@ -80,6 +105,11 @@ impl Display for Problem {
 			Self::Length { value, maximum } => write!(f, "{value} is longer than {maximum} characters"),
 			Self::Range { value, minimum, maximum } => write!(f, "{value} is not between {minimum} and {maximum}"),
 			Self::Structured => f.write_str("this setting cannot be changed here"),
+			Self::TimeoutDuration { value } => {
+				let value = value.map_or_else(|| "null".to_owned(), |value| value.to_string());
+				let (minimum, maximum) = Self::TIMEOUT.into_inner();
+				write!(f, "{value} is not between {minimum} and {maximum}, and a mute or timeout needs a duration")
+			}
 			Self::Type { value } => write!(f, "{value} is not a valid value"),
 		}
 	}

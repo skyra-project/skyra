@@ -365,11 +365,15 @@ impl Bot {
 			// It has always needed a duration.
 			Punishment::Timeout if duration.is_none() => return,
 			Punishment::Timeout => (Action::Timeout, duration),
-			// A mute without one lasted until someone lifted it.
+			// Older settings may lack one, and new ones cannot.
 			Punishment::Mute => (Action::Timeout, duration.or(Some(aether_db::MAXIMUM_TIMEOUT))),
 			Punishment::Softban => (Action::Softban { delete_messages: SOFTBAN_MESSAGES }, None),
 			Punishment::Ban => (Action::Ban { delete_messages: Duration::ZERO }, duration),
 		};
+		let mut reason = render::reason(filter, hard.threshold);
+		if hard.punishment == Punishment::Mute && hard.duration.is_none_or(|duration| duration <= 0) {
+			reason = render::without_duration(&reason);
+		}
 		let request = Request {
 			guild: scene.guild,
 			user: scene.user,
@@ -379,7 +383,7 @@ impl Bot {
 			lift: false,
 			ends: None,
 			duration,
-			reason: Some(render::reason(filter, hard.threshold)),
+			reason: Some(reason),
 			evidence: None,
 			message: DirectMessage::None,
 		};

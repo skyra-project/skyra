@@ -11,8 +11,8 @@ const MaximumLength = 4096;
 /** How much of the unchanged text to show next to each change, from the most to the least, when all of it does not fit. */
 const ContextLengths = [200, 50, 10];
 
-/** The most to show of each text when there is no difference to show, so that both and the notice fit. */
-const MaximumExcerptLength = 1900;
+/** The most to show of both texts together when they do not fit whole, which leaves room for the notice. */
+const MaximumExcerptsLength = 3900;
 
 /** How much of the unchanged text to show before the first change in an excerpt. */
 const ExcerptContextLength = 200;
@@ -20,7 +20,7 @@ const ExcerptContextLength = 200;
 /**
  * Shows the difference between two texts, with the removed text struck through and the new text in bold. The unchanged
  * text is shortened if the result does not fit in an embed's description. If comparing them takes too long or the changes
- * do not fit either, shows both texts from the first change on.
+ * do not fit either, shows both texts, from the first change on if they are too long.
  * @param notice What to add when a text is cut at its end, as there may be more changes.
  */
 export function getTextDifference(old: string, current: string, notice: string): string {
@@ -35,13 +35,19 @@ export function getTextDifference(old: string, current: string, notice: string):
 		}
 	}
 
-	let start = 0;
-	if (Math.max(old.length, current.length) > MaximumExcerptLength) {
-		while (start < old.length && old[start] === current[start]) start++;
-		start = Math.max(start - ExcerptContextLength, 0);
-	}
+	const texts = `${strikethrough(old)}\n${bold(current)}`;
+	if (texts.length < MaximumLength) return texts;
 
-	const excerpts = [getExcerpt(old, start), getExcerpt(current, start)];
+	let start = 0;
+	while (start < old.length && old[start] === current[start]) start++;
+	start = Math.max(start - ExcerptContextLength, 0);
+
+	// A short text leaves its room to the other one
+	const half = MaximumExcerptsLength / 2;
+	const excerpts = [
+		getExcerpt(old, start, Math.max(MaximumExcerptsLength - (current.length - start), half)),
+		getExcerpt(current, start, Math.max(MaximumExcerptsLength - (old.length - start), half))
+	];
 	const lines: string[] = [strikethrough(excerpts[0]), bold(excerpts[1])];
 	if (excerpts.some((excerpt) => excerpt.endsWith('…'))) lines.push(notice);
 	return lines.join('\n');
@@ -62,13 +68,13 @@ function formatChanges(changes: readonly Change[], context: number): string {
 		.join(' ');
 }
 
-function getExcerpt(text: string, start: number): string {
+function getExcerpt(text: string, start: number, maximum: number): string {
 	start = getBoundary(text, start);
 	const prefix = start === 0 ? '' : '…';
-	if (prefix.length + text.length - start <= MaximumExcerptLength) return prefix + text.slice(start);
+	if (prefix.length + text.length - start <= maximum) return prefix + text.slice(start);
 
 	// The ellipsis at the end is part of the length
-	const end = getBoundary(text, start + MaximumExcerptLength - prefix.length - 1);
+	const end = getBoundary(text, start + maximum - prefix.length - 1);
 	return `${prefix}${text.slice(start, end)}…`;
 }
 

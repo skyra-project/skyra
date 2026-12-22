@@ -33,4 +33,13 @@ describe('getTextDifference', () => {
 		expect(result.length).toBeLessThan(4096);
 		expect(result).toMatch(/^~~one~~ \*\*three\*\* .+….+ ~~two~~ \*\*four\*\*$/);
 	});
+
+	test('GIVEN a long text replaced by a short one THEN shows both whole', () => {
+		const old = Array.from({ length: 3500 }, (_, index) => String.fromCharCode(0x4e00 + index)).join('');
+		const current = Array.from({ length: 200 }, (_, index) => String.fromCharCode(0x6e00 + index)).join('');
+		const result = getTextDifference(old, current);
+		expect(result.length).toBeLessThan(4096);
+		expect(result).toContain(old);
+		expect(result).toContain(current);
+	});
 });

@@ -1,6 +1,6 @@
 import { ResponseType, ScheduleEntry, type ResponseValue } from '#lib/schedule/manager/ScheduleEntry';
 import { container } from '@sapphire/framework';
-import { Cron } from '@sapphire/time-utilities';
+import { Cron, Time } from '@sapphire/time-utilities';
 
 export class ScheduleManager {
 	public queue: ScheduleEntry[] = [];
@@ -63,7 +63,12 @@ export class ScheduleManager {
 		}
 
 		entityOrId.pause();
-		await container.prisma.schedule.delete({ where: { id: entityOrId.id } });
+		try {
+			await this._delete(entityOrId);
+		} catch (error) {
+			entityOrId.resume();
+			throw error;
+		}
 
 		this._remove(entityOrId);
 		this._checkInterval();
@@ -101,6 +106,11 @@ export class ScheduleManager {
 		if (index !== -1) this.queue.splice(index, 1);
 	}
 
+	private _delete(entity: ScheduleEntry) {
+		// Unlike `delete`, this does not throw if the entry no longer exists:
+		return container.prisma.schedule.deleteMany({ where: { id: entity.id } });
+	}
+
 	private async _run(entry: ScheduleEntry) {
 		try {
 			// Handle the response without waiting for the other entries, otherwise this one would run again if any of them
@@ -108,6 +118,13 @@ export class ScheduleManager {
 			await this._handleResponse(await entry.run());
 		} catch (error) {
 			container.logger.error(error);
+
+			// The response could not be saved, so run the entry again in a minute, without saving that:
+			if (!this.queue.includes(entry)) return;
+			this._remove(entry);
+			entry.time = new Date(Date.now() + Time.Minute);
+			this._insert(entry);
+			entry.resume();
 		}
 	}
 
@@ -121,7 +138,7 @@ export class ScheduleManager {
 
 		// 2. If the response is to finish, remove the entry from the database and the cache.
 		if (response.type === ResponseType.Finished) {
-			await container.prisma.schedule.delete({ where: { id: response.entry.id } });
+			await this._delete(response.entry);
 			this._remove(response.entry);
 			return;
 		}

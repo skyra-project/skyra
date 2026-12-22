@@ -11,6 +11,9 @@ const StackRegExp = /(?:\n {4}at [^\n"]*(?::\d+:\d+|<anonymous>|native|index \d+
 /** A line in the message of an invalid request to Discord, e.g. `embeds[0].title[BASE_TYPE_REQUIRED]: This field is required`. */
 const DiscordFieldRegExp = /^[\w.[\]]+\[\w+\]: /;
 
+/** Longer texts can take seconds to clean, and the bot waits meanwhile. */
+const MaximumLength = 20_000;
+
 /** The files of the bot and of Node.js. Sentry also reads lines of the message as calls, and those have other names. */
 const FileNameRegExp = /^(?:app:\/\/\/(?!\.\.)|node:[\w/]+$)/;
 
@@ -20,6 +23,7 @@ const FileNameRegExp = /^(?:app:\/\/\/(?!\.\.)|node:[\w/]+$)/;
  * @param text The text to clean.
  */
 export function cleanLogText(text: string): string {
+	text = text.slice(0, MaximumLength);
 	const stackIndex = text.search(StackRegExp);
 	const message = stackIndex === -1 ? text : text.slice(0, stackIndex);
 	const stack = stackIndex === -1 ? '' : text.slice(stackIndex);
@@ -63,7 +67,7 @@ function countQuotes(text: string): number {
  * @param text The text to clean.
  */
 export function cleanErrorText(text: string): string {
-	return cleanLogText(text.replaceAll(UrlRegExp, '<url>')).replaceAll(/\d{17,20}/g, '<id>');
+	return cleanLogText(text.slice(0, MaximumLength).replaceAll(UrlRegExp, '<url>')).replaceAll(/\d{17,20}/g, '<id>');
 }
 
 /**
@@ -108,7 +112,9 @@ export function cleanErrorReport(event: ErrorEvent): ErrorEvent | null {
 			// Some errors have an object as their message:
 			if (exception.value) exception.value = typeof exception.value === 'string' ? cleanErrorText(exception.value) : '<value>';
 			if (exception.stacktrace?.frames) {
-				exception.stacktrace.frames = exception.stacktrace.frames.filter((frame) => FileNameRegExp.test(frame.filename ?? ''));
+				exception.stacktrace.frames = exception.stacktrace.frames.filter(
+					(frame) => frame.lineno && FileNameRegExp.test(frame.filename ?? '')
+				);
 			}
 		}
 

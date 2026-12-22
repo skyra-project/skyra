@@ -10,8 +10,12 @@ class SafeLogger extends Logger {
 	}
 
 	private clean(value: unknown) {
-		if (value instanceof Error) return getErrorLogText(value);
-		return typeof value === 'string' ? cleanLogText(value) : value;
+		try {
+			if (value instanceof Error) return getErrorLogText(value);
+			return typeof value === 'string' ? cleanLogText(value) : value;
+		} catch {
+			return '<error could not be printed>';
+		}
 	}
 }
 

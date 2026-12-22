@@ -103,10 +103,11 @@ describe('error-reports', () => {
 						value: 'Unknown member 266624760782258186',
 						stacktrace: {
 							frames: [
-								{ filename: 'app:///dist/Skyra.js' },
-								{ filename: 'node:internal/timers' },
-								{ filename: 'home' },
-								{ filename: 'app:///../home' }
+								{ filename: 'app:///dist/Skyra.js', lineno: 1 },
+								{ filename: 'node:internal/timers', lineno: 1 },
+								{ filename: 'home', lineno: 1 },
+								{ filename: 'app:///../home', lineno: 1 },
+								{ filename: 'app:///home' }
 							]
 						}
 					}
@@ -122,7 +123,12 @@ describe('error-reports', () => {
 					{
 						type: 'Error',
 						value: 'Unknown member <id>',
-						stacktrace: { frames: [{ filename: 'app:///dist/Skyra.js' }, { filename: 'node:internal/timers' }] }
+						stacktrace: {
+							frames: [
+								{ filename: 'app:///dist/Skyra.js', lineno: 1 },
+								{ filename: 'node:internal/timers', lineno: 1 }
+							]
+						}
 					}
 				]
 			}

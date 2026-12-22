@@ -1,0 +1,21 @@
+[package]
+name = "aether-store"
+
+edition.workspace      = true
+license.workspace      = true
+publish.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+
+[dependencies]
+compact_str.workspace    = true
+parking_lot.workspace    = true
+twilight-model.workspace = true
+twilight-util.workspace  = true
+
+[dev-dependencies]
+serde_json.workspace              = true
+twilight-cache-inmemory.workspace = true
+
+[lints]
+workspace = true

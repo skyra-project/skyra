@@ -41,3 +41,6 @@ wiki/
 
 # Profiler data
 *.0x
+
+# Ignore Rust build output
+target/

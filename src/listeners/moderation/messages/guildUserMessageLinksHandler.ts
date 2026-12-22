@@ -2,7 +2,7 @@ import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationMessageListener } from '#lib/moderation';
 import type { GuildMessage } from '#lib/types';
-import { urlRegex } from '#utils/Links/UrlRegex';
+import { hasBlockedLink } from '#utils/Links/MessageLinks';
 import { Colors } from '#utils/constants';
 import { deleteMessage, sendTemporaryMessage } from '#utils/functions';
 import { getFullEmbedAuthor } from '#utils/util';
@@ -25,24 +25,11 @@ import type { TextChannel } from 'discord.js';
 	}
 })
 export class UserModerationMessageListener extends ModerationMessageListener {
-	private readonly kRegExp = urlRegex({ requireProtocol: true, tlds: true });
-	private readonly kAllowedDomains = /^(?:\w+\.)?(?:discordapp.com|discord.gg|discord.com)$/i;
-
 	protected async preProcess(message: GuildMessage): Promise<1 | null> {
 		if (message.content.length === 0) return null;
 
-		let match: RegExpExecArray | null = null;
-
 		const settings = await readSettings(message.guild);
-		const allowed = settings.selfmodLinksAllowed;
-		while ((match = this.kRegExp.exec(message.content)) !== null) {
-			const { hostname } = match.groups!;
-			if (this.kAllowedDomains.test(hostname)) continue;
-			if (allowed.includes(hostname)) continue;
-			return 1;
-		}
-
-		return null;
+		return hasBlockedLink(message.content, settings.selfmodLinksAllowed) ? 1 : null;
 	}
 
 	protected onDelete(message: GuildMessage) {

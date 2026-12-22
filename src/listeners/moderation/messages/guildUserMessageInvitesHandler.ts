@@ -2,6 +2,7 @@ import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationMessageListener } from '#lib/moderation';
 import type { GuildMessage } from '#lib/types';
+import { findInvites } from '#utils/Links/MessageInvites';
 import { Colors } from '#utils/constants';
 import { deleteMessage, sendTemporaryMessage } from '#utils/functions';
 import { getFullEmbedAuthor } from '#utils/util';
@@ -9,11 +10,6 @@ import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import type { TFunction } from '@sapphire/plugin-i18next';
 import type { TextChannel } from 'discord.js';
-
-const enum CodeType {
-	DiscordGG,
-	ThirdPart
-}
 
 @ApplyOptions<ModerationMessageListener.Options>({
 	reasonLanguageKey: LanguageKeys.Events.Moderation.Messages.ModerationInvites,
@@ -29,31 +25,21 @@ const enum CodeType {
 	}
 })
 export class UserModerationMessageListener extends ModerationMessageListener {
-	private readonly kInviteRegExp =
-		/(?<source>discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com\/invite)\/(?<code>[\w-]{2,})/gi;
-
 	protected async preProcess(message: GuildMessage): Promise<string[] | null> {
 		if (message.content.length === 0) return null;
 
-		let value: RegExpExecArray | null = null;
-		const promises: Promise<string | null>[] = [];
-		const scanned = new Set<string>();
-		while ((value = this.kInviteRegExp.exec(message.content)) !== null) {
-			const { code, source } = value.groups!;
+		const settings = await readSettings(message.guild);
+		const invites = findInvites(message.content, settings.selfmodInvitesIgnoredCodes);
+		if (invites === null) return [];
 
-			// Get from cache, else fetch it from API.
-			const identifier = this.getCodeIdentifier(source);
+		const results = await Promise.allSettled(invites.map(({ code, url, official }) => (official ? this.scanLink(message, url, code) : url)));
+		const resolved = results.map((result) => (result.status === 'fulfilled' ? result.value : null)).filter((invite) => invite !== null);
+		if (resolved.length > 0) return resolved;
 
-			// If it has already been scanned, skip
-			const key = `${source}/${code}`;
-			if (scanned.has(key)) continue;
-			scanned.add(key);
-
-			promises.push(identifier === CodeType.DiscordGG ? this.scanLink(message, key, code) : Promise.resolve(key));
-		}
-
-		const resolved = (await Promise.all(promises)).filter((invite) => invite !== null) as string[];
-		return resolved.length === 0 ? null : resolved;
+		// An invite that failed to load must not hide the others, so report it last.
+		const failed = results.find((result) => result.status === 'rejected');
+		if (failed) throw failed.reason;
+		return null;
 	}
 
 	protected onDelete(message: GuildMessage) {
@@ -80,9 +66,6 @@ export class UserModerationMessageListener extends ModerationMessageListener {
 	private async fetchIfAllowedInvite(message: GuildMessage, code: string) {
 		const settings = await readSettings(message.guild);
 
-		// Ignored codes take short-circuit.
-		if (settings.selfmodInvitesIgnoredCodes.includes(code)) return true;
-
 		const data = await message.client.invites.fetch(code);
 
 		// Invalid invites should not be deleted.
@@ -99,16 +82,5 @@ export class UserModerationMessageListener extends ModerationMessageListener {
 
 		// Any other invite should not be allowed.
 		return false;
-	}
-
-	private getCodeIdentifier(source: string): CodeType {
-		switch (source.toLowerCase()) {
-			case 'discordapp.com/invite':
-			case 'discord.com/invite':
-			case 'discord.gg':
-				return CodeType.DiscordGG;
-			default:
-				return CodeType.ThirdPart;
-		}
 	}
 }

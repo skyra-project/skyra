@@ -147,8 +147,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * Changes the role for this action, moving the members that have the previous one to it. Undoing the action only looks
 	 * at the configured role, so they would keep the previous one forever otherwise.
 	 *
-	 * The members that could not be moved are remembered, so using the same role again retries them. The changes in a guild
-	 * run one at a time, as two of them would undo each other's work.
+	 * The members that could not be moved are remembered, so using the same role again retries them.
 	 *
 	 * @param guild - The guild to change the role at.
 	 * @param role - The new role.
@@ -156,15 +155,8 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * @returns The number of members that could not be moved.
 	 * @throws {UserError} If the previous role is in use and shared with another action, as it is unknown which one applied it.
 	 */
-	public async replaceRole(guild: Guild, role: Role, author: User): Promise<number> {
-		const queue = ReplaceQueues.ensure(guild.id, () => new AsyncQueue());
-		await queue.wait();
-		try {
-			return await this.#replaceRole(guild, role, author);
-		} finally {
-			queue.shift();
-			if (queue.remaining === 0) ReplaceQueues.delete(guild.id);
-		}
+	public replaceRole(guild: Guild, role: Role, author: User): Promise<number> {
+		return this.#runInQueue(guild, () => this.#replaceRole(guild, role, author));
 	}
 
 	/**
@@ -229,7 +221,17 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		data: ModerationAction.Data<ContextType>
 	): Awaitable<unknown>;
 
-	protected override async handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+	protected override handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+		return this.#runInQueue(guild, () => this.#handleApplyPre(guild, entry));
+	}
+
+	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
+
+	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+		return this.#runInQueue(guild, () => this.#handleUndoPre(guild, entry));
+	}
+
+	async #handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
 		const member = await this.#fetchMember(guild, entry);
 		const role = await this.#fetchRole(guild);
 
@@ -252,9 +254,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		Reflect.set(entry, 'extraData' satisfies keyof typeof entry, data);
 	}
 
-	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
-
-	protected override async handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+	async #handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
 		const member = await this.#fetchMember(guild, entry);
 		const role = await this.#fetchRole(guild);
 
@@ -264,13 +264,13 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		}
 
 		const { position } = me.roles.highest;
-		if (role.position >= position) {
+		const stickyRoles = getStickyRoles(guild);
+		const replaced = (await stickyRoles.getReplaced(entry.userId, role.id))
+			.map((id) => member.roles.cache.get(id))
+			.filter((role) => !isNullish(role));
+		if ([role, ...replaced].some((role) => role.position >= position)) {
 			throw new UserError({ identifier: Root.ActionRoleHigherPosition });
 		}
-
-		const stickyRoles = getStickyRoles(guild);
-		const replaced = await stickyRoles.getReplaced(entry.userId, role.id);
-		await stickyRoles.remove(entry.userId, role.id);
 
 		const reason = await this.getReason(guild, entry.reason, true);
 		if (this.replace) {
@@ -278,6 +278,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		} else {
 			await this.#handleUndoPreRolesRemove(member, [role, ...replaced], reason);
 		}
+
+		// If Discord refused the change, the member must still be known as restricted, to try again:
+		await stickyRoles.remove(entry.userId, role.id);
 	}
 
 	/**
@@ -457,6 +460,21 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		return role;
 	}
 
+	/**
+	 * Runs a change to a guild's restriction roles or their members. They run one at a time, otherwise a member could get
+	 * the previous role while the others are moved to the new one.
+	 */
+	async #runInQueue<T>(guild: Guild, callback: () => Promise<T>): Promise<T> {
+		const queue = RoleQueues.ensure(guild.id, () => new AsyncQueue());
+		await queue.wait();
+		try {
+			return await callback();
+		} finally {
+			queue.shift();
+			if (queue.remaining === 0) RoleQueues.delete(guild.id);
+		}
+	}
+
 	#getRestrictedUserIds(settings: ReadonlyGuildData, roleId: Snowflake | null) {
 		if (isNullish(roleId)) return [];
 		return settings.stickyRoles.filter((entry) => entry.roles.includes(roleId)).map((entry) => entry.user);
@@ -478,12 +496,13 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		for (const [userId, previousIds] of pending) {
 			try {
 				const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-				// Members who left get the new role when they join back:
-				if (member?.roles.cache.hasAny(...previousIds)) {
+				// Members who left get the new role when they join back. The others need it even if they no longer have the
+				// previous one, as it may have been deleted:
+				if (member && (member.roles.cache.hasAny(...previousIds) || !member.roles.cache.has(role.id))) {
 					const roles = new Set(member.roles.cache.keys());
 					roles.delete(guild.id);
 					for (const previousId of previousIds) roles.delete(previousId);
-					// The action may have been undone since the settings were changed:
+					// The sticky role may have been removed since the settings were changed:
 					if (await getStickyRoles(guild).has(userId, role.id)) roles.add(role.id);
 					await member.edit({ roles: [...roles], reason });
 				}
@@ -594,7 +613,7 @@ const RoleKeys = [
 	RoleModerationAction.RoleKey.Voice
 ] as const;
 
-const ReplaceQueues = new Collection<Snowflake, AsyncQueue>();
+const RoleQueues = new Collection<Snowflake, AsyncQueue>();
 
 function replaceStickyRole(entry: StickyRole, from: Snowflake, to: Snowflake): StickyRole {
 	if (!entry.roles.includes(from)) return entry;

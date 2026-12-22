@@ -66,6 +66,8 @@ pub struct Card {
 	pub media: Vec<Media>,
 	/// The name of a file that is attached to the message.
 	pub file: Option<String>,
+	/// What the card is about, if it cannot show all of it. The sender attaches it.
+	pub whole: Option<String>,
 	pub footer: String,
 }
 
@@ -97,8 +99,16 @@ impl Card {
 			thumbnail: None,
 			media: vec![],
 			file: None,
+			whole: None,
 			footer: String::new(),
 		}
+	}
+
+	/// Whether a quote may have to be cut. The footer gets longer when it is sent.
+	pub fn is_long(&self) -> bool {
+		let facts = self.facts.iter().map(|fact| length(fact) + 1).sum::<usize>().min(MAXIMUM_TEXT);
+		let others = length(&self.headline) + facts + length(&self.footer) + 200;
+		self.quote.as_deref().is_some_and(|quote| length(quote) + others > MAXIMUM_CARD)
 	}
 
 	pub fn build(self) -> Vec<Component> {

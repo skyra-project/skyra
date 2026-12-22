@@ -406,7 +406,7 @@ impl Bot {
 
 	/// Whether Skyra has a permission where it happened. Discord decides when
 	/// she does not know.
-	fn can(&self, guild: GuildId, channel: Id<ChannelMarker>, permission: Permissions) -> bool {
+	pub fn can(&self, guild: GuildId, channel: Id<ChannelMarker>, permission: Permissions) -> bool {
 		self.store
 			.read(guild, |guild| {
 				let me = guild.me.as_ref()?;

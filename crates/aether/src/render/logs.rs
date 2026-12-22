@@ -20,11 +20,18 @@ use twilight_model::{
 };
 
 use super::{
-	Card, Media, Tone, at, duration, escape, moderator, permissions, person, roles::roles as mentions, shorten,
+	Card, Media, Tone, at, duration, escape, length, moderator, permissions, person, roles::roles as mentions, shorten,
+	split_at,
 };
 
 /// How much of a text to show when it changed.
 const MAXIMUM_VALUE: usize = 300;
+/// Instead of a file with all of a long text.
+pub const NO_FILE: &str = "This doesn't show all of it. I attach the rest as a file if I have the **Attach Files** permission in this channel.";
+/// How long a difference can be before what stayed the same is left out.
+const LONG: usize = 3000;
+/// How much of that stays next to a change.
+const CONTEXT: usize = 100;
 /// How similar two versions of a message are for their difference to be easier
 /// to read than both.
 const SIMILAR: f32 = 0.4;
@@ -160,13 +167,14 @@ pub fn message_deleted(message: Option<&Message>, place: Place) -> Card {
 		is_spoiler: filename(&image.url).starts_with("SPOILER_"),
 	});
 	let embeds = message.embed_images.iter().map(|url| Media { url: url.to_string(), is_spoiler: false });
-	Card {
+	let card = Card {
 		facts: list_files("With", files.iter().map(|file| &*file.url)).into_iter().collect(),
 		quote: content.map(ToOwned::to_owned),
 		media: images.chain(embeds).filter(|media| media.url.starts_with("https://")).collect(),
 		footer: jump,
 		..Card::new(Tone::Red, format!("**Message deleted** · {author} in <#{}>", message.channel_id))
-	}
+	};
+	Card { whole: card.is_long().then(|| card.quote.clone()).flatten(), ..card }
 }
 
 /// An edited message, or `None` when nothing that shows has changed.
@@ -192,18 +200,23 @@ pub fn message_edited(author: Person, before: Option<&Message>, after: &Message,
 			if before.content == after.content { String::new() } else { difference(&before.content, &after.content) }
 		}
 	};
-	Some(Card {
+	let card = Card {
 		facts,
 		quote: Some(quote),
 		footer: format!("[Jump to message]({})", place.url()),
 		..Card::new(Tone::Blue, format!("**Message edited** · {author} in <#{}>", place.channel))
-	})
+	};
+	let whole = card.is_long().then(|| match before {
+		Some(before) => format!("Before:\n{}\n\nNow:\n{}\n", before.content, after.content),
+		None => after.content.to_string(),
+	});
+	Some(Card { whole, ..card })
 }
 
 /// Several deleted messages, whose texts are in a file.
-pub fn messages_deleted(channel: Id<ChannelMarker>, count: usize, file: &str) -> Card {
+pub fn messages_deleted(channel: Id<ChannelMarker>, count: usize) -> Card {
 	let messages = if count == 1 { "1 message".to_owned() } else { format!("{count} messages") };
-	Card { file: Some(file.to_owned()), ..Card::new(Tone::Red, format!("**{messages} deleted** in <#{channel}>")) }
+	Card::new(Tone::Red, format!("**{messages} deleted** in <#{channel}>"))
 }
 
 /// The deleted messages as plain text, oldest first.
@@ -569,7 +582,7 @@ fn difference(before: &str, after: &str) -> String {
 	let changes = TextDiff::configure().timeout(std::time::Duration::from_millis(50)).diff_words(before, after);
 	if before.trim().is_empty() || after.trim().is_empty() || changes.ratio() < SIMILAR {
 		let show = |text: &str| if text.trim().is_empty() { "*nothing*".to_owned() } else { text.to_owned() };
-		return format!("**Before:** {}\n**Now:** {}", shorten(&show(before), 1700), shorten(&show(after), 1700));
+		return format!("**Before:** {}\n**Now:** {}", show(before), show(after));
 	}
 	let mut parts = Vec::<(ChangeTag, String)>::new();
 	for change in changes.iter_all_changes() {
@@ -579,8 +592,13 @@ fn difference(before: &str, after: &str) -> String {
 			_ => parts.push((change.tag(), text)),
 		}
 	}
+	let is_long = parts.iter().map(|(_, part)| length(part)).sum::<usize>() > LONG;
+	let last = parts.len() - 1;
 	let mut difference = String::new();
-	for (tag, part) in parts {
+	for (index, (tag, mut part)) in parts.into_iter().enumerate() {
+		if is_long && tag == ChangeTag::Equal {
+			part = leave_out(&part, index > 0, index < last);
+		}
 		let mark = match tag {
 			ChangeTag::Equal => "",
 			ChangeTag::Insert => "**",
@@ -597,6 +615,17 @@ fn difference(before: &str, after: &str) -> String {
 		difference.push_str(&format!("{}{mark}{inner}{mark}{}", &part[..start], &part[end..]));
 	}
 	difference
+}
+
+/// A text that did not change, without its middle or the end that is next to no
+/// change.
+fn leave_out(text: &str, has_start: bool, has_end: bool) -> String {
+	if length(text) <= 2 * CONTEXT {
+		return text.to_owned();
+	}
+	let start = if has_start { split_at(text, CONTEXT).0 } else { "" };
+	let end = if has_end { split_at(text, length(text) - CONTEXT).1 } else { "" };
+	format!("{start} […] {end}")
 }
 
 /// A word without its formatting. Links, mentions and emojis stay as they are.

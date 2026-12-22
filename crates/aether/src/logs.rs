@@ -18,7 +18,10 @@ use twilight_http::request::channel::reaction::RequestReactionType;
 use twilight_model::{
 	channel::message::{Component, EmojiReactionType, MessageFlags},
 	gateway::payload::incoming::{MemberRemove, MemberUpdate, MessageDeleteBulk, MessageUpdate, ReactionAdd},
-	guild::audit_log::{AuditLogChange, AuditLogEntry, AuditLogEventType},
+	guild::{
+		Permissions,
+		audit_log::{AuditLogChange, AuditLogEntry, AuditLogEventType},
+	},
 	http::attachment::Attachment,
 	id::{
 		Id,
@@ -411,10 +414,23 @@ impl Scene<'_> {
 	/// Posts a card, unless the log is off or there is nothing to say.
 	fn post<C: Into<Option<Card>>>(self, log: Option<ChannelId>, cause: Cause, card: impl FnOnce() -> C) {
 		if let Some(channel) = log
-			&& let Some(card) = card().into()
+			&& let Some(mut card) = card().into()
 		{
-			let entry = Entry { card, files: vec![], cause, at: OffsetDateTime::now_utc() };
+			let files = card.whole.take().and_then(|whole| self.attach(channel, &mut card, "message.txt", whole));
+			let files = files.into_iter().collect();
+			let entry = Entry { card, files, cause, at: OffsetDateTime::now_utc() };
 			self.bot.enqueue(self.guild, channel, entry);
+		}
+	}
+
+	/// The file with a text that is too long for its card, if Skyra may attach it.
+	fn attach(self, log: ChannelId, card: &mut Card, name: &str, text: String) -> Option<Attachment> {
+		if self.bot.can(self.guild, log, Permissions::ATTACH_FILES) {
+			card.file = Some(name.to_owned());
+			Some(Attachment::from_bytes(name.to_owned(), text.into_bytes(), 0))
+		} else {
+			card.facts.push(cards::NO_FILE.to_owned());
+			None
 		}
 	}
 
@@ -578,10 +594,10 @@ impl Scene<'_> {
 		let name = name.unwrap_or_else(|| format!("the channel {}", event.channel_id));
 		let text = cards::transcript(&name, &messages.collect::<Vec<_>>());
 
-		const FILE: &str = "messages.txt";
+		let mut card = cards::messages_deleted(event.channel_id, ids.len());
 		let entry = Entry {
-			card: cards::messages_deleted(event.channel_id, ids.len(), FILE),
-			files: vec![Attachment::from_bytes(FILE.to_owned(), text.into_bytes(), 0)],
+			files: self.attach(log, &mut card, "messages.txt", text).into_iter().collect(),
+			card,
 			cause: audit(&[AuditLogEventType::MessageBulkDelete], event.channel_id.get()),
 			at: OffsetDateTime::now_utc(),
 		};

@@ -30,10 +30,6 @@ export class UserListener extends Listener<Events.TwitchStreamOffline> {
 		if (twitchSubscription) {
 			// Iterate over all the guilds that are subscribed to this streamer and subscription type
 			for (const guildSubscription of twitchSubscription.guildSubscription) {
-				if (streamNotificationDrip(`${twitchSubscription.streamerId}-${guildSubscription.channelId}-${TwitchEventSubTypes.StreamOffline}`)) {
-					continue;
-				}
-
 				// Retrieve the guild, if not found, skip to the next loop cycle.
 				const guild = this.container.client.guilds.cache.get(guildSubscription.guildId);
 				if (typeof guild === 'undefined') continue;
@@ -50,6 +46,8 @@ export class UserListener extends Listener<Events.TwitchStreamOffline> {
 				// Construct a message embed and send it.
 				// If the message could not be retrieved then skip this notification.
 				if (!isNullishOrEmpty(guildSubscription.message)) {
+					if (streamNotificationDrip(twitchSubscription.streamerId, channel.id, TwitchEventSubTypes.StreamOffline)) continue;
+
 					const detailedMentions = extractDetailedMentions(guildSubscription.message);
 					floatPromise(
 						channel.send({

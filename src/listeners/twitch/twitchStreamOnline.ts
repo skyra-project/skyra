@@ -42,12 +42,6 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 
 				// Iterate over all the guilds that are subscribed to this streamer and subscription type
 				for (const guildSubscription of twitchSubscription.guildSubscription) {
-					if (
-						streamNotificationDrip(`${twitchSubscription.streamerId}-${guildSubscription.channelId}-${TwitchEventSubTypes.StreamOnline}`)
-					) {
-						continue;
-					}
-
 					// Retrieve the guild, if not found, skip to the next loop cycle.
 					const guild = this.container.client.guilds.cache.get(guildSubscription.guildId);
 					if (typeof guild === 'undefined') continue;
@@ -60,6 +54,8 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 					if (isNullish(channel) || !canSendMessages(channel)) {
 						continue;
 					}
+
+					if (streamNotificationDrip(twitchSubscription.streamerId, channel.id, TwitchEventSubTypes.StreamOnline)) continue;
 
 					// Construct a message embed and send it.
 					const detailedMentions = extractDetailedMentions(guildSubscription.message);

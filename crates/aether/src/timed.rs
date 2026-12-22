@@ -1,8 +1,8 @@
 //! Ends the actions and lockdowns that have a duration.
 
-use std::{sync::Arc, time::Duration as StdDuration};
+use std::{collections::HashSet, hash::Hash, sync::Arc, time::Duration as StdDuration};
 
-use aether_db::{Case, CaseError, CaseFlags, CaseKind, ModerationTask, ScheduleRow, UnfinishedAction};
+use aether_db::{Case, CaseError, CaseFlags, CaseKind, ModerationTask, SavedLockdown, ScheduleRow, UnfinishedAction};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
 use tokio::{
@@ -23,8 +23,10 @@ use crate::{
 
 /// How often to look for actions to end.
 const TICK: StdDuration = StdDuration::from_secs(5);
-/// How many to end at once.
+/// How many to start at once.
 const BATCH: i64 = 50;
+/// How many can run at once.
+const MAXIMUM_RUNNING: usize = 500;
 /// How long Discord may take to send the guilds after a start.
 const STARTING: StdDuration = StdDuration::from_secs(600);
 /// How long to wait for a moderator to change what keeps an action from ending.
@@ -37,51 +39,83 @@ const LONGEST_DOUBT: Duration = Duration::WEEK;
 /// Runs until it is dropped.
 pub async fn run(bot: Arc<Bot>) {
 	let started = Instant::now();
+	let is_starting = move || started.elapsed() < STARTING;
+	let now = OffsetDateTime::now_utc;
+	tokio::join!(
+		run_due(
+			Arc::clone(&bot),
+			"could not read the timed actions",
+			|row: &ScheduleRow| row.id,
+			move |bot: Arc<Bot>, limit| async move { bot.database.due_moderation_tasks(now(), limit).await },
+			move |bot, row| async move {
+				let id = row.id;
+				if let Err(error) = bot.end(row, is_starting()).await {
+					tracing::error!(row = id, %error, "could not update a timed action");
+				}
+			},
+		),
+		run_due(
+			Arc::clone(&bot),
+			"could not read the lockdowns",
+			|lockdown: &SavedLockdown| lockdown.id,
+			move |bot: Arc<Bot>, limit| async move { bot.database.due_lockdowns(now(), limit).await },
+			move |bot, lockdown| async move {
+				let id = lockdown.id;
+				if let Err(error) = bot.end_lockdown(lockdown, is_starting(), ENDED).await {
+					tracing::error!(row = id, %error, "could not update a lockdown");
+				}
+			},
+		),
+		run_due(
+			Arc::clone(&bot),
+			"could not read the interrupted actions",
+			|action: &UnfinishedAction| (action.guild_id, action.user_id, action.created_at),
+			move |bot: Arc<Bot>, limit| async move { bot.database.interrupted_actions(now(), limit).await },
+			|bot, action| async move { bot.look_into(&action).await },
+		),
+	);
+}
+
+/// Reads what is due again and again, and runs it without waiting for what is
+/// still running.
+async fn run_due<T, K, R, F>(
+	bot: Arc<Bot>,
+	problem: &'static str,
+	key: impl Fn(&T) -> K,
+	read: impl Fn(Arc<Bot>, i64) -> R,
+	run: impl Fn(Arc<Bot>, T) -> F,
+) where
+	K: Eq + Hash + Clone + Send + 'static,
+	R: Future<Output = aether_db::Result<Vec<T>>>,
+	F: Future<Output = ()> + Send + 'static,
+{
 	let mut tick = interval(TICK);
 	tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+	let (mut tasks, mut running) = (JoinSet::new(), HashSet::new());
 	loop {
 		tick.tick().await;
-		match bot.database.due_moderation_tasks(OffsetDateTime::now_utc(), BATCH).await {
-			Ok(rows) => {
-				let is_starting = started.elapsed() < STARTING;
-				let ends = rows.into_iter().map(|row| {
-					let bot = Arc::clone(&bot);
-					async move {
-						let id = row.id;
-						if let Err(error) = bot.end(row, is_starting).await {
-							tracing::error!(row = id, %error, "could not update a timed action");
-						}
-					}
-				});
-				ends.collect::<JoinSet<_>>().join_all().await;
-			}
-			Err(error) => tracing::error!(%error, "could not read the timed actions"),
+		while let Some(done) = tasks.try_join_next() {
+			running.remove(&done.expect("ending something does not panic"));
 		}
-		match bot.database.due_lockdowns(OffsetDateTime::now_utc(), BATCH).await {
-			Ok(lockdowns) => {
-				let is_starting = started.elapsed() < STARTING;
-				let ends = lockdowns.into_iter().map(|lockdown| {
-					let bot = Arc::clone(&bot);
-					async move {
-						let id = lockdown.id;
-						if let Err(error) = bot.end_lockdown(lockdown, is_starting, ENDED).await {
-							tracing::error!(row = id, %error, "could not update a lockdown");
-						}
-					}
-				});
-				ends.collect::<JoinSet<_>>().join_all().await;
-			}
-			Err(error) => tracing::error!(%error, "could not read the lockdowns"),
+		if running.len() >= MAXIMUM_RUNNING {
+			continue;
 		}
-		match bot.database.interrupted_actions(OffsetDateTime::now_utc(), BATCH).await {
-			Ok(actions) => {
-				let actions = actions.into_iter().map(|action| {
-					let bot = Arc::clone(&bot);
-					async move { bot.look_into(&action).await }
-				});
-				actions.collect::<JoinSet<_>>().join_all().await;
+		// What is running may still be due.
+		let limit = BATCH + i64::try_from(running.len()).unwrap_or(0);
+		match read(Arc::clone(&bot), limit).await {
+			Ok(due) => {
+				for item in due {
+					let key = key(&item);
+					if running.insert(key.clone()) {
+						let task = run(Arc::clone(&bot), item);
+						tasks.spawn(async move {
+							task.await;
+							key
+						});
+					}
+				}
 			}
-			Err(error) => tracing::error!(%error, "could not read the interrupted actions"),
+			Err(error) => tracing::error!(%error, "{problem}"),
 		}
 	}
 }

@@ -41,7 +41,7 @@ export class UserCommand extends SkyraCommand {
 
 	public override async messageRun(message: GuildMessage, args: SkyraCommand.Args) {
 		const content = args.t(LanguageKeys.Commands.Shared.DeprecatedMessage, {
-			command: chatInputApplicationCommandMention(this.name, this.getGlobalCommandId())
+			command: this.#getMention()
 		});
 
 		return send(message, { content: `${content}\n${this.#getRemovalNotice(args.t)}` });
@@ -72,6 +72,10 @@ export class UserCommand extends SkyraCommand {
 
 	/** `/snipe` goes away on the same day as message commands. */
 	#getRemovalNotice(t: TFunction) {
-		return t(Root.RemovalNotice, { date: getMessageCommandRemovalDate() });
+		return t(Root.RemovalNotice, { command: this.#getMention(), date: getMessageCommandRemovalDate() });
+	}
+
+	#getMention() {
+		return chatInputApplicationCommandMention(this.name, this.getGlobalCommandId());
 	}
 }

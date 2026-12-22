@@ -5,6 +5,7 @@ import {
 	deleteLockdown,
 	findChannelLockdown,
 	findGuildLockdown,
+	findInheritedLockdown,
 	findThreadLockdown,
 	getChannelLockdownPermissions,
 	getEffectivePermissions,
@@ -197,7 +198,10 @@ export class UserCommand extends SkyraCommand {
 		{ hasAccess, confirm }: UnlockPrompt
 	) {
 		// If somebody else unlocks it first, there will be no lockdown left when it is this one's turn:
-		const known = channel !== null && !channel.isThread() && findChannelLockdown(channel, role) !== null;
+		const known =
+			channel !== null &&
+			!channel.isThread() &&
+			(findChannelLockdown(channel, role) ?? (await findInheritedLockdown(channel, role).catch(() => null))) !== null;
 		const content = await this.#run(t, channel, role, () => this.#unlock(t, user, channel, role, known ? 'ignore' : 'ask'));
 		if (content !== null) return content;
 
@@ -272,7 +276,19 @@ export class UserCommand extends SkyraCommand {
 
 		await lockGuild(role, user.id, duration, t(Root.AuditLogLock, { user: getTag(user) }));
 		const content = duration ? t(Root.GuildLockedUntil, { ...context, date: this.#formatEnd(duration) }) : t(Root.GuildLocked, context);
-		return `${content}\n${t(Root.GuildNote, context)}`;
+		const lines = [content, t(Root.GuildNote, context)];
+		const roles = this.#getOtherTalkingRoles(role);
+		if (roles.length > 0) lines.push(t(Root.GuildOtherRoles, { roles }));
+		return lines.join('\n');
+	}
+
+	/** Gets the roles that let their members talk when `role` can't, which Discord gives to new roles by default. */
+	#getOtherTalkingRoles(role: Role) {
+		const roles = [...role.guild.roles.cache.values()]
+			.filter((other) => other.id !== role.id && isNullish(other.tags?.botId) && other.permissions.any(GuildLockdownPermissions))
+			.sort((a, b) => b.position - a.position)
+			.map((other) => other.toString());
+		return roles.length > 10 ? [...roles.slice(0, 10), `+${roles.length - 10}`] : roles;
 	}
 
 	async #unlockGuild(t: TFunction, user: User, role: Role) {
@@ -320,7 +336,9 @@ export class UserCommand extends SkyraCommand {
 		const me = await channel.guild.members.fetchMe();
 		if (!this.#isManageable(channel)) return t(Root.ChannelUnmanageable, context);
 
-		const entry = findChannelLockdown(channel, role);
+		const own = findChannelLockdown(channel, role);
+		// The category stays locked, along with the rest of its channels:
+		const entry = own ?? (await findInheritedLockdown(channel, role));
 		if (!entry && unknown !== 'reset') {
 			return unknown === 'ask' && this.#isLocked(channel, role) ? null : t(Root.ChannelNotLocked, context);
 		}
@@ -329,7 +347,7 @@ export class UserCommand extends SkyraCommand {
 		if (entry && unknown === 'reset') return t(Root.ChannelUnlockChanged, context);
 
 		const unlocked = await unlockChannel(channel, role, me, entry?.data ?? null, t(Root.AuditLogUnlock, { user: getTag(user) }));
-		await deleteLockdown(entry);
+		await deleteLockdown(own);
 		return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
 	}
 

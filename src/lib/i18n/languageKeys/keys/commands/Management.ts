@@ -145,3 +145,5 @@ export const OptionsReactionRolesEntry = 'commands/management:optionsReactionRol
 export const ReactionRolesNoTarget = T('commands/management:reactionRolesNoTarget');
 export const ReactionRolesInvalidMessage = T('commands/management:reactionRolesInvalidMessage');
 export const ReactionRolesInvalidEmoji = T('commands/management:reactionRolesInvalidEmoji');
+export const ReactionRolesDuplicated = T('commands/management:reactionRolesDuplicated');
+export const ReactionRolesMissingPermissions = FT<{ channel: string }>('commands/management:reactionRolesMissingPermissions');

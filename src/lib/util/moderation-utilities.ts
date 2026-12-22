@@ -7,7 +7,7 @@ import { isGuildOwner } from '#utils/functions';
 import { resolveTimeSpan } from '#utils/resolvers';
 import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
 import { isNullishOrEmpty } from '@sapphire/utilities';
-import type { ChatInputCommandInteraction, Role } from 'discord.js';
+import { PermissionFlagsBits, type ChatInputCommandInteraction, type Role } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
 
@@ -75,6 +75,20 @@ export async function resolveRoleOption(interaction: ModerationCommand.Interacti
 	const role = interaction.options.getRole('role', true);
 	await assertManageableRoles(interaction, [role]);
 	return role;
+}
+
+/**
+ * Ensures the member is allowed to manage all the roles, whether or not Skyra is. Deleted roles are ignored.
+ */
+export function assertMemberManageableRoles(interaction: ChatInputCommandInteraction<'cached'>, roleIds: Iterable<string>) {
+	assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
+	if (isGuildOwner(interaction.member)) return;
+
+	const { position } = interaction.member.roles.highest;
+	for (const id of roleIds) {
+		const role = interaction.guild.roles.cache.get(id);
+		if (role && role.position >= position) throw getSupportedUserLanguageT(interaction)(Root.RoleHigherHierarchyAuthor);
+	}
 }
 
 /**

@@ -478,5 +478,7 @@
 	"optionsReactionRolesEntryDescription": "The reaction role to remove.",
 	"reactionRolesNoTarget": "{{REDCROSS}} Please choose a `message`, a `channel`, or both.",
 	"reactionRolesInvalidMessage": "{{REDCROSS}} I could not find that message. Please use its link, or its ID with the `channel` it is in.",
-	"reactionRolesInvalidEmoji": "{{REDCROSS}} That is not a valid emoji."
+	"reactionRolesInvalidEmoji": "{{REDCROSS}} That is not a valid emoji.",
+	"reactionRolesDuplicated": "{{REDCROSS}} That reaction already gives a role there. Remove it first to change its role.",
+	"reactionRolesMissingPermissions": "{{REDCROSS}} You and I both need the View Channel permission in {{channel}}."
 }

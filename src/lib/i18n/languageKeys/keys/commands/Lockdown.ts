@@ -43,6 +43,7 @@ export const GuildUnlocked = FT<{ role: string }>('commands/lockdown:guildUnlock
 export const GuildAlreadyLocked = FT<{ role: string }>('commands/lockdown:guildAlreadyLocked');
 export const GuildNotLocked = FT<{ role: string }>('commands/lockdown:guildNotLocked');
 export const GuildNote = FT<{ role: string }>('commands/lockdown:guildNote');
+export const GuildOtherRoles = FT<{ roles: string[] }>('commands/lockdown:guildOtherRoles');
 export const GuildEveryone = FT<{ role: string }>('commands/lockdown:guildEveryone');
 export const GuildUnmanageable = FT<{ role: string }>('commands/lockdown:guildUnmanageable');
 export const GuildRoleTooHigh = T('commands/lockdown:guildRoleTooHigh');

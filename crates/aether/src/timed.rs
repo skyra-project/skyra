@@ -104,6 +104,7 @@ async fn run_due<T, K, R, F>(
 		let limit = BATCH + i64::try_from(running.len()).unwrap_or(0);
 		match read(Arc::clone(&bot), limit).await {
 			Ok(due) => {
+				let known = running.len();
 				for item in due {
 					let key = key(&item);
 					if running.insert(key.clone()) {
@@ -113,6 +114,10 @@ async fn run_due<T, K, R, F>(
 							key
 						});
 					}
+				}
+				// There may be more, such as those of guilds that Skyra left.
+				if running.len() - known >= BATCH as usize {
+					tick.reset_after(StdDuration::from_millis(100));
 				}
 			}
 			Err(error) => tracing::error!(%error, "{problem}"),

@@ -18,6 +18,6 @@ mod store;
 
 pub use guild::Guild;
 pub use member::{Member, Members};
-pub use message::{Attachment, Author, Message, Messages};
+pub use message::{Attachment, Author, Message, Messages, Origin};
 pub use models::{Channel, Emoji, GuildMeta, Role, VoiceState, VoiceStates};
 pub use store::{Before, Retention, Store};

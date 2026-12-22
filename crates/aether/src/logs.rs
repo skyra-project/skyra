@@ -10,7 +10,7 @@ use std::{
 };
 
 use aether_db::{CaseKind, GuildSettings, settings::List};
-use aether_store::{Before, Channel, Emoji, Guild, GuildMeta, Message, Role};
+use aether_store::{Before, Channel, Emoji, Guild, GuildMeta, Message, Origin, Role};
 use parking_lot::Mutex;
 use time::OffsetDateTime;
 use twilight_gateway::Event;
@@ -417,19 +417,22 @@ impl Scene<'_> {
 		}
 	}
 
-	/// Whether a channel, or the one it is in, is in one of the lists.
-	fn is_ignored(self, channel: ChannelId, lists: &[&List<ChannelId>]) -> bool {
-		if lists.iter().all(|list| list.is_empty()) {
-			return false;
-		}
-		let parent = self.read(|guild| guild.channels.get(&channel)?.parent_id);
-		let is_in =
-			|list: &&List<ChannelId>| list.contains(&channel) || parent.is_some_and(|parent| list.contains(&parent));
-		lists.iter().any(is_in)
-	}
-
-	fn is_nsfw(self, channel: ChannelId) -> bool {
-		self.read(|guild| Some(guild.permission_channel(channel)?.nsfw)).unwrap_or_default()
+	/// Where something may be logged that happened in a channel, or `None` for
+	/// nowhere. That is also the answer when she does not know the channel, as it
+	/// may be a thread of an ignored one. Its message may still know.
+	fn origin(self, channel: ChannelId, message: Option<&Message>, lists: &[&List<ChannelId>]) -> Option<Origin> {
+		let origin = self.read(|guild| {
+			guild.origin(channel).or_else(|| {
+				let origin = message?.origin?;
+				// The rules of the parent may have changed since.
+				let parent = origin.parent_id.and_then(|parent| guild.channels.get(&parent));
+				Some(Origin { nsfw: origin.nsfw || parent.is_some_and(|parent| parent.nsfw), ..origin })
+			})
+		})?;
+		let is_in = |list: &&List<ChannelId>| {
+			list.contains(&channel) || origin.parent_id.is_some_and(|parent| list.contains(&parent))
+		};
+		(!lists.iter().any(is_in)).then_some(origin)
 	}
 
 	fn read<T>(self, read: impl FnOnce(&Guild) -> Option<T>) -> Option<T> {
@@ -476,7 +479,14 @@ impl Scene<'_> {
 			return;
 		}
 		let lists = [&self.settings.channels_ignore_voice_activity, &self.settings.channels_ignore_all];
-		if before.into_iter().chain(after).all(|channel| self.is_ignored(channel, &lists)) {
+		let is_ignored = |channel: ChannelId| {
+			let parent = self.read(|guild| guild.channels.get(&channel)?.parent_id);
+			let is_in = |list: &&List<ChannelId>| {
+				list.contains(&channel) || parent.is_some_and(|parent| list.contains(&parent))
+			};
+			lists.iter().any(is_in)
+		};
+		if before.into_iter().chain(after).all(is_ignored) {
 			return;
 		}
 		let name = event.member.as_ref().map_or("Unknown user", |member| &member.user.name);
@@ -496,10 +506,11 @@ impl Scene<'_> {
 			&settings.channels_ignore_message_delete,
 			&settings.channels_ignore_all,
 		];
-		if !is_wanted || self.is_ignored(channel, &lists) {
+		if !is_wanted {
 			return;
 		}
-		let log = if self.is_nsfw(channel) {
+		let Some(origin) = self.origin(channel, message, &lists) else { return };
+		let log = if origin.nsfw {
 			settings.channels_logs_message_delete_nsfw
 		} else {
 			settings.channels_logs_message_delete
@@ -524,10 +535,8 @@ impl Scene<'_> {
 		}
 		let lists =
 			[&settings.messages_ignore_channels, &settings.channels_ignore_message_edit, &settings.channels_ignore_all];
-		if self.is_ignored(event.channel_id, &lists) {
-			return;
-		}
-		let log = if self.is_nsfw(event.channel_id) {
+		let Some(origin) = self.origin(event.channel_id, before, &lists) else { return };
+		let log = if origin.nsfw {
 			settings.channels_logs_message_update_nsfw
 		} else {
 			settings.channels_logs_message_update
@@ -545,7 +554,7 @@ impl Scene<'_> {
 			&settings.channels_ignore_all,
 		];
 		let Some(log) = settings.channels_logs_prune else { return };
-		if self.is_ignored(event.channel_id, &lists) {
+		if self.origin(event.channel_id, kept.first().map(|(_, message)| message), &lists).is_none() {
 			return;
 		}
 		let mut ids = event.ids.clone();
@@ -578,7 +587,7 @@ impl Scene<'_> {
 		if event.attachments.is_empty()
 			|| event.author.bot
 			|| event.webhook_id.is_some()
-			|| self.is_ignored(event.channel_id, &[&self.settings.channels_ignore_all])
+			|| self.origin(event.channel_id, None, &[&self.settings.channels_ignore_all]).is_none()
 		{
 			return;
 		}
@@ -641,7 +650,7 @@ impl Scene<'_> {
 			[&settings.messages_ignore_channels, &settings.channels_ignore_reaction_add, &settings.channels_ignore_all];
 		if member.user.bot
 			|| settings.selfmod_reactions_allowed.iter().any(|allowed| **allowed == *key)
-			|| self.is_ignored(event.channel_id, &lists)
+			|| self.origin(event.channel_id, None, &lists).is_none()
 		{
 			return;
 		}

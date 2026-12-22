@@ -186,8 +186,9 @@ impl Store {
 
 			Event::MessageCreate(event) => {
 				self.write(event.guild_id?, |guild| {
+					let origin = guild.origin(event.channel_id);
 					if let Some(messages) = &mut guild.messages {
-						messages.insert(event.id, (&event.message).into());
+						messages.insert(event.id, Message { origin, ..(&event.message).into() });
 					}
 				});
 				None

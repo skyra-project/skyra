@@ -33,6 +33,13 @@ pub struct Attachment {
 	pub width: Option<u64>,
 }
 
+/// What decides where something in a channel may be logged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Origin {
+	pub nsfw: bool,
+	pub parent_id: Option<Id<ChannelMarker>>,
+}
+
 /// What the message logs show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
@@ -44,6 +51,8 @@ pub struct Message {
 	/// The first description or field value of the embeds, shown when the
 	/// message has no content.
 	pub embed_text: Option<Box<str>>,
+	/// Kept with the message, because a thread is forgotten when it is archived.
+	pub origin: Option<Origin>,
 	pub webhook: bool,
 }
 
@@ -80,6 +89,7 @@ impl From<&ModelMessage> for Message {
 				.filter_map(|embed| embed.image.as_ref().map(|image| image.url.as_str().into()))
 				.collect(),
 			embed_text: embed_text.map(Into::into),
+			origin: None,
 			webhook: message.webhook_id.is_some(),
 		}
 	}
@@ -111,7 +121,10 @@ impl Messages {
 
 	/// An edit of a message that is not kept is not added: it may be years old.
 	pub(crate) fn edit(&mut self, id: Id<MessageMarker>, message: impl FnOnce() -> Message) -> Option<Message> {
-		self.0.get_mut(&id).map(|previous| std::mem::replace(previous, message()))
+		self.0.get_mut(&id).map(|previous| {
+			let next = Message { origin: previous.origin, ..message() };
+			std::mem::replace(previous, next)
+		})
 	}
 
 	pub(crate) fn remove(&mut self, id: Id<MessageMarker>) -> Option<Message> {

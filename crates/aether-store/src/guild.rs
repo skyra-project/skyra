@@ -12,7 +12,8 @@ use twilight_model::{
 };
 
 use crate::{
-	Before, Channel, Emoji, GuildMeta, Member, Members, Messages, Retention, Role, VoiceStates, models::role_order,
+	Before, Channel, Emoji, GuildMeta, Member, Members, Messages, Origin, Retention, Role, VoiceStates,
+	models::role_order,
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -113,6 +114,12 @@ impl Guild {
 	pub fn permission_channel(&self, id: Id<ChannelMarker>) -> Option<&Channel> {
 		let channel = self.channels.get(&id)?;
 		if channel.kind.is_thread() { self.channels.get(&channel.parent_id?) } else { Some(channel) }
+	}
+
+	/// `None` when the channel is not kept, such as an archived thread.
+	pub fn origin(&self, id: Id<ChannelMarker>) -> Option<Origin> {
+		let nsfw = self.permission_channel(id)?.nsfw;
+		Some(Origin { nsfw, parent_id: self.channels.get(&id)?.parent_id })
 	}
 
 	pub fn highest_role(&self, roles: &[Id<RoleMarker>]) -> Option<(Id<RoleMarker>, &Role)> {

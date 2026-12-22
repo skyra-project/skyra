@@ -1,6 +1,6 @@
 {
 	"discordAbortError": "Er is een kleine netwerkfout opgetreden bij het versturen van Discord, voer deze opdracht alstublieft opnieuw uit!",
-	"fetchBansFail": "Mislukt om ban's op te halen. Heb ik de **{{ADMINISTRATOR, permissions}}** permissie?",
+	"fetchBansFail": "Mislukt om ban's op te halen. Heb ik de **{{Administrator, permissions}}** permissie?",
 	"helpTitles": {
 		"aliases": "🖇️ ・**Aliases**",
 		"usages": "📝 ľ**Command Gebruik**",

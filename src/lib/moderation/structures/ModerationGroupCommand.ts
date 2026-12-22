@@ -1,7 +1,7 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { ModerationCommand } from '#lib/moderation/structures/ModerationCommand';
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
-import { T, type GuildMessage } from '#lib/types';
+import { PermissionLevels, T, type GuildMessage } from '#lib/types';
 import { seconds } from '#utils/common';
 import { assertMemberPermissions } from '#utils/moderation-utilities';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type ChatInputCommand } from '@sapphire/framework';
@@ -23,6 +23,7 @@ export abstract class ModerationGroupCommand extends SkyraCommand {
 			description: T(`${options.key}Description`),
 			detailedDescription: LanguageKeys.Commands.Shared.SlashOnlyDetailedDescription,
 			hidden: true,
+			permissionLevel: PermissionLevels.Moderator,
 			runIn: [CommandOptionsRunTypeEnum.GuildAny],
 			...options
 		});

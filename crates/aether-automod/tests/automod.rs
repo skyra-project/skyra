@@ -141,6 +141,7 @@ fn links() {
 	for content in blocked {
 		assert_eq!(flagged(&settings, content), [Filter::Links], "{content}");
 	}
+	assert_eq!(flagged(&settings, &"[a](<https://allowed.com>) ".repeat(60)), [Filter::Links]);
 }
 
 #[test]

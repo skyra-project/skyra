@@ -59,9 +59,11 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 			.unwrap_or_default();
 		(host.to_ascii_lowercase(), path.to_owned())
 	});
-	let linked = links::find(content)
-		.into_iter()
-		.flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path.clone())));
+	let Some(links) = links::find(content) else {
+		// One of them may be an invite.
+		return vec![Invite { code: "".into(), official: false }];
+	};
+	let linked = links.into_iter().flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path.clone())));
 
 	let mut invites = Vec::new();
 	for invite in plain.chain(linked).flat_map(|(host, path)| read(&host, &path)) {

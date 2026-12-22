@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
 	sync::{Mutex as AsyncMutex, Notify},
-	time::{Instant, sleep, timeout},
+	time::{Instant, sleep, sleep_until, timeout},
 };
 use twilight_model::{
 	channel::message::{AllowedMentions, MentionType},
@@ -67,7 +67,32 @@ pub struct TwitchConfig {
 }
 
 /// Where, about whom, and what.
-type Post = (Id<ChannelMarker>, String, StreamEvent);
+type Channel = (Id<ChannelMarker>, String);
+
+/// The posts about a streamer in a channel.
+#[derive(Debug, Default)]
+struct Posts {
+	started_at: Option<Instant>,
+	ended_at: Option<Instant>,
+	last: Option<StreamEvent>,
+}
+
+impl Posts {
+	fn at(&mut self, event: StreamEvent) -> &mut Option<Instant> {
+		match event {
+			StreamEvent::Started => &mut self.started_at,
+			StreamEvent::Ended => &mut self.ended_at,
+		}
+	}
+}
+
+/// Whether to post about an event.
+enum Turn {
+	Now,
+	/// There was such a post, but the latest one says the opposite.
+	At(Instant),
+	Never,
+}
 
 pub struct Twitch {
 	config: TwitchConfig,
@@ -80,7 +105,9 @@ pub struct Twitch {
 	/// The messages that arrived lately. Twitch may send one twice.
 	seen: Mutex<HashMap<String, Instant>>,
 	/// The posts of the last minutes.
-	posted: Mutex<HashMap<Post, Instant>>,
+	posted: Mutex<HashMap<Channel, Posts>>,
+	/// When the latest event of each streamer arrived.
+	latest: Mutex<HashMap<String, Instant>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -176,6 +203,44 @@ impl Twitch {
 			outdated: Notify::new(),
 			seen: Mutex::default(),
 			posted: Mutex::default(),
+			latest: Mutex::default(),
+		}
+	}
+
+	/// Takes the turn to post, so that a stream that keeps dropping does not
+	/// flood a channel.
+	fn take_turn(&self, channel: Channel, event: StreamEvent) -> Turn {
+		let mut posted = self.posted.lock();
+		posted.retain(|_, posts| posts.started_at.into_iter().chain(posts.ended_at).any(|at| at.elapsed() < 2 * QUIET));
+		let posts = posted.entry(channel).or_default();
+		match *posts.at(event) {
+			Some(at) if at.elapsed() < QUIET => {
+				if posts.last == Some(event) {
+					Turn::Never
+				} else {
+					Turn::At(at + QUIET)
+				}
+			}
+			_ => {
+				*posts.at(event) = Some(Instant::now());
+				posts.last = Some(event);
+				Turn::Now
+			}
+		}
+	}
+
+	fn is_latest(&self, streamer: &MessageEvent, arrived_at: Instant) -> bool {
+		self.latest.lock().get(&streamer.broadcaster_user_id) == Some(&arrived_at)
+	}
+
+	/// Gives the turn back when nothing was posted.
+	fn return_turn(&self, channel: &Channel, event: StreamEvent) {
+		if let Some(posts) = self.posted.lock().get_mut(channel) {
+			*posts.at(event) = None;
+			if posts.last == Some(event) {
+				let opposite = event.opposite();
+				posts.last = posts.at(opposite).map(|_| opposite);
+			}
 		}
 	}
 
@@ -424,12 +489,13 @@ async fn receive(State(bot): State<Arc<Bot>>, headers: HeaderMap, body: Bytes) -
 			let is_new = is_new(&twitch.seen, id.to_owned(), StdDuration::from_secs(25 * 60));
 			let event = StreamEvent::from_name(&message.subscription.kind);
 			if let (true, Some(event), Some(streamer)) = (is_new, event, message.event) {
+				let arrived_at = Instant::now();
+				let mut latest = twitch.latest.lock();
+				latest.retain(|_, at| at.elapsed() < 2 * QUIET);
+				latest.insert(streamer.broadcaster_user_id.clone(), arrived_at);
+				drop(latest);
 				let bot = Arc::clone(&bot);
-				bot.tasks.clone().spawn(async move {
-					if let Err(error) = bot.announce_stream(event, &streamer).await {
-						tracing::error!(error = format!("{error:#}"), "could not post about a stream");
-					}
-				});
+				tokio::spawn(async move { bot.stream_changed(event, streamer, arrived_at).await });
 			}
 		}
 		_ => {}
@@ -438,36 +504,85 @@ async fn receive(State(bot): State<Arc<Bot>>, headers: HeaderMap, body: Bytes) -
 }
 
 impl Bot {
-	async fn announce_stream(&self, event: StreamEvent, streamer: &MessageEvent) -> anyhow::Result<()> {
-		let Some(twitch) = &self.twitch else { return Ok(()) };
-		let now = OffsetDateTime::now_utc();
+	/// Posts about an event, and again later where it could not yet, unless the
+	/// stream changed since.
+	async fn stream_changed(self: Arc<Self>, event: StreamEvent, streamer: MessageEvent, arrived_at: Instant) {
+		let Some(twitch) = &self.twitch else { return };
+		let time = OffsetDateTime::now_utc();
+		let streamer = Arc::new(streamer);
+		loop {
+			let (bot, streamer_of_post) = (Arc::clone(&self), Arc::clone(&streamer));
+			// A stopping process waits for a post, but not for the next one.
+			let post =
+				self.tasks.spawn(async move { bot.announce_stream(event, &streamer_of_post, time, arrived_at).await });
+			match post.await {
+				Ok(Ok(Some(next))) => sleep_until(next).await,
+				Ok(Ok(None)) => return,
+				Ok(Err(error)) => {
+					tracing::error!(error = format!("{error:#}"), "could not post about a stream");
+					return;
+				}
+				Err(_) => return,
+			}
+			if !twitch.is_latest(&streamer, arrived_at) || self.tasks.is_closed() {
+				return;
+			}
+		}
+	}
+
+	/// Returns when to try again, if a channel has to wait.
+	async fn announce_stream(
+		&self,
+		event: StreamEvent,
+		streamer: &MessageEvent,
+		time: OffsetDateTime,
+		arrived_at: Instant,
+	) -> anyhow::Result<Option<Instant>> {
+		let Some(twitch) = &self.twitch else { return Ok(None) };
 		let notifications = self.database.stream_notifications(&streamer.broadcaster_user_id, event).await?;
+		let mut next = None::<Instant>;
 		let is_due = |notification: &StreamNotification| {
-			let key = (notification.channel_id, notification.streamer.clone(), event);
-			self.store.read(notification.guild_id, |_| ()).is_some() && is_new(&twitch.posted, key, QUIET)
+			if self.store.read(notification.guild_id, |_| ()).is_none() {
+				return false;
+			}
+			match twitch.take_turn((notification.channel_id, notification.streamer.clone()), event) {
+				Turn::Now => true,
+				Turn::At(at) => {
+					next = Some(next.map_or(at, |next| next.max(at)));
+					false
+				}
+				Turn::Never => false,
+			}
 		};
 		let notifications = notifications.into_iter().filter(is_due).collect::<Vec<_>>();
 		if notifications.is_empty() {
-			return Ok(());
+			return Ok(next);
 		}
 		let stream = if event == StreamEvent::Started { self.started_stream(twitch, streamer).await } else { None };
+		// It may have ended while Skyra asked for its details.
+		if event == StreamEvent::Started && !twitch.is_latest(streamer, arrived_at) {
+			for notification in notifications {
+				twitch.return_turn(&(notification.channel_id, notification.streamer), event);
+			}
+			return Ok(None);
+		}
 		let MessageEvent { broadcaster_user_login: login, broadcaster_user_name: name, .. } = streamer;
-		for StreamNotification { guild_id: guild, channel_id: channel, message, .. } in notifications {
+		for StreamNotification { guild_id: guild, channel_id: channel, message, streamer, .. } in notifications {
 			let mentions = Mentions::of(message.as_deref().unwrap_or_default()).into();
 			let text = match event {
 				StreamEvent::Started => render::started(message.as_deref(), name, login, stream.as_ref()),
-				StreamEvent::Ended => render::ended(message.as_deref(), name, now),
+				StreamEvent::Ended => render::ended(message.as_deref(), name, time),
 			};
 			let request = self.http.create_message(channel).content(&text).allowed_mentions(Some(&mentions));
-			match request.await {
-				Ok(_) => {}
-				Err(error) if error_code(&error) == Some(10_003) => {
-					self.remove_streams(twitch, guild, Some(channel), None, None).await?;
-				}
-				Err(error) => tracing::warn!(%guild, %error, "could not post about a stream"),
+			let Err(error) = request.await else { continue };
+			twitch.return_turn(&(channel, streamer), event);
+			if error_code(&error) == Some(10_003) {
+				self.remove_streams(twitch, guild, Some(channel), None, None).await?;
+			} else {
+				tracing::warn!(%guild, %error, "could not post about a stream");
 			}
 		}
-		Ok(())
+		Ok(next)
 	}
 
 	/// Twitch often tells about a stream before it can be looked up.

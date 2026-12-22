@@ -22,6 +22,13 @@ impl StreamEvent {
 		}
 	}
 
+	pub fn opposite(self) -> Self {
+		match self {
+			Self::Started => Self::Ended,
+			Self::Ended => Self::Started,
+		}
+	}
+
 	pub fn from_name(name: &str) -> Option<Self> {
 		[Self::Started, Self::Ended].into_iter().find(|event| event.name() == name)
 	}

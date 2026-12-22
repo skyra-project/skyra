@@ -3,6 +3,10 @@ import { cleanContent, findLinks } from '#utils/Links/MessageLinks';
 /** Discord also reads invites without a protocol. */
 const InviteRegExp = /(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)(?::\d*)?(?=[/\\]([^\s<]*))/gi;
 
+/** An invite as it is written, where the code ends at the first character that it cannot have. */
+const WrittenInviteRegExp =
+	/(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com(?=\/invite\/[\w-]{2}))(?=(?:\/invite)?\/([\w-]{2,}))/gi;
+
 const InviteHostRegExp = /(?:^|\.)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)$/;
 
 const DotsRegExp = /(?:\.|%2e){2}/i;
@@ -33,30 +37,34 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 
 	let segments = 0;
 	const invites = new Map<string, MessageInvite>();
-	const add = (host: string, path: string) => {
+	const add = (domain: string, names: readonly string[]) => {
+		const invite = readInvite(domain, names);
+		if (invite === null) return;
+
+		// Markdown may also end the link before an underscore in the middle.
+		const [code] = invite.code.split('_', 1);
+		const shorter = invite.official && code.length >= 2 ? [createOfficialInvite(code)] : [];
+		for (const entry of [invite, ...shorter]) {
+			if (!entry.official || !ignoredCodes.includes(entry.code)) invites.set(entry.url, entry);
+		}
+	};
+
+	const addPath = (host: string, path: string) => {
 		const domain = InviteHostRegExp.exec(host)?.[1];
 		if (domain === undefined || segments > MaximumSegments) return;
 
 		const parts = path.split(/[?#]/, 1)[0].split(/[/\\]/);
 		const hasDots = DotsRegExp.test(path);
 		if (hasDots) segments += parts.length;
-		for (const names of readPaths(parts, hasDots)) {
-			const invite = readInvite(domain, names);
-			if (invite === null) continue;
-
-			// Markdown may also end the link before an underscore in the middle.
-			const [code] = invite.code.split('_', 1);
-			const shorter = invite.official && code.length >= 2 ? [createOfficialInvite(code)] : [];
-			for (const entry of [invite, ...shorter]) {
-				if (!entry.official || !ignoredCodes.includes(entry.code)) invites.set(entry.url, entry);
-			}
-		}
+		for (const names of readPaths(parts, hasDots)) add(domain, names);
 	};
 
-	for (const match of cleanContent(content).matchAll(InviteRegExp)) add(match[1].toLowerCase(), `/${match[2]}`);
+	for (const match of cleanContent(content).matchAll(InviteRegExp)) addPath(match[1].toLowerCase(), `/${match[2]}`);
 	for (const { destinations, path } of links) {
-		for (const host of destinations) add(host, path);
+		for (const host of destinations) addPath(host, path);
 	}
+
+	for (const [, domain, code] of content.matchAll(WrittenInviteRegExp)) add(domain.toLowerCase(), ['invite', code]);
 
 	return segments > MaximumSegments ? null : [...invites.values()];
 }

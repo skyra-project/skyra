@@ -35,7 +35,7 @@ function cutText(text: string): string {
 
 	// The end of an ID or a value can be missing, and then the rest of it would not be recognized:
 	const cut = text.slice(0, MaximumLength).replace(/\d{1,20}$/, '');
-	const index = cut.search(/"|=\(|Failing row contains \(/);
+	const index = cut.search(/"|=\(|Failing row contains \(|Invalid regular expression: \//);
 	return index === -1 ? cut : `${cut.slice(0, index)}<value>`;
 }
 
@@ -57,7 +57,10 @@ function cleanMessage(text: string): string {
 	const match = DatabaseErrorRegExp.exec(text)?.[0] ?? '';
 	const start = match.includes('=(') ? '' : match;
 	const cleaned = start + cleanQuotesAndDetails(text.slice(start.length));
-	return cleaned.replace(/Failing row contains \((?:[^]*\)|[^]*)/, 'Failing row contains (<value>)');
+	// The word filter of a server is a regular expression, and only the reason at the end does not come from it:
+	return cleaned
+		.replace(/Failing row contains \((?:[^]*\)|[^]*)/, 'Failing row contains (<value>)')
+		.replace(/Invalid regular expression: \/(?:[^]*\/[a-z]*(?=: [\w ]+$)|[^]*)/, 'Invalid regular expression: <value>');
 }
 
 function cleanQuotesAndDetails(text: string): string {

@@ -46,6 +46,10 @@ describe('RegexCreator', () => {
 			expect(processGroup('a-b')).toStrictEqual('[a-b]');
 		});
 
+		test('GIVEN a reversed range THEN returns it in order', () => {
+			expect(processGroup('b-a')).toStrictEqual('[a-b]');
+		});
+
 		test('GIVEN -b THEN returns [\\-b]', () => {
 			expect(processGroup('-b')).toStrictEqual('[\\-b]');
 		});

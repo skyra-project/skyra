@@ -29,15 +29,24 @@ if (envIsDefined('SENTRY_URL')) {
 		]
 	});
 
+	// Sentry can throw while it reads an error, which would hide that error and stop the bot:
+	const capture = (...args: Parameters<typeof Sentry.captureException>) => {
+		try {
+			Sentry.captureException(...args);
+		} catch (error) {
+			container.logger.error('Could not send an error to Sentry:', error);
+		}
+	};
+
 	process.on('uncaughtException', (error) => {
-		Sentry.captureException(error, { captureContext: { level: 'fatal' }, mechanism: { handled: false, type: 'onuncaughtexception' } });
 		container.logger.fatal('Uncaught exception:', error);
+		capture(error, { captureContext: { level: 'fatal' }, mechanism: { handled: false, type: 'onuncaughtexception' } });
 		void Sentry.close(2000).finally(() => process.exit(1));
 	});
 
 	process.on('unhandledRejection', (error) => {
-		Sentry.captureException(error, { mechanism: { handled: false, type: 'onunhandledrejection' } });
 		container.logger.fatal('Unhandled rejection:', error);
+		capture(error, { mechanism: { handled: false, type: 'onunhandledrejection' } });
 	});
 }
 

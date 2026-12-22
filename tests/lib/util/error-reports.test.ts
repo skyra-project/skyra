@@ -41,6 +41,11 @@ describe('error-reports', () => {
 			['PostgresError { code: "typed", message: "text" }', 'PostgresError { code: <value> }'],
 			['Failing row contains (1, first (x) second, null).', 'Failing row contains (<value>).'],
 			['Failing row contains (1, cut before the end', 'Failing row contains (<value>)'],
+			[
+				'Invalid regular expression: /(?:t+\\W*y+|[z-a]+)/gi: Range out of order in character class',
+				'Invalid regular expression: <value>: Range out of order in character class'
+			],
+			['Invalid regular expression: /cut before the end', 'Invalid regular expression: <value>'],
 			['Unknown member 266624760782258186', 'Unknown member <id>'],
 			["Cannot read properties of undefined (reading 'roles')", "Cannot read properties of undefined (reading 'roles')"]
 		])('GIVEN %j THEN returns %j', (input, expected) => {

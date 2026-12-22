@@ -86,8 +86,10 @@ export function processGroup(group: string) {
 						'\\-'
 					: // else optimize to a-
 						`${processLetter(match[1])}\\-`
-				: // otherwise a-b
-					`${processLetter(match[1])}-${processLetter(match[2])}`,
+				: // otherwise a-b, as RegExp throws if the range is reversed
+					match[1] < match[2]
+					? `${processLetter(match[1])}-${processLetter(match[2])}`
+					: `${processLetter(match[2])}-${processLetter(match[1])}`,
 		outMatch: (match) => [...match].map(processLetter).join('')
 	});
 

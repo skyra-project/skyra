@@ -243,20 +243,20 @@ pub fn parse_duration(key: &'static Key, text: &str) -> Result<Value> {
 	Ok(i64::try_from(duration.whole_milliseconds())?.into())
 }
 
-/// Finds a channel or role by its mention, ID or name.
+/// Finds a channel or role by its mention, ID or name, unless several have it.
 fn find_id<'a>(entries: impl Iterator<Item = (Id<GenericMarker>, &'a str)>, text: &str) -> Option<Value> {
 	let id = text.trim_matches(|c| "<#@&>".contains(c)).parse::<Id<GenericMarker>>().ok();
 	let name = text.trim_start_matches(['#', '@']);
-	let mut named = None;
+	let mut named = Vec::new();
 	for (entry, entry_name) in entries {
 		if Some(entry) == id {
 			return Some(json!(entry));
 		}
 		if entry_name.eq_ignore_ascii_case(name) {
-			named.get_or_insert(entry);
+			named.push(entry);
 		}
 	}
-	named.map(|id| json!(id))
+	if let [id] = *named { Some(json!(id)) } else { None }
 }
 
 /// Turns `<:name:id>` or an emoji of Unicode into what the settings have.

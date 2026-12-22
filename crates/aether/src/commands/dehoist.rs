@@ -19,6 +19,8 @@ use crate::{
 const REPORT: Duration = Duration::from_secs(10);
 /// How long Discord accepts an answer.
 const ANSWER: Duration = Duration::from_secs(890);
+/// How long the names that were read are good for.
+const FRESH: Duration = Duration::from_secs(10);
 /// The most members that Discord sends at once.
 const PAGE: u16 = 1000;
 
@@ -73,15 +75,25 @@ async fn dehoist(invocation: &mut Invocation) -> Result {
 	}
 
 	let reason = render::reason("Name moved down", &invocation.user);
-	let (mut renamed, mut failed, mut reported) = (0, 0, Instant::now());
-	for (name, id) in &hoisting {
+	let (mut renamed, mut failed, mut left, mut reported) = (0, 0, 0, Instant::now());
+	let (read_at, mut is_answered) = (Instant::now(), false);
+	for (index, (name, id)) in hoisting.iter().enumerate() {
 		// The process is stopping.
 		if bot.tasks.is_closed() {
-			failed = hoisting.len() - renamed;
+			left = hoisting.len() - index;
 			break;
 		}
+		let mut name = name.clone();
+		if read_at.elapsed() > FRESH {
+			// They may have another name by now, or be gone.
+			let member = bot.member(guild, *id).await.ok().flatten();
+			match member.and_then(|member| names::lower(names::shown(&member))) {
+				Some(current) => name = current,
+				None => continue,
+			}
+		}
 		bot.on_behalf(guild, AuditLogEventType::MemberUpdate, id.get(), invocation.user.id);
-		match bot.http.update_guild_member(guild, *id).nick(Some(name)).reason(&reason).await {
+		match bot.http.update_guild_member(guild, *id).nick(Some(&name)).reason(&reason).await {
 			Ok(_) => renamed += 1,
 			Err(error) => {
 				tracing::debug!(%guild, %error, "could not rename a member");
@@ -92,9 +104,14 @@ async fn dehoist(invocation: &mut Invocation) -> Result {
 			invocation.report(&render::dehoisting(renamed, hoisting.len())).await;
 			reported = Instant::now();
 		}
+		if !is_answered && started.elapsed() >= ANSWER {
+			is_answered = true;
+			invocation.answer(Answer::text(render::still_dehoisting(renamed, hoisting.len()))).await?;
+		}
 	}
-	if started.elapsed() > ANSWER {
+	if is_answered {
+		tracing::info!(%guild, renamed, failed, left, "renamed the members of a guild");
 		return Ok(());
 	}
-	invocation.answer(Answer::text(render::dehoisted(renamed, failed, above))).await
+	invocation.answer(Answer::text(render::dehoisted(renamed, failed, left, above))).await
 }

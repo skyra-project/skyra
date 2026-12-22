@@ -32,7 +32,10 @@ use twilight_model::{
 		command::{Command, CommandOptionChoice, CommandOptionChoiceValue, CommandType},
 		interaction::{Interaction, InteractionContextType, InteractionData, InteractionType},
 	},
-	channel::message::{AllowedMentions, Component, MessageFlags},
+	channel::{
+		ChannelType,
+		message::{AllowedMentions, Component, MessageFlags},
+	},
 	guild::Permissions,
 	http::interaction::{InteractionResponse, InteractionResponseData, InteractionResponseType},
 	id::{
@@ -139,6 +142,8 @@ pub struct Invocation {
 	reply: Reply,
 	/// Whether the answer changes a card, which cannot become plain text.
 	is_card: bool,
+	/// Whether the member still sees that the answer takes a moment.
+	is_deferred: bool,
 }
 
 /// What Skyra answers.
@@ -184,6 +189,11 @@ impl Invocation {
 			.bot
 			.store
 			.read(self.guild()?, |guild| guild.permissions_in(self.bot.me, &guild.me.as_ref()?.roles, channel));
+		// In these, nothing else works without it.
+		let kind =
+			self.bot.store.read(self.guild()?, |guild| guild.permission_channel(channel).map(|channel| channel.kind));
+		let has_voice = matches!(kind.flatten(), Some(ChannelType::GuildVoice | ChannelType::GuildStageVoice));
+		let needed = if has_voice { needed | Permissions::CONNECT } else { needed };
 		match needed - has.flatten().unwrap_or(needed) {
 			missing if missing.is_empty() => Ok(()),
 			missing => Err(Failure::Told(render::lacks(missing, channel))),
@@ -196,6 +206,7 @@ impl Invocation {
 		let data = InteractionResponseData { flags: Some(flags), ..InteractionResponseData::default() };
 		self.respond(InteractionResponseType::DeferredChannelMessageWithSource, Some(data)).await?;
 		self.reply = Reply::Deferred { public };
+		self.is_deferred = true;
 		Ok(())
 	}
 
@@ -217,6 +228,7 @@ impl Invocation {
 			if public && !answer.public {
 				// Only a new message can be for one person.
 				client.delete_response(&self.token).await?;
+				self.is_deferred = false;
 				self.reply = Reply::Done;
 				let request = client.create_followup(&self.token).flags(answer.flags());
 				match &answer.content {
@@ -232,6 +244,7 @@ impl Invocation {
 						request.flags(MessageFlags::IS_COMPONENTS_V2).components(Some(components)).await?
 					}
 				};
+				self.is_deferred = false;
 			}
 			return Ok(());
 		}
@@ -337,6 +350,7 @@ impl Bot {
 					.unwrap_or(Permissions::empty()),
 				reply: Reply::None,
 				is_card: false,
+				is_deferred: false,
 			};
 			let name = match &interaction.data {
 				Some(InteractionData::ApplicationCommand(data)) => data.name.clone(),
@@ -356,6 +370,10 @@ impl Bot {
 					render::unexpected()
 				}
 			};
+			// An answer that Discord refused leaves the member waiting.
+			if invocation.reply == Reply::Done && invocation.is_deferred {
+				invocation.reply = Reply::Deferred { public: false };
+			}
 			if invocation.reply != Reply::Done
 				&& let Err(Failure::Unexpected(error)) = invocation.answer(Answer::text(text)).await
 			{

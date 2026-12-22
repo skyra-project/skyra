@@ -95,16 +95,29 @@ pub fn dehoisting(done: usize, total: usize) -> String {
 	format!("I've renamed {done} of {}…", count(total, "member"))
 }
 
+/// The last thing to say when it takes longer than Discord accepts answers.
+pub fn still_dehoisting(done: usize, total: usize) -> String {
+	format!(
+		"{TICK} I've renamed {done} of {}, and I'm going on with the rest.\n-# Discord doesn't let me change this message any \
+		longer.",
+		count(total, "member")
+	)
+}
+
+/// `left` were not reached, because Skyra restarts.
 /// `above` have a name to change too, but Skyra or whoever used the command
 /// cannot change it.
-pub fn dehoisted(renamed: usize, failed: usize, above: usize) -> String {
-	let mut lines = vec![if renamed == 0 && failed == 0 {
+pub fn dehoisted(renamed: usize, failed: usize, left: usize, above: usize) -> String {
+	let mut lines = vec![if renamed + failed + left == 0 {
 		format!("{TICK} No member has a name that I can move down.")
 	} else {
 		format!("{TICK} Renamed {}.", count(renamed, "member"))
 	}];
 	if failed > 0 {
 		lines.push(format!("-# Discord didn't let me rename {failed} more."));
+	}
+	if left > 0 {
+		lines.push(format!("-# I'm restarting, so I didn't get to {left} more. Use the command again for them."));
 	}
 	if above > 0 {
 		lines.push(format!("-# I left out {}, whose roles aren't below both yours and mine.", count(above, "member")));

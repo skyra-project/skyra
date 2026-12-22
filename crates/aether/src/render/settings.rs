@@ -137,17 +137,22 @@ pub fn invalid(errors: &[InvalidValue]) -> String {
 	let lines = errors.iter().map(|InvalidValue { key, problem }| match problem {
 		Problem::TimeoutDuration { .. } => needs_duration(key.name),
 		Problem::Type { value: Value::String(text) } if key.kind == Kind::Emoji => refusal(
-			&format!("I don't know the emoji **{}**.", escape(&percent_decode_str(text).decode_utf8_lossy())),
+			&format!(
+				"I don't know the emoji **{}**.",
+				escape(&shorten(&percent_decode_str(text).decode_utf8_lossy(), 100))
+			),
 			"",
 		),
 		Problem::Type { value: Value::String(text) } => unknown_value(key, text),
 		Problem::WordRange { value } => refusal(
-			&format!("**{}** has a range I can't use.", escape(value)),
+			&format!("**{}** has a range I can't use.", escape(&shorten(value, 100))),
 			"Write the lower letter first, such as `[a-z]`. Emoji can't be in a range.",
 		),
-		problem => refusal(&format!("I can't change **{}**: {}.", key.name, escape(&problem.to_string())), ""),
+		problem => {
+			refusal(&format!("I can't change **{}**: {}.", key.name, escape(&shorten(&problem.to_string(), 200))), "")
+		}
 	});
-	lines.collect::<Vec<_>>().join("\n")
+	shorten(&lines.collect::<Vec<_>>().join("\n"), 2000)
 }
 
 pub fn already_set(key: &Key, value: &Value, is_list: bool) -> String {

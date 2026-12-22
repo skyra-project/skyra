@@ -92,7 +92,7 @@ pub fn definitions() -> [(&'static str, Command); 8] {
 		("Management", command("guild-info", "View information about this server.").build()),
 		(
 			"Management",
-			command("role-info", "View information about a role.")
+			guild_command("role-info", "View information about a role.", Permissions::BAN_MEMBERS)
 				.option(RoleBuilder::new("role", "The role to view. Defaults to your highest role."))
 				.build(),
 		),

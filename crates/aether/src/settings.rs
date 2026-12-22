@@ -96,11 +96,21 @@ impl Bot {
 		if !too_long.is_empty() {
 			return Err(ChangeError::Invalid(too_long));
 		}
+		// A long list takes a while, and events wait for the store.
+		let words = changes.iter().filter(|(key, _)| key.kind == Kind::Word);
+		let wrong_words =
+			words.filter_map(|(key, value)| check(key, &current[&key.property], value, check_word_entry).err());
+		let wrong_words = wrong_words.collect::<Vec<_>>();
 		let check = |guild: &Guild| {
 			let changes = changes.iter();
-			changes.filter_map(|(key, value)| check(guild, editor, key, &current[&key.property], value).err()).collect()
+			let changes = changes.filter(|(key, _)| key.kind != Kind::Word);
+			let check = |(key, value): &(&'static Key, Value)| {
+				check(key, &current[&key.property], value, |text| check_entry(guild, editor, key, text)).err()
+			};
+			changes.filter_map(check).collect()
 		};
 		let mut errors: Vec<InvalidValue> = self.store.read(id, check).ok_or(ChangeError::UnknownGuild)?;
+		errors.extend(wrong_words);
 		errors.extend(edit.change(changes).err().into_iter().flatten());
 		if errors.is_empty() { Ok(edit.save().await?) } else { Err(ChangeError::Invalid(errors)) }
 	}
@@ -139,11 +149,10 @@ pub fn is_channel_of(kind: Kind, channel: ChannelType) -> bool {
 /// about a channel or role that was deleted, and must not block other changes.
 /// A value of the wrong type is left to [`Key`].
 fn check(
-	guild: &Guild,
-	editor: Editor<'_>,
 	key: &'static Key,
 	current: &Value,
 	value: &Value,
+	check: impl Fn(&str) -> Result<(), Problem>,
 ) -> Result<(), InvalidValue> {
 	let (entries, known) = match (value, current) {
 		(Value::Array(entries), Value::Array(known)) => (&**entries, &**known),
@@ -151,9 +160,15 @@ fn check(
 	};
 	let known = known.iter().collect::<HashSet<_>>();
 	let mut added = entries.iter().filter(|entry| !known.contains(entry));
-	added
-		.try_for_each(|entry| entry.as_str().map_or(Ok(()), |text| check_entry(guild, editor, key, text)))
-		.map_err(|problem| InvalidValue { key, problem })
+	added.try_for_each(|entry| entry.as_str().map_or(Ok(()), &check)).map_err(|problem| InvalidValue { key, problem })
+}
+
+fn check_word_entry(text: &str) -> Result<(), Problem> {
+	match check_word(text) {
+		Ok(()) if text == text.trim().to_lowercase() => Ok(()),
+		Err(WordProblem::Range) => Err(Problem::WordRange { value: text.to_owned() }),
+		_ => Err(Problem::Type { value: text.into() }),
+	}
 }
 
 fn check_entry(guild: &Guild, editor: Editor<'_>, key: &'static Key, text: &str) -> Result<(), Problem> {
@@ -172,10 +187,6 @@ fn check_entry(guild: &Guild, editor: Editor<'_>, key: &'static Key, text: &str)
 			return refusal.map_or(Ok(()), |refusal| Err(Problem::Role { name: role.name.to_string(), refusal }));
 		}
 		Kind::Language => LANGUAGES.contains(&text),
-		Kind::Word => match check_word(text) {
-			Err(WordProblem::Range) => return Err(Problem::WordRange { value: text.to_owned() }),
-			result => result.is_ok() && text == text.trim().to_lowercase(),
-		},
 		Kind::Hostname => is_hostname(text),
 		Kind::InviteCode => {
 			(2..=100).contains(&text.len())

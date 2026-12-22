@@ -44,7 +44,7 @@ twilight-model           = "0.18.0"
 twilight-util            = { version = "0.18.0", features = ["builder", "permission-calculator", "snowflake"] }
 unicode-normalization    = "0.1.26"
 url                      = "2.5"
-word-match               = { git = "https://github.com/skyra-project/word-match", branch = "refactor/library-crate" }
+word-match               = { git = "https://github.com/skyra-project/word-match", branch = "feat/folded-mode" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

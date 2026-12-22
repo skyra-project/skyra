@@ -2,7 +2,7 @@ use std::{
 	collections::{BTreeSet, HashMap, VecDeque},
 	hash::{BuildHasher, RandomState},
 	ops::Range,
-	sync::Arc,
+	sync::{Arc, OnceLock},
 };
 
 use aether_db::{GuildSettings, settings::List};
@@ -21,6 +21,8 @@ use crate::{
 
 type GuildId = Id<GuildMarker>;
 type UserId = Id<UserMarker>;
+/// The first message that needs them compiles them, and the others wait for it.
+type LazyWords = Arc<OnceLock<Words>>;
 
 /// How many flagged messages a guild remembers, to not punish their edits again.
 const FLAGGED: usize = 256;
@@ -41,7 +43,7 @@ struct Guild {
 	/// The hashes of each channel's latest messages, newest first.
 	latest: HashMap<Id<ChannelMarker>, VecDeque<(Id<MessageMarker>, u64)>>,
 	flagged: BTreeSet<(Id<MessageMarker>, u8)>,
-	words: Option<(List<Box<str>>, Arc<Words>)>,
+	words: Option<(List<Box<str>>, LazyWords)>,
 }
 
 /// The points of a filter, with when each one expires.
@@ -223,22 +225,31 @@ impl Automod {
 		latest.iter().filter(|(_, other)| *other == hash).count() >= maximum
 	}
 
+	/// Frees what the settings of a guild no longer need.
+	pub fn settings_changed(&self, guild: GuildId, settings: &GuildSettings) {
+		if let Some(guild) = self.guilds.lock().get_mut(&guild) {
+			let is_used =
+				|list: &List<Box<str>>| settings.selfmod_filter_enabled && *list == settings.selfmod_filter_raw;
+			guild.words.take_if(|(list, _)| !is_used(list));
+		}
+	}
+
 	/// `None` when matching took too long.
 	fn find_words(&self, guild: GuildId, settings: &GuildSettings, message: &Message) -> Option<Vec<Range<usize>>> {
 		let list = &settings.selfmod_filter_raw;
 		let Some(text) = message.text().filter(|_| !list.is_empty()) else {
 			return Some(Vec::new());
 		};
-		let compiled = match self.guilds.lock().get(&guild).and_then(|guild| guild.words.as_ref()) {
-			Some((compiled, set)) if compiled == list => Some(Arc::clone(set)),
-			_ => None,
+		let set = {
+			let mut guilds = self.guilds.lock();
+			let words = &mut guilds.entry(guild).or_default().words;
+			match words {
+				Some((compiled, set)) if compiled == list => Arc::clone(set),
+				_ => Arc::clone(&words.insert((list.clone(), Arc::default())).1),
+			}
 		};
-		let set = compiled.unwrap_or_else(|| {
-			// It takes a while, so the other guilds must not wait for it.
-			let set = Arc::new(Words::compile(list.iter().map(|word| &**word)));
-			self.guilds.lock().entry(guild).or_default().words = Some((list.clone(), Arc::clone(&set)));
-			set
-		});
+		// It takes a while, so the other guilds must not wait for it.
+		let set = set.get_or_init(|| Words::compile(list.iter().map(|word| &**word)));
 		set.find(text).ok()
 	}
 

@@ -25,7 +25,7 @@ use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
 use tokio::{
 	sync::Semaphore,
-	time::{Instant, sleep_until},
+	time::{Instant, sleep_until, timeout},
 };
 use twilight_http::request::{AuditLogReason, channel::reaction::RequestReactionType};
 use twilight_model::{
@@ -69,6 +69,8 @@ const A_SECOND: u32 = 30;
 const SECOND: StdDuration = StdDuration::from_secs(1);
 /// How often Discord is asked about one invite, if it wants fewer requests.
 const TRIES: u32 = 5;
+/// How long the invites of one message take at most.
+const LONGEST_LOOKUP: StdDuration = StdDuration::from_secs(5 * 60);
 /// A message cannot wait for long.
 const INVITE_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 /// How many letters a message has at most to not be worth sending back.
@@ -315,7 +317,11 @@ impl Bot {
 		}
 		let mut infractions = report.infractions;
 		let invites = Automod::pending_invites(&settings, &view);
-		if self.has_blocked_invite(guild, &settings, &invites).await {
+		// A message that is deleted anyway must not wait for Discord for long.
+		let is_deleted = infractions.iter().any(|infraction| infraction.soft.contains(SoftAction::DELETE));
+		let longest = if is_deleted { SECOND } else { LONGEST_LOOKUP };
+		let is_blocked = timeout(longest, self.has_blocked_invite(guild, &settings, &invites)).await;
+		if is_blocked.unwrap_or(false) {
 			infractions.extend(self.automod.check_invites(guild, &settings, &view, now()));
 		}
 

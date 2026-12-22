@@ -126,6 +126,8 @@ async fn a_save_that_nobody_waits_for_still_finishes(pool: PgPool) {
 		edit.roles_public.add(Id::new(role));
 		_ = tokio::time::timeout(std::time::Duration::from_micros(role * 40), edit.save()).await;
 	}
+	// Waits for the last one.
+	drop(store.edit(GUILD).await.unwrap());
 	let settings = store.get(GUILD).await.unwrap();
 	assert_eq!(settings.roles_public.len(), 50);
 	assert_eq!(SettingsStore::new(Database::new(pool), |_, _| {}).get(GUILD).await.unwrap(), settings);

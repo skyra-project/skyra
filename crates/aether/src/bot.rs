@@ -120,6 +120,7 @@ impl Bot {
 			let settings = SettingsStore::new(database.clone(), move |guild, settings| {
 				if let Some(bot) = bot.upgrade() {
 					bot.store.set_retention(guild, retention(settings));
+					bot.automod.settings_changed(guild, settings);
 					bot.request_members(guild);
 				}
 			});

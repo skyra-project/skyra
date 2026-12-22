@@ -293,7 +293,7 @@ export async function unlockGuild(role: Role, data: LockdownGuildData, reason: s
 
 /**
  * Gives a role the permissions it had before the channel was locked. Permissions changed since then are left as they are.
- * @param data The data of the lockdown, or `null` to only reset Send Messages if Skyra has none.
+ * @param data The data of the lockdown, or `null` to only reset Send Messages, which must be confirmed first.
  * @returns Whether there was anything to give back.
  */
 export async function unlockChannel(channel: LockdownChannel, role: Role, me: GuildMember, data: LockdownChannelData | null, reason: string) {

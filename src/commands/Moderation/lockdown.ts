@@ -21,11 +21,12 @@ import {
 import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
-import { months, seconds } from '#utils/common';
-import { getCodeStyle, getLogPrefix, isGuildOwner } from '#utils/functions';
+import { minutes, months, seconds } from '#utils/common';
+import { getCodeStyle, getLogPrefix, isGuildOwner, promptConfirmation } from '#utils/functions';
 import { assertMemberPermissions } from '#utils/moderation-utilities';
 import { resolveTimeSpan } from '#utils/resolvers';
 import { getTag } from '#utils/util';
+import { ActionRowBuilder, ButtonBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
@@ -33,7 +34,9 @@ import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, createLocalizedChoice, type TFunction } from '@sapphire/plugin-i18next';
 import { isNullish } from '@sapphire/utilities';
 import {
+	ButtonStyle,
 	ChannelType,
+	ComponentType,
 	DiscordAPIError,
 	InteractionContextType,
 	MessageFlags,
@@ -102,7 +105,9 @@ export class UserCommand extends SkyraCommand {
 
 		const action = name ?? (this.#isLocked(channel, role) ? 'unlock' : 'lock');
 		if (action === 'unlock') {
-			const content = await this.#run(t, channel, role, () => this.#unlock(t, message.author, channel, role));
+			const content = await this.#runUnlock(t, message.author, channel, role, (content) =>
+				promptConfirmation(message, { content, allowedMentions: { parse: [] } })
+			);
 			return canSendMessages(message.channel) ? send(message, { content, allowedMentions: { parse: [] } }) : null;
 		}
 
@@ -130,10 +135,23 @@ export class UserCommand extends SkyraCommand {
 		else this.#assertGuildAccess(t, interaction, role);
 
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-		const content = await this.#run(t, channel, role, () =>
-			action === 'lock' ? this.#lock(t, user, channel, role, duration) : this.#unlock(t, user, channel, role)
+		const content =
+			action === 'lock'
+				? await this.#run(t, channel, role, () => this.#lock(t, user, channel, role, duration))
+				: await this.#runUnlock(t, user, channel, role, (content) => this.#confirm(t, interaction, content));
+		return interaction.editReply({ content, components: [] });
+	}
+
+	/** Asks a yes or no question in the reply. Not answering counts as a no. */
+	async #confirm(t: TFunction, interaction: SkyraCommand.ChatInputInteraction, content: string) {
+		const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+			new ButtonBuilder().setCustomId('unlock').setLabel(t(Root.ActionUnlock)).setStyle(ButtonStyle.Danger),
+			new ButtonBuilder().setCustomId('cancel').setLabel(t(Root.Cancel)).setStyle(ButtonStyle.Secondary)
 		);
-		return interaction.editReply({ content });
+		const response = await interaction.editReply({ content, components: [row] });
+		const button = await response.awaitMessageComponent({ componentType: ComponentType.Button, time: minutes(1) }).catch(() => null);
+		await button?.deferUpdate();
+		return button?.customId === 'unlock';
 	}
 
 	#resolveDuration(t: TFunction, parameter: string | null) {
@@ -161,8 +179,34 @@ export class UserCommand extends SkyraCommand {
 		if (role.position >= interaction.member.roles.highest.position) throw t(Root.GuildRoleTooHigh);
 	}
 
+	/**
+	 * Unlocks the target. A channel that is locked without Skyra knowing about it may be like that on purpose, or since
+	 * before lockdowns were stored, so that needs a confirmation.
+	 */
+	async #runUnlock(
+		t: TFunction,
+		user: User,
+		channel: LockdownChannel | LockdownThreadChannel | null,
+		role: Role,
+		confirm: (content: string) => Promise<boolean | null>
+	) {
+		// If somebody else unlocks it first, there will be no lockdown left when it is this one's turn:
+		const known = channel !== null && !channel.isThread() && findChannelLockdown(channel, role) !== null;
+		const content = await this.#run(t, channel, role, () => this.#unlock(t, user, channel, role, known ? 'ignore' : 'ask'));
+		if (content !== null) return content;
+
+		const context = { channel: channelMention(channel!.id), role: role.toString() };
+		if (!(await confirm(t(Root.ChannelUnlockConfirm, context)))) return t(Root.ChannelUnlockCancelled, context);
+		return (await this.#run(t, channel, role, () => this.#unlock(t, user, channel, role, 'reset')))!;
+	}
+
 	/** Runs an action, turning the errors from Discord into a message. */
-	async #run(t: TFunction, channel: LockdownChannel | LockdownThreadChannel | null, role: Role, action: () => Promise<string>) {
+	async #run<T extends string | null>(
+		t: TFunction,
+		channel: LockdownChannel | LockdownThreadChannel | null,
+		role: Role,
+		action: () => Promise<T>
+	): Promise<T | string> {
 		try {
 			return await runLockdownOperation(role.guild, channel ?? role, action);
 		} catch (error) {
@@ -184,9 +228,15 @@ export class UserCommand extends SkyraCommand {
 		return channel.isThread() ? this.#lockThread(t, user, channel, duration) : this.#lockChannel(t, user, channel, role, duration);
 	}
 
-	#unlock(t: TFunction, user: User, channel: LockdownChannel | LockdownThreadChannel | null, role: Role) {
+	#unlock(
+		t: TFunction,
+		user: User,
+		channel: LockdownChannel | LockdownThreadChannel | null,
+		role: Role,
+		unknown: UnknownLockdown
+	): Promise<string | null> {
 		if (!channel) return this.#unlockGuild(t, user, role);
-		return channel.isThread() ? this.#unlockThread(t, user, channel) : this.#unlockChannel(t, user, channel, role);
+		return channel.isThread() ? this.#unlockThread(t, user, channel) : this.#unlockChannel(t, user, channel, role, unknown);
 	}
 
 	async #lockGuild(t: TFunction, user: User, role: Role, duration: number | null) {
@@ -251,12 +301,16 @@ export class UserCommand extends SkyraCommand {
 		return lines.join('\n');
 	}
 
-	async #unlockChannel(t: TFunction, user: User, channel: LockdownChannel, role: Role) {
+	async #unlockChannel(t: TFunction, user: User, channel: LockdownChannel, role: Role, unknown: UnknownLockdown) {
 		const context = { channel: channelMention(channel.id), role: role.toString() };
 		const me = await channel.guild.members.fetchMe();
 		if (!this.#isManageable(channel)) return t(Root.ChannelUnmanageable, context);
 
 		const entry = findChannelLockdown(channel, role);
+		if (!entry && unknown !== 'reset') {
+			return unknown === 'ask' && this.#isLocked(channel, role) ? null : t(Root.ChannelNotLocked, context);
+		}
+
 		const unlocked = await unlockChannel(channel, role, me, entry?.data ?? null, t(Root.AuditLogUnlock, { user: getTag(user) }));
 		await deleteLockdown(entry);
 		return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
@@ -298,3 +352,6 @@ export class UserCommand extends SkyraCommand {
 		return time(seconds.fromMilliseconds(Date.now() + duration), TimestampStyles.ShortDateTime);
 	}
 }
+
+/** What to do with a channel that Skyra has no stored lockdown for. */
+type UnknownLockdown = 'ignore' | 'ask' | 'reset';

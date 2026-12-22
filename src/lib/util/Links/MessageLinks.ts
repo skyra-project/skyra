@@ -46,6 +46,12 @@ const SymbolRegExp = /(?=[^0-9A-Za-z._%\-\x80-\uFFFF])/;
 /** The characters that make a link invalid when they are in its host. */
 const ForbiddenRegExp = /[\0-\x20<>[\]^|\x7F]/; // eslint-disable-line no-control-regex
 
+/** What can follow a host when a symbol comes before it. After any other symbol, the host goes on. */
+const HostEndRegExp = /$|["'*`)\]>,;]|\|\||~~/y;
+
+/** The text before the last underscore that can end a link. */
+const ItalicEndRegExp = /^(.*)_(?![0-9A-Za-z])/s;
+
 /** An allowed entry that is only a host. */
 const HostEntryRegExp = /^(?:[^/\\?#@:]+|\[[^\]]*\])$/;
 
@@ -253,8 +259,13 @@ class LinkReader {
 
 		// Browsers accept other symbols in a subdomain, so the text after one may be the end of a longer host.
 		const others = text.slice(end, indexOrEnd(text, ForbiddenRegExp)).split(SymbolRegExp);
+		let position = end;
 		for (const other of others) {
-			if (other.length > 1) this.readHosts(other, false, hosts);
+			position += other.length;
+			HostEndRegExp.lastIndex = position;
+			// Otherwise, only an underscore can end the link before
+			const piece = HostEndRegExp.test(text) ? other : (ItalicEndRegExp.exec(other)?.[1] ?? '');
+			if (piece.length > 1) this.readHosts(piece, false, hosts);
 		}
 	}
 

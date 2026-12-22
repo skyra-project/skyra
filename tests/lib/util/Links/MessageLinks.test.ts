@@ -20,6 +20,7 @@ describe('MessageLinks', () => {
 		'https://media.discordapp.net/x.png',
 		'awww.so cute',
 		'//console.log(user.name)',
+		'`https://{window.location.host}/ws`',
 		'{"url":"https://allowed.com","name":"file.py"}',
 		'[a](https://allowed.com)[b.py](https://allowed.com)'
 	])('GIVEN %j THEN returns false', (content) => {

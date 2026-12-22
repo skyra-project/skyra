@@ -66,8 +66,16 @@ const UnavailableKeys = new Set<GuildDataKey>([
 	'prefix',
 	'reactionRoles',
 	'rolesUniqueRoleSets',
+	'selfmodAttachmentsHardAction',
+	'selfmodAttachmentsHardActionDuration',
+	'selfmodAttachmentsSoftAction',
+	'selfmodAttachmentsThresholdDuration',
+	'selfmodAttachmentsThresholdMaximum',
 	'stickyRoles'
 ]);
+
+/** The settings that no longer do anything. */
+const PrefixKeys = new Set<GuildDataKey>(['disableNaturalPrefix', 'prefix']);
 
 /** The settings that decide who can configure Skyra. */
 const AccessRoleKeys = new Set<GuildDataKey>(['rolesAdmin', 'rolesModerator']);
@@ -210,7 +218,7 @@ export class UserCommand extends SkyraSubcommand {
 
 	async #show(guild: Guild, t: TFunction, key: string) {
 		const schemaValue = getConfigurableGroups().getPathString(key.toLowerCase());
-		this.#assertKey(schemaValue, key);
+		if (schemaValue === null || (isSchemaKey(schemaValue) && PrefixKeys.has(schemaValue.property))) this.error(Root.ConfGetNoExt, { key });
 
 		const settings = await readSettings(guild);
 		const output = schemaValue.display(settings, t);

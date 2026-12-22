@@ -12,7 +12,8 @@ export function getMessageCommandRemovalDate(): string {
  * Gets what goes before a message command in examples. The mention itself can't be used, as code blocks show it as an ID.
  */
 export function getDisplayPrefix(): string {
-	return `@${container.client.user!.username} `;
+	// The API can be used before the client is ready:
+	return `@${container.client.user?.username ?? process.env.CLIENT_NAME} `;
 }
 
 /**

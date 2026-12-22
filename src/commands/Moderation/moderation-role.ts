@@ -12,8 +12,8 @@ const Root = LanguageKeys.Commands.Moderation;
 	// Same as `addrole` and `removerole`:
 	permissionLevel: PermissionLevels.Administrator,
 	entries: [
-		{ name: 'add', key: Root.ChatInputRoleAdd, command: 'addrole', requiredMemberPermissions: PermissionFlagsBits.ManageRoles },
-		{ name: 'remove', key: Root.ChatInputRoleRemove, command: 'removerole', requiredMemberPermissions: PermissionFlagsBits.ManageRoles }
+		{ name: 'add', key: Root.ChatInputRoleAdd, command: 'addrole' },
+		{ name: 'remove', key: Root.ChatInputRoleRemove, command: 'removerole' }
 	]
 })
 // Named `moderation-role` because `role` is an alias of the `roles` message command:

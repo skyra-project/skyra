@@ -16,10 +16,13 @@ use config::Config;
 use tokio::signal;
 use tracing_subscriber::EnvFilter;
 use twilight_http::Client;
-use twilight_model::channel::message::AllowedMentions;
+use twilight_model::{
+	channel::message::AllowedMentions,
+	id::{Id, marker::ApplicationMarker},
+};
 
 /// Runs the bot, changes the database with `aether migrate`, or tells Discord
-/// about the commands with `aether register`.
+/// about the commands with `aether register <application ID>`.
 #[tokio::main]
 async fn main() -> Result<()> {
 	let filter =
@@ -31,7 +34,11 @@ async fn main() -> Result<()> {
 	match std::env::args().nth(1).as_deref() {
 		None => {}
 		Some("migrate") => return connect().await?.migrate().await.context("could not migrate the database"),
-		Some("register") => return register(&client(&Config::from_env()?)).await,
+		Some("register") => {
+			let id = std::env::args().nth(2).context("use `aether register <application ID>`")?;
+			let id = id.parse().context("the application ID is not an ID")?;
+			return register(&client(&Config::from_env()?), id).await;
+		}
 		Some(command) => bail!("{command} is not a command"),
 	}
 	let config = Config::from_env()?;
@@ -56,12 +63,14 @@ fn client(config: &Config) -> Client {
 	}
 }
 
-/// Replaces every command that the application has.
-async fn register(http: &Client) -> Result<()> {
-	let application = http.current_user_application().await?.model().await?.id;
+/// Replaces every command that the application has. The ID has to be given, so
+/// that a wrong token does not change another bot.
+async fn register(http: &Client, id: Id<ApplicationMarker>) -> Result<()> {
+	let application = http.current_user_application().await?.model().await?;
+	ensure!(application.id == id, "the token belongs to {} ({}), not to {id}", application.name, application.id);
 	let commands = commands::definitions();
-	http.interaction(application).set_global_commands(&commands).await?;
-	tracing::info!(count = commands.len(), "registered the commands");
+	http.interaction(id).set_global_commands(&commands).await?;
+	tracing::info!(application = application.name, count = commands.len(), "registered the commands");
 	Ok(())
 }
 

@@ -190,7 +190,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
 
 	protected override async handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
-		const member = await this.#fetchMember(guild, entry);
+		const member = await this.#fetchMemberForUndo(guild, entry);
 		const role = await this.#fetchRole(guild);
 
 		const me = await guild.members.fetchMe();
@@ -346,6 +346,22 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		} catch (error) {
 			this.#handleFetchMemberError(error as Error);
 		}
+	}
+
+	async #fetchMemberForUndo(guild: Guild, entry: ModerationAction.Entry<Type>) {
+		try {
+			return await this.#fetchMember(guild, entry);
+		} catch (error) {
+			// If the member left, remove the sticky role, otherwise they would get it again when they join back:
+			if (error instanceof UserError) await this.#removeStickyRole(guild, entry.userId);
+			throw error;
+		}
+	}
+
+	async #removeStickyRole(guild: Guild, userId: Snowflake) {
+		const settings = await readSettings(guild);
+		const roleId = settings[this.roleKey];
+		if (!isNullish(roleId)) await getStickyRoles(guild).remove(userId, roleId);
 	}
 
 	#handleFetchMemberError(error: Error): never {

@@ -127,6 +127,9 @@ pub fn log(offence: Offence, infractions: &[&Infraction]) -> Vec<Component> {
 	.build()
 }
 
+/// Why a message is deleted from a channel that is only for media.
+pub const MEDIA_ONLY: &str = "Only images, videos and audio files are allowed in this channel.";
+
 /// The reason of a case that automod creates.
 pub fn reason(filter: Filter, threshold: Option<Threshold>) -> String {
 	let filter = name(filter);

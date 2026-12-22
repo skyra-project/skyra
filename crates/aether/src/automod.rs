@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use twilight_http::request::{AuditLogReason, channel::reaction::RequestReactionType};
 use twilight_model::{
 	channel::{
-		Message as ModelMessage,
+		Attachment, Message as ModelMessage,
 		message::{AllowedMentions, EmojiReactionType, MessageFlags, MessageType},
 	},
 	gateway::GatewayReaction,
@@ -93,7 +93,11 @@ impl Bot {
 		if edited && !was_edited_now() {
 			return;
 		}
-		if self.settings.cached(guild).is_some_and(|settings| !aether_automod::reads_messages(&settings)) {
+		let is_read = |settings: &GuildSettings| {
+			aether_automod::reads_messages(settings)
+				|| (!edited && settings.channels_media_only.contains(&message.channel_id))
+		};
+		if self.settings.cached(guild).is_some_and(|settings| !is_read(&settings)) {
 			return;
 		}
 		let (bot, message) = (Arc::clone(self), message.clone());
@@ -103,15 +107,18 @@ impl Bot {
 	async fn filter_message(self: &Arc<Self>, guild: GuildId, message: &ModelMessage, edited: bool) {
 		let Some(roles) = message.member.as_ref().map(|member| &member.roles) else { return };
 		let Some(settings) = self.filtering(guild, message.author.id, roles).await else { return };
-		if !aether_automod::reads_messages(&settings) {
-			return;
-		}
-
 		// A forward has no content of its own.
 		let forwarded = message.message_snapshots.first().map(|snapshot| &snapshot.message);
 		let content = forwarded.map_or(&message.content, |message| &message.content);
 		let embeds = forwarded.map_or(&message.embeds, |message| &message.embeds);
 		let attachments = forwarded.map_or(&message.attachments, |message| &message.attachments);
+		// The filters still count what is deleted here.
+		if !edited && settings.channels_media_only.contains(&message.channel_id) && !attachments.iter().any(is_media) {
+			self.remove_text(guild, message).await;
+		}
+		if !aether_automod::reads_messages(&settings) {
+			return;
+		}
 		let view = Message {
 			id: message.id,
 			source: Source { author: message.author.id, roles, channel: message.channel_id },
@@ -148,6 +155,19 @@ impl Bot {
 			reaction: None,
 		};
 		self.punish(&settings, scene, &infractions).await;
+	}
+
+	/// Deletes a message from a channel that is only for media.
+	async fn remove_text(&self, guild: GuildId, message: &ModelMessage) {
+		if !self.can(guild, message.channel_id, Permissions::MANAGE_MESSAGES) {
+			return;
+		}
+		let request = self.http.delete_message(message.channel_id, message.id).reason(render::MEDIA_ONLY);
+		if let Err(error) = request.await
+			&& error_code(&error) != Some(10_008)
+		{
+			tracing::warn!(%guild, %error, "could not delete a message from a media-only channel");
+		}
 	}
 
 	/// Checks a reaction on another task. Called on the shard's task.
@@ -277,7 +297,7 @@ impl Bot {
 
 	/// Deletes the message or the reaction.
 	async fn remove(&self, scene: &Scene<'_>, infractions: &[&Infraction]) -> bool {
-		if !self.can(scene, Permissions::MANAGE_MESSAGES) {
+		if !self.can(scene.guild, scene.channel, Permissions::MANAGE_MESSAGES) {
 			return false;
 		}
 		let result = match scene.reaction {
@@ -304,7 +324,7 @@ impl Bot {
 
 	/// Tells the member, for a moment.
 	fn alert(self: &Arc<Self>, scene: &Scene<'_>, infractions: &[&Infraction]) {
-		if !self.can(scene, Permissions::SEND_MESSAGES) {
+		if !self.can(scene.guild, scene.channel, Permissions::SEND_MESSAGES) {
 			return;
 		}
 		let text = render::alert(scene.user, infractions);
@@ -383,14 +403,24 @@ impl Bot {
 
 	/// Whether Skyra has a permission where it happened. Discord decides when
 	/// she does not know.
-	fn can(&self, scene: &Scene<'_>, permission: Permissions) -> bool {
+	fn can(&self, guild: GuildId, channel: Id<ChannelMarker>, permission: Permissions) -> bool {
 		self.store
-			.read(scene.guild, |guild| {
+			.read(guild, |guild| {
 				let me = guild.me.as_ref()?;
-				Some(guild.permissions_in(self.me, &me.roles, scene.channel)?.contains(permission))
+				Some(guild.permissions_in(self.me, &me.roles, channel)?.contains(permission))
 			})
 			.flatten()
 			.unwrap_or(true)
+	}
+}
+
+/// Whether Discord shows or plays it.
+fn is_media(attachment: &Attachment) -> bool {
+	let kind = attachment.content_type.as_deref().and_then(|kind| kind.split('/').next());
+	match kind {
+		Some("audio") => true,
+		Some("image" | "video") => attachment.width.is_some() && attachment.height.is_some(),
+		_ => false,
 	}
 }
 

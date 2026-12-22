@@ -148,6 +148,11 @@ describe('RegexCreator', () => {
 	});
 
 	describe('create', () => {
+		test('GIVEN a range of emoji THEN leaves only that word out', () => {
+			expect(create(['a', '[😀-😁]', 'b'])).toStrictEqual(create(['a', 'b']));
+			expect(create(['[😀-😁]'])).toStrictEqual('');
+		});
+
 		test("GIVEN ['a'] THEN returns (?<=^|\\W)(?:a+)(?=$|\\W)", () => {
 			expect(create(['a'])).toStrictEqual('(?<=^|\\W)(?:a+)(?=$|\\W)');
 		});

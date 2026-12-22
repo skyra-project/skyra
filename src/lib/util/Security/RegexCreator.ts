@@ -7,6 +7,7 @@ export const kWordReplacer = /.(?=(.)?)/g;
 export const kRegExpSymbols = /[-/\\^$*+?.()|[\]{}]/;
 export const kPatternGroupReplacer = /\[([^\]]+)\](?=(.)?)/g;
 export const kGroupRangeReplacer = /(.)-(.)/g;
+export const kSurrogate = /[\uD800-\uDFFF]/;
 
 export const enum WordBoundary {
 	None,
@@ -15,13 +16,17 @@ export const enum WordBoundary {
 	Both
 }
 
+/**
+ * Creates a pattern that matches any of the words, or an empty string if there is nothing to match.
+ * @param words The words, the ones that cannot be used are left out.
+ */
 export function create(words: readonly string[]) {
 	const noBoundArray: string[] = [];
 	const startBoundArray: string[] = [];
 	const endBoundArray: string[] = [];
 	const bothBoundArray: string[] = [];
 
-	for (const word of words) {
+	for (const word of words.filter(isValidWord)) {
 		const boundaries = processWordBoundaries(word);
 		switch (boundaries) {
 			case WordBoundary.None:
@@ -46,6 +51,15 @@ export function create(words: readonly string[]) {
 	if (bothBoundArray.length !== 0) patterns.push(`(?:${bothBoundArray.join('|')})`);
 
 	return patterns.join('|');
+}
+
+function isValidWord(word: string) {
+	try {
+		new RegExp(processWordPatternsWithGroups(word));
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 export function processWordBoundaries(word: string) {
@@ -86,8 +100,9 @@ export function processGroup(group: string) {
 						'\\-'
 					: // else optimize to a-
 						`${processLetter(match[1])}\\-`
-				: // otherwise a-b, as RegExp throws if the range is reversed
-					match[1] < match[2]
+				: // otherwise a-b, as RegExp throws if the range is reversed. An emoji is two characters, so its range can
+					// look reversed as well, but would match many others in order
+					match[1] < match[2] || kSurrogate.test(match[0])
 					? `${processLetter(match[1])}-${processLetter(match[2])}`
 					: `${processLetter(match[2])}-${processLetter(match[1])}`,
 		outMatch: (match) => [...match].map(processLetter).join('')

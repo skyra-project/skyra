@@ -32,7 +32,7 @@
 	"moderationOutputWithReason_other": "{{GREENTICK}} Created cases {{range}} | {{users, list(conjunction)}}.\nWith the reason of: {{reason}}",
 	"moderationFailed_one": "{{REDCROSS}} Failed to moderate user:\n{{users}}",
 	"moderationFailed_other": "{{REDCROSS}} Failed to moderate users:\n{{users}}",
-	"moderationDmFooter": "To disable moderation DMs, write `toggleModerationDM`.",
+	"moderationDmCommandFooter": "To stop getting these messages, use /moderation-dm.",
 	"moderationDmDescription": "**❯ Server**: {{guild}}\n**❯ Type**: {{title}}\n**❯ Reason**: None specified",
 	"moderationDmDescriptionWithReason": "**❯ Server**: {{guild}}\n**❯ Type**: {{title}}\n**❯ Reason**: {{reason}}",
 	"moderationDmDescriptionWithDuration": "**❯ Server**: {{guild}}\n**❯ Type**: {{title}}\n**❯ Duration**: {{duration, duration}}\n**❯ Reason**: None specified",

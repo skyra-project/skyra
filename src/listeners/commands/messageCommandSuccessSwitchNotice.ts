@@ -13,6 +13,9 @@ const Root = LanguageKeys.Commands.Shared;
 /** The day message commands stop working. */
 const RemovalDate = new Date('2027-01-28T12:00:00Z');
 
+/** The day message commands only work with a mention. */
+const PrefixRemovalDate = new Date('2027-01-09T12:00:00Z');
+
 /** The message commands whose slash command has a different name. */
 const Replacements = new Map([
 	['addrole', 'role add'],
@@ -66,14 +69,16 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 		if (result === null) return;
 		if (!message.channel.isSendable() || !canSendMessages(message.channel)) return;
 
-		const content = this.#getContent(command, payload.args as SkyraArgs);
-		if (!content) return;
+		const args = payload.args as SkyraArgs;
+		const notice = this.#getContent(command, args);
+		if (!notice) return;
 
 		const ratelimit = this.#ratelimits.acquire(message.channelId);
 		if (ratelimit.limited) return;
 
 		ratelimit.consume();
-		await message.channel.send({ content, allowedMentions: { parse: [] } });
+		const prefixNotice = args.t(Root.PrefixNotice, { date: time(PrefixRemovalDate, TimestampStyles.LongDate) });
+		await message.channel.send({ content: `${prefixNotice}\n${notice}`, allowedMentions: { parse: [] } });
 	}
 
 	#getContent(command: Command, { t }: SkyraArgs) {

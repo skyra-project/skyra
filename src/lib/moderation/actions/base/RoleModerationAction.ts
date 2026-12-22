@@ -5,11 +5,11 @@ import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction'
 import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { resolveOnErrorCodes } from '#utils/common';
-import { getCodeStyle, getStickyRoles, promptConfirmation } from '#utils/functions';
+import { getCodeStyle, getModeration, getStickyRoles, promptConfirmation } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
 import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
-import { isNullish } from '@sapphire/utilities';
+import { isNullish, isNullishOrZero } from '@sapphire/utilities';
 import {
 	DiscordAPIError,
 	Guild,
@@ -280,8 +280,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 
 		await member.edit({ roles: [...roles], reason });
 
-		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails:
-		await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
+		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails. Do not look it up
+		// again, as the member may have a newer entry by now:
+		if (!isNullishOrZero(entry.duration)) await getModeration(guild).complete(entry);
 	}
 
 	/**

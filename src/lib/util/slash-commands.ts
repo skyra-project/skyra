@@ -1,6 +1,9 @@
 import type { Command } from '@sapphire/framework';
 import type { RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js';
 
+/** The day message commands stop working, and `/snipe` with them. */
+export const CommandRemovalDate = new Date('2027-01-28T12:00:00Z');
+
 /**
  * Gets the name a command is registered with as a chat input command, which may differ from the piece's name.
  * @returns The registered name, or `null` if the command has no chat input version.

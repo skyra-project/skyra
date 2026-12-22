@@ -1,7 +1,7 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { SkyraArgs } from '#lib/structures';
 import { hours } from '#utils/common';
-import { getChatInputCommandName } from '#utils/slash-commands';
+import { CommandRemovalDate, getChatInputCommandName } from '#utils/slash-commands';
 import { ApplyOptions } from '@sapphire/decorators';
 import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { Events, Listener, type Command, type MessageCommandSuccessPayload } from '@sapphire/framework';
@@ -9,9 +9,6 @@ import { RateLimitManager } from '@sapphire/ratelimits';
 import { inlineCode, time, TimestampStyles } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Shared;
-
-/** The day message commands stop working. */
-const RemovalDate = new Date('2027-01-28T12:00:00Z');
 
 /** The message commands whose slash command has a different name. */
 const Replacements = new Map([
@@ -80,7 +77,7 @@ export class UserListener extends Listener<typeof Events.MessageCommandSuccess> 
 		// These already do nothing but point to their slash command:
 		if (command.name === 'whois' || command.detailedDescription === Root.SlashOnlyDetailedDescription) return null;
 
-		const date = time(RemovalDate, TimestampStyles.LongDate);
+		const date = time(CommandRemovalDate, TimestampStyles.LongDate);
 		if (Removed.has(command.name)) return t(Root.SwitchNoticeRemoved, { date });
 
 		const name = Replacements.get(command.name) ?? getChatInputCommandName(command);

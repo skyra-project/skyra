@@ -11,6 +11,10 @@ const StackRegExp = /(?:\n {4}at [^\n"]*(?::\d+:\d+|<anonymous>|native|index \d+
 /** A line in the message of an invalid request to Discord, e.g. `embeds[0].title[BASE_TYPE_REQUIRED]: This field is required`. */
 const DiscordFieldRegExp = /^[\w.[\]]+\[\w+\]: /;
 
+/** The start of a database error that Prisma has no message for. The code says what happened, and has no value in it. */
+const DatabaseErrorRegExp =
+	/^[^"]*?ConnectorError\(ConnectorError \{ user_facing_error: None, kind: QueryError\(PostgresError \{ code: "[\dA-Z]{5}", (?=message: ")/;
+
 /** Longer texts can take seconds to clean, and the bot waits meanwhile. */
 const MaximumLength = 20_000;
 
@@ -31,7 +35,7 @@ function cutText(text: string): string {
 
 	// The end of an ID or a value can be missing, and then the rest of it would not be recognized:
 	const cut = text.slice(0, MaximumLength).replace(/\d{1,20}$/, '');
-	const index = cut.search(/"|=\(/);
+	const index = cut.search(/"|=\(|Failing row contains \(/);
 	return index === -1 ? cut : `${cut.slice(0, index)}<value>`;
 }
 
@@ -40,13 +44,20 @@ function cleanValues(text: string): string {
 	const message = stackIndex === -1 ? text : text.slice(0, stackIndex);
 	const stack = stackIndex === -1 ? '' : text.slice(stackIndex);
 
-	return cleanQuotesAndDetails(cleanLinks(message)) + cleanLinks(stack);
+	return cleanMessage(cleanLinks(message)) + cleanLinks(stack);
 }
 
 function cleanLinks(text: string): string {
 	return text
 		.replaceAll(UrlRegExp, (url) => (url.startsWith(DiscordApiUrl) ? url.split('?', 1)[0] : '<url>'))
 		.replaceAll(TokenRegExp, '/$1/$2/<token>');
+}
+
+function cleanMessage(text: string): string {
+	const match = DatabaseErrorRegExp.exec(text)?.[0] ?? '';
+	const start = match.includes('=(') ? '' : match;
+	const cleaned = start + cleanQuotesAndDetails(text.slice(start.length));
+	return cleaned.replace(/Failing row contains \((?:[^]*\)|[^]*)/, 'Failing row contains (<value>)');
 }
 
 function cleanQuotesAndDetails(text: string): string {
@@ -107,17 +118,31 @@ export function cleanErrorText(text: string): string {
 export function getErrorLogText(error: Error, seen = new Set<Error>()): string {
 	seen.add(error);
 
-	const lines = [cleanLogText(error.stack || `${error.name}: ${error.message}`)];
+	const text = error.stack || `${error.name}: ${error.message}`;
+	const lines = [cleanLogText(text)];
+	if (text.length > MaximumLength) lines.push(...getCutStack(text, error.message));
 	if (error instanceof DiscordAPIError || error instanceof HTTPError) {
 		lines.push(`Request: ${error.method} ${cleanLinks(error.url)} (${error.status})`);
 	}
 
-	for (const inner of error instanceof AggregateError ? error.errors : []) {
+	// Discord.js' builders have a list of errors as well, some with the name of the property before each:
+	for (const inner of 'errors' in error && Array.isArray(error.errors) ? error.errors.flat() : []) {
 		if (inner instanceof Error && !seen.has(inner)) lines.push(`Inner error: ${getErrorLogText(inner, seen)}`);
 	}
 
 	if (error.cause instanceof Error && !seen.has(error.cause)) lines.push(`Caused by: ${getErrorLogText(error.cause, seen)}`);
 	return lines.join('\n');
+}
+
+/**
+ * Gets the stack trace of an error whose message is so long that it was cut.
+ */
+function getCutStack(text: string, message: string): string[] {
+	const index = text.indexOf(message);
+	const stack = text.slice(index + message.length);
+	// The message can change after the error is created, so make sure that there is nothing else in the rest:
+	const isStack = index !== -1 && stack.length <= MaximumLength && stack.search(StackRegExp) === 0;
+	return isStack ? [cleanLinks(stack.replace('\n', ''))] : [];
 }
 
 /**

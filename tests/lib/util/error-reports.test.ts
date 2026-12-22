@@ -34,6 +34,13 @@ describe('error-reports', () => {
 				"Failed to request '<url>' with code 404."
 			],
 			['Key (case_id, guild_id)=(1, 266624760782258186) already exists.', 'Key (case_id, guild_id)=(<value>) already exists.'],
+			[
+				'ConnectorError(ConnectorError { user_facing_error: None, kind: QueryError(PostgresError { code: "22P02", message: "invalid value: \\"typed\\"", severity: "ERROR", detail: None })',
+				'ConnectorError(ConnectorError { user_facing_error: None, kind: QueryError(PostgresError { code: "22P02", message: <value>, detail: None })'
+			],
+			['PostgresError { code: "typed", message: "text" }', 'PostgresError { code: <value> }'],
+			['Failing row contains (1, first (x) second, null).', 'Failing row contains (<value>).'],
+			['Failing row contains (1, cut before the end', 'Failing row contains (<value>)'],
 			['Unknown member 266624760782258186', 'Unknown member <id>'],
 			["Cannot read properties of undefined (reading 'roles')", "Cannot read properties of undefined (reading 'roles')"]
 		])('GIVEN %j THEN returns %j', (input, expected) => {
@@ -93,6 +100,25 @@ describe('error-reports', () => {
 
 		expect(text).toMatch(/^Error: Value <value>\n {4}at .+:\d+:\d+/);
 		expect(text).not.toContain('secret place');
+	});
+
+	test('GIVEN a message over the length limit THEN keeps the calls of the stack trace', () => {
+		const text = getErrorLogText(new Error(`Value "typed" ${'-'.repeat(20_000)}`));
+		expect(text).toMatch(/^Error: Value <value>\n {4}at .+:\d+:\d+/);
+	});
+
+	test('GIVEN a changed message over the length limit THEN leaves the first one out', () => {
+		const error = new Error(`Value ${'-'.repeat(20_000)} "typed"`);
+		error.message = 'Value';
+		expect(getErrorLogText(error)).not.toContain('typed');
+	});
+
+	test('GIVEN an error of a builder THEN adds the errors in it', () => {
+		const error = Object.assign(new Error('Received one or more errors'), { errors: [['typed', new Error('Invalid length')]] });
+		const text = getErrorLogText(error);
+
+		expect(text).toContain('Inner error: Error: Invalid length');
+		expect(text).not.toContain('typed');
 	});
 
 	test('GIVEN a Discord error THEN adds the request without the token', () => {

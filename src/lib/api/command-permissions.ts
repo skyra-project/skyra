@@ -154,6 +154,10 @@ export function getRegisteredCommands(guildId: Snowflake): RegisteredCommand[] {
  * in slash commands. It changes nothing.
  */
 export async function previewCommandPermissions(guild: Guild, settings: ReadonlyGuildData, viewer: GuildMember): Promise<CommandPermissionsPreview> {
+	// The settings can be edited during the requests below, in which case applying the changes has to be refused:
+	const skyra = new SkyraPermissions(guild, settings);
+	const settingsVersion = getSettingsVersion(settings, skyra);
+
 	const commands = getRegisteredCommands(guild.id);
 	const existing = await guild.commands.permissions.fetch({});
 	const allApplication = existing.get(guild.client.application.id) ?? [];
@@ -168,8 +172,6 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 		settings.permissionsUsers.filter((node) => !members.some((member) => member.id === node.id)).map((node) => fetchUserName(guild, node.id))
 	);
 
-	const skyra = new SkyraPermissions(guild, settings);
-	const settingsVersion = getSettingsVersion(settings, skyra);
 	const membersById = new Map(members.map((member) => [member.id, member]));
 	const targets: Target[] = [
 		...skyra.roles.map((id) => ({ id, type: ApplicationCommandPermissionType.Role as const, roles: [] })),

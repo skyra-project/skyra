@@ -408,11 +408,39 @@ export async function endChannelLockdown(channel: LockdownChannel, role: Role | 
 		} catch (error) {
 			if (!(error instanceof DiscordAPIError)) throw error;
 			container.logger.error(error);
+			// The synced ones were unlocked with the category, only locking them again failed:
+			if (child.synced) continue;
+
 			failed.push(child.channel);
+			if (role) await keepLockdown(child.channel, role, data);
 		}
 	}
 
 	return { unlocked, failed };
+}
+
+/**
+ * Stores what is left of a category's lockdown as one of the channel itself, so that a moderator can unlock it later. It
+ * has no end, as Discord would most likely refuse it again.
+ */
+async function keepLockdown(channel: LockdownChannel, role: Role, { syncedChannelIds, ...data }: LockdownChannelData) {
+	const own = findChannelLockdown(channel, role);
+	if (!own) {
+		await container.schedule.add('moderationEndLockdown', LockdownNever, { data: { ...data, channelId: channel.id } });
+		return;
+	}
+
+	const applied = BigInt(own.data.permissionsApplied);
+	const missing = BigInt(data.permissionsApplied) & ~applied;
+	await own.update({
+		data: {
+			...own.data,
+			permissionsApplied: Number(applied | missing),
+			permissionsOriginalAllow: Number(BigInt(own.data.permissionsOriginalAllow) | (missing & BigInt(data.permissionsOriginalAllow))),
+			permissionsOriginalDeny: Number(BigInt(own.data.permissionsOriginalDeny) | (missing & BigInt(data.permissionsOriginalDeny))),
+			grantedAccess: own.data.grantedAccess || data.grantedAccess
+		}
+	});
 }
 
 interface LockdownChild {

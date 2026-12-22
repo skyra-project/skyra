@@ -3,6 +3,7 @@
 use aether_db::{Case, CaseError, CaseFilter, CaseFlags, CaseKind};
 use anyhow::Context;
 use time::Duration;
+use tokio::sync::OwnedMutexGuard;
 use twilight_model::{
 	application::command::Command,
 	channel::message::Component,
@@ -20,7 +21,7 @@ use crate::render::{
 const PAGE: i64 = 5;
 
 pub fn definition() -> Command {
-	let case = || IntegerBuilder::new("case", "The number of the moderation case.").min_value(1).required(true);
+	let case = || IntegerBuilder::new("case", "The number of the moderation case.").min_value(0).required(true);
 	let show = || BooleanBuilder::new("show", "Whether or not to show the response publicly.");
 	let kinds = CaseKind::ALL.map(|kind| (render_moderation::title(kind, false, false), kind as i64));
 	guild_command("case", "Manage or view moderation cases.", Permissions::MANAGE_GUILD)
@@ -122,6 +123,11 @@ impl Invocation {
 		case.ok_or_else(|| failed(id)(CaseError::NotFound))
 	}
 
+	/// Waits until nothing ends or lifts the case's action.
+	async fn lock(&self, case: &Case) -> Option<OwnedMutexGuard<()>> {
+		Some(self.bot.targets.lock(case.guild_id, case.user_id?).await)
+	}
+
 	async fn view(&self, id: i64) -> Result<Vec<Component>> {
 		let case = self.case(id).await?;
 		let username = self.bot.username(case.user_id).await;
@@ -151,7 +157,7 @@ impl Invocation {
 		}))
 	}
 
-	async fn edit(&self, id: i64, options: &Options) -> Result<String> {
+	async fn edit(&mut self, id: i64, options: &Options) -> Result<String> {
 		let reason = options.string("reason");
 		// Zero makes it permanent.
 		let duration = options.duration("duration", Duration::ZERO, Duration::days(365))?;
@@ -159,6 +165,8 @@ impl Invocation {
 			return Err(Failure::Told(render::nothing_to_edit()));
 		}
 		let mut case = self.case(id).await?;
+		self.defer(false).await?;
+		let _lock = self.lock(&case).await;
 		let database = &self.bot.database;
 		if let Some(duration) = duration {
 			case = database.edit_case_duration(case.guild_id, case.id, Some(duration)).await.map_err(failed(id))?;
@@ -174,8 +182,10 @@ impl Invocation {
 		Ok(render::case_edited(number))
 	}
 
-	async fn close(&self, id: i64, delete: bool) -> Result<String> {
+	async fn close(&mut self, id: i64, delete: bool) -> Result<String> {
 		let case = self.case(id).await?;
+		self.defer(false).await?;
+		let _lock = self.lock(&case).await;
 		let database = &self.bot.database;
 		if delete {
 			database.delete_case(case.guild_id, case.id).await.map_err(failed(id))?;

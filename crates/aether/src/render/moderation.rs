@@ -71,10 +71,10 @@ fn describe(case: &Case, user: &str) -> Card {
 
 	let extra = |key| case.extra_data.as_ref()?.get(key)?.as_str();
 	let mut facts = Vec::new();
-	if let Some(role) = extra("role") {
+	if let Some(role) = extra("role").filter(|_| matches!(case.kind, Some(CaseKind::RoleAdd | CaseKind::RoleRemove))) {
 		facts.push(format!("Role: <@&{role}>"));
 	}
-	if let Some(name) = extra("oldName") {
+	if let Some(name) = extra("oldName").filter(|_| !lift) {
 		facts.push(format!("Nickname before: {}", escape(name)));
 	}
 

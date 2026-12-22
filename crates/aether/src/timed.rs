@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration as StdDuration};
 
-use aether_db::{Case, CaseError, CaseFlags, CaseKind, ModerationTask, ScheduleRow};
+use aether_db::{Case, CaseError, CaseFlags, CaseKind, ModerationTask, ScheduleRow, UnfinishedAction};
 use time::{Duration, OffsetDateTime};
 use tokio::{
 	task::JoinSet,
@@ -12,7 +12,7 @@ use twilight_http::request::AuditLogReason;
 
 use crate::{
 	bot::Bot,
-	moderation::{Action, DirectMessage, ModerationError, Request, Restriction, timeout_until},
+	moderation::{Action, DirectMessage, ModerationError, Request, timeout_until},
 	render::moderation as render,
 };
 
@@ -25,6 +25,8 @@ const STARTING: StdDuration = StdDuration::from_secs(600);
 /// How long to wait for a moderator to change what keeps an action from ending.
 /// The case stays open until then.
 const LONGEST_WAIT: Duration = Duration::HOUR;
+/// How long to try to find out whether something happened.
+const LONGEST_DOUBT: Duration = Duration::WEEK;
 
 /// Runs until it is dropped.
 pub async fn run(bot: Arc<Bot>) {
@@ -48,6 +50,16 @@ pub async fn run(bot: Arc<Bot>) {
 				ends.collect::<JoinSet<_>>().join_all().await;
 			}
 			Err(error) => tracing::error!(%error, "could not read the timed actions"),
+		}
+		match bot.database.interrupted_actions(OffsetDateTime::now_utc(), BATCH).await {
+			Ok(actions) => {
+				let actions = actions.into_iter().map(|action| {
+					let bot = Arc::clone(&bot);
+					async move { bot.look_into(&action).await }
+				});
+				actions.collect::<JoinSet<_>>().join_all().await;
+			}
+			Err(error) => tracing::error!(%error, "could not read the interrupted actions"),
 		}
 	}
 }
@@ -73,7 +85,7 @@ impl Bot {
 			_ => return self.database.postpone_task(row.id, now + Duration::minutes(1)).await,
 		}
 		if case.kind == Some(CaseKind::Timeout) && end > now {
-			return self.renew_timeout(row.id, &case, end, now).await;
+			return self.renew_timeout(row.id, &case).await;
 		}
 		// Discord ended the timeout by itself.
 		let Some(request) = self.end_request(&case).await? else {
@@ -82,6 +94,8 @@ impl Bot {
 		match self.moderate(request).await {
 			// Saving the new case completed the old one.
 			Ok(_) => Ok(()),
+			// Someone changed the duration, which made a new row.
+			Err(ModerationError::NotDue) => Ok(()),
 			// There is nothing left to end.
 			Err(
 				ModerationError::NotActive
@@ -103,23 +117,10 @@ impl Bot {
 
 	/// `None` when Skyra has nothing to do at the end of the case.
 	async fn end_request(&self, case: &Case) -> aether_db::Result<Option<Request>> {
-		let extra = |key| case.extra_data.as_ref()?.get(key)?.as_str();
-		let role = || extra("role")?.parse().ok();
-		let action = match case.kind {
-			Some(CaseKind::Ban) => Some(Action::Ban { delete_messages: Duration::ZERO }),
-			Some(CaseKind::Mute) => Some(Action::Mute),
-			Some(CaseKind::VoiceMute) => Some(Action::VoiceMute),
-			Some(CaseKind::Warning) => Some(Action::Warning),
-			Some(CaseKind::RestrictedAttachment) => Some(Action::Restriction(Restriction::Attachment)),
-			Some(CaseKind::RestrictedEmbed) => Some(Action::Restriction(Restriction::Embed)),
-			Some(CaseKind::RestrictedEmoji) => Some(Action::Restriction(Restriction::Emoji)),
-			Some(CaseKind::RestrictedReaction) => Some(Action::Restriction(Restriction::Reaction)),
-			Some(CaseKind::RestrictedVoice) => Some(Action::Restriction(Restriction::Voice)),
-			Some(CaseKind::SetNickname) => Some(Action::Nickname(extra("oldName").map(ToOwned::to_owned))),
-			Some(CaseKind::RoleAdd) => role().map(Action::RoleAdd),
-			Some(CaseKind::RoleRemove) => role().map(Action::RoleRemove),
-			Some(CaseKind::Timeout | CaseKind::Kick | CaseKind::Softban | CaseKind::VoiceKick) | None => None,
-		};
+		let action = case
+			.kind
+			.filter(|kind| *kind != CaseKind::Timeout && kind.end_task().is_some())
+			.and_then(|kind| Action::of(kind, true, case.extra_data.as_ref()));
 		let (Some(action), Some(user)) = (action, case.user_id) else {
 			return Ok(None);
 		};
@@ -140,24 +141,37 @@ impl Bot {
 	}
 
 	/// Sets a timeout again that lasts longer than Discord allows.
-	async fn renew_timeout(
-		&self,
-		row: i32,
-		case: &Case,
-		end: OffsetDateTime,
-		now: OffsetDateTime,
-	) -> aether_db::Result<()> {
+	async fn renew_timeout(&self, row: i32, case: &Case) -> aether_db::Result<()> {
 		let Some(user) = case.user_id else {
 			return self.database.delete_task(row).await;
 		};
-		let reason = render::audit_reason(CaseKind::Timeout, false, case.reason.as_deref());
-		let request = self
-			.http
-			.update_guild_member(case.guild_id, user)
-			.communication_disabled_until(Some(timeout_until(end - now)))
-			.reason(&reason);
-		let next = match request.await {
-			Ok(_) => case.next_run(now).unwrap_or(end),
+		let _lock = self.targets.lock(case.guild_id, user).await;
+		// Someone may have lifted it before the lock.
+		let case = self.database.case(case.guild_id, case.id).await?.filter(Case::is_open);
+		let Some((case, end)) = case.and_then(|case| case.expires_at().map(|end| (case, end))) else {
+			return self.database.delete_task(row).await;
+		};
+		let now = OffsetDateTime::now_utc();
+		if end <= now {
+			return Ok(());
+		}
+
+		let renewed = match self.member(case.guild_id, user).await {
+			// A timeout that ran out leaves its time, unlike one that was lifted.
+			Ok(Some(member)) if member.communication_disabled_until.is_none() => {
+				return self.complete(row, &case).await;
+			}
+			Ok(Some(_)) => {
+				let reason = render::audit_reason(CaseKind::Timeout, false, case.reason.as_deref());
+				let until = Some(timeout_until(end - now));
+				let request = self.http.update_guild_member(case.guild_id, user).communication_disabled_until(until);
+				request.reason(&reason).await.map(drop).map_err(ModerationError::from)
+			}
+			Ok(None) => Err(ModerationError::NotMember),
+			Err(error) => Err(error),
+		};
+		let next = match renewed {
+			Ok(()) => case.next_run(now).unwrap_or(end),
 			// They may come back, or Skyra may get the permission again.
 			Err(error) => {
 				tracing::debug!(guild = %case.guild_id, case = case.id, %error, "could not renew a timeout");
@@ -165,6 +179,24 @@ impl Bot {
 			}
 		};
 		self.database.postpone_task(row, next).await
+	}
+
+	/// Tries to complete what was interrupted, and waits longer each time.
+	async fn look_into(self: &Arc<Self>, action: &UnfinishedAction) {
+		let UnfinishedAction { guild_id: guild, user_id: user, created_at, .. } = *action;
+		let _lock = self.targets.lock(guild, user).await;
+		let Err(error) = self.finish_interrupted(guild, user).await else { return };
+		tracing::warn!(%guild, %error, "could not complete an interrupted action");
+		let now = OffsetDateTime::now_utc();
+		let result = if now - created_at > LONGEST_DOUBT {
+			self.database.forget_action(guild, user).await
+		} else {
+			let wait = (now - created_at).clamp(Duration::MINUTE, LONGEST_WAIT);
+			self.database.postpone_action(guild, user, now + wait).await
+		};
+		if let Err(error) = result {
+			tracing::error!(%guild, %error, "could not update an interrupted action");
+		}
 	}
 
 	async fn complete(&self, row: i32, case: &Case) -> aether_db::Result<()> {

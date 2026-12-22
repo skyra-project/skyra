@@ -204,7 +204,6 @@ pub async fn run(invocation: &mut Invocation, command: &str, options: &Options) 
 	} else {
 		DirectMessage::Signed
 	};
-	let is_image_lost = evidence.is_some() && settings.channels_logs_moderation.is_none();
 	let request = Request {
 		guild,
 		user: user.id,
@@ -222,7 +221,11 @@ pub async fn run(invocation: &mut Invocation, command: &str, options: &Options) 
 		Some(text) => Failure::Told(text),
 		None => error.into(),
 	})?;
-	let notes = Notes { is_notice_lost: outcome.notified == Some(false), is_image_lost };
+	let notes = Notes {
+		is_notice_lost: outcome.notified == Some(false),
+		is_image_lost: outcome.is_image_lost,
+		has_log: settings.channels_logs_moderation.is_some(),
+	};
 	let text = render::done(deed, &outcome.case, settings.messages_moderation_reason_display, notes);
 	invocation.answer(Answer::text(text).public(public)).await
 }

@@ -179,6 +179,9 @@ pub fn refused(deed: Deed<'_>, reason: Refusal) -> String {
 pub fn failed(deed: Deed<'_>, error: &ModerationError) -> Option<String> {
 	let missing;
 	let (reason, way_out) = match error {
+		ModerationError::AlreadyActive if deed.kind == CaseKind::Softban => {
+			("because they're already banned", "Use `/case list` to see their cases.")
+		}
 		ModerationError::AlreadyActive => ("because that's already done", "Use `/case list` to see their cases."),
 		ModerationError::NotActive => ("because there's nothing to lift", "Use `/case list` to see their cases."),
 		ModerationError::NotMember => ("because they aren't in this server", ""),
@@ -205,15 +208,22 @@ pub fn failed(deed: Deed<'_>, error: &ModerationError) -> Option<String> {
 			("because the role isn't below mine", "Move my role higher in Server Settings > Roles, then try again.")
 		}
 		ModerationError::NoDuration => ("because it needs a duration", "Write it like `30m` or `1d12h`."),
-		// Without a case, there is no warning.
-		ModerationError::NotRecorded(_) if deed.kind == CaseKind::Warning => return None,
 		ModerationError::NotRecorded(_) => {
 			return Some(refusal(
-				&format!("{}, but I couldn't save a case about it.", deed.result()),
-				"If you gave it a duration, you'll have to end it yourself.",
+				&format!("{}, but I couldn't save a case about it yet.", deed.result()),
+				"I'll keep trying.",
 			));
 		}
-		ModerationError::Database(_) | ModerationError::Unreadable(_) | ModerationError::Discord(_) => return None,
+		ModerationError::Unclear(_) => {
+			return Some(refusal(
+				&format!("Discord didn't tell me whether I could {}.", deed.plan()),
+				"I'll check again soon, and save a case if it worked.",
+			));
+		}
+		ModerationError::NotDue
+		| ModerationError::Database(_)
+		| ModerationError::Unreadable(_)
+		| ModerationError::Discord(_) => return None,
 	};
 	Some(refusal(&format!("I can't {}, {reason}.", deed.plan()), way_out))
 }
@@ -235,11 +245,13 @@ fn permission_name(permission: Permissions) -> &'static str {
 pub struct Notes {
 	pub is_notice_lost: bool,
 	pub is_image_lost: bool,
+	pub has_log: bool,
 }
 
 pub fn done(deed: Deed<'_>, case: &Case, shows_reason: bool, notes: Notes) -> String {
 	let mut text = format!("{TICK} {}", deed.result());
-	if let Some(length) = case.duration {
+	let is_unban_owed = deed.kind == CaseKind::Softban && case.kind == Some(CaseKind::Ban);
+	if let Some(length) = case.duration.filter(|_| !is_unban_owed) {
 		text = format!("{text} for {}", duration(length));
 	}
 	text = format!("{text}. This is case {}.", case.id);
@@ -250,7 +262,14 @@ pub fn done(deed: Deed<'_>, case: &Case, shows_reason: bool, notes: Notes) -> St
 		text.push_str("\n-# I couldn't message them about it.");
 	}
 	if notes.is_image_lost {
-		text.push_str("\n-# I didn't keep the image, because this server has no moderation log.");
+		text.push_str(if notes.has_log {
+			"\n-# I couldn't keep the image."
+		} else {
+			"\n-# I didn't keep the image, because this server has no moderation log."
+		});
+	}
+	if is_unban_owed {
+		text.push_str("\n-# I couldn't unban them yet. I'll keep trying.");
 	}
 	text
 }

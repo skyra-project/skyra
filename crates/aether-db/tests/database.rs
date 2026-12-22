@@ -4,12 +4,13 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use aether_db::{
-	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, PgPool, SettingsStore,
+	CaseError, CaseFilter, CaseFlags, CaseKind, Completes, Database, NewCase, PgPool, SettingsStore, UnfinishedAction,
+	UnfinishedCase,
 	settings::{KEYS, Kind, ReactionRole, StickyRoles, UniqueRoleSet},
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use time::Duration;
+use time::{Duration, OffsetDateTime};
 use twilight_model::id::{Id, marker::GuildMarker};
 
 const GUILD: Id<GuildMarker> = Id::new(254_360_814_063_058_944);
@@ -20,6 +21,7 @@ fn case(user: u64, kind: CaseKind) -> NewCase<'static> {
 		user_id: Id::new(user),
 		moderator_id: Id::new(9),
 		kind,
+		created_at: OffsetDateTime::now_utc(),
 		undo: false,
 		duration: None,
 		reason: None,
@@ -305,6 +307,41 @@ async fn a_long_timeout_is_due_before_discord_ends_it(pool: PgPool) {
 	// The rows of the TypeScript bot stay with it.
 	sqlx::query(r#"UPDATE "schedule" SET "task_id" = 'poststats'"#).execute(&pool).await.unwrap();
 	assert!(database.due_moderation_tasks(start + Duration::days(27), 10).await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn an_action_is_unfinished_until_it_has_a_case(pool: PgPool) {
+	let database = Database::new(pool);
+	let new = case(5, CaseKind::Kick);
+	let data = UnfinishedCase {
+		moderator_id: new.moderator_id,
+		kind: new.kind as i16,
+		undo: false,
+		duration: None,
+		reason: None,
+		extra_data: None,
+	};
+	let action = UnfinishedAction { guild_id: GUILD, user_id: new.user_id, created_at: new.created_at, data };
+	database.begin_action(&action).await.unwrap();
+	assert!(database.interrupted_actions(new.created_at, 10).await.unwrap().is_empty());
+	assert_eq!(database.interrupted_actions(new.created_at + Duration::MINUTE, 10).await.unwrap().len(), 1);
+	database.create_case(new).await.unwrap();
+	assert_eq!(database.unfinished_action(GUILD, new.user_id).await.unwrap(), None);
+}
+
+#[sqlx::test]
+async fn a_late_log_does_not_reach_a_case_with_the_same_number(pool: PgPool) {
+	let database = Database::new(pool);
+	let deleted = database.create_case(case(5, CaseKind::Kick)).await.unwrap().case;
+	database.delete_case(GUILD, deleted.id).await.unwrap();
+	let other = database.create_case(case(6, CaseKind::Kick)).await.unwrap().case;
+	assert_eq!(other.id, deleted.id);
+
+	let image = Some("https://cdn.discordapp.com/evidence.png");
+	database.set_case_log(&deleted, Id::new(1), Id::new(2), image).await.unwrap();
+	assert_eq!(database.case(GUILD, other.id).await.unwrap().unwrap(), other);
+	database.set_case_log(&other, Id::new(1), Id::new(2), image).await.unwrap();
+	assert_eq!(database.case(GUILD, other.id).await.unwrap().unwrap().image_url.as_deref(), image);
 }
 
 #[sqlx::test]

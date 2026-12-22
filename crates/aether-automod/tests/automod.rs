@@ -175,16 +175,21 @@ fn invites() {
 		"[x](https://discord\\.gg/code)",
 		"<https://discord\n.gg/code>",
 		"https://discord.gg。/code",
+		"__discord.gg/code__",
+		"_discord.gg/code_",
 	];
 	for content in written {
 		assert_eq!(find(content), [("code".into(), true)], "{content}");
 	}
-	for content in ["__discord.gg/code__", "_discord.gg/code_", "__discord.gg/code__x__"] {
-		assert!(find(content).contains(&("code".into(), true)), "{content}");
-	}
-	for content in
-		["discord.com/channels/1/2", "https://discord.gg", "discord.gg/", "discord.com/invite", "evil.com/invite/code"]
-	{
+	assert!(find("__discord.gg/code__x__").contains(&("code".into(), true)));
+	for content in [
+		"discord.com/channels/1/2",
+		"https://discord.gg",
+		"discord.gg/",
+		"discord.com/invite",
+		"evil.com/invite/code",
+		"https://discord.me@example.com/docs",
+	] {
 		assert_eq!(find(content), [], "{content}");
 	}
 

@@ -63,7 +63,7 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 		// One of them may be an invite.
 		return vec![Invite { code: "".into(), official: false }];
 	};
-	let linked = links.into_iter().flat_map(|link| link.hosts.into_iter().map(move |host| (host, link.path.clone())));
+	let linked = links.iter().flat_map(|link| link.destinations().iter().map(|host| (host.clone(), link.path.clone())));
 
 	let mut invites = Vec::new();
 	for invite in plain.chain(linked).flat_map(|(host, path)| read(&host, &path)) {
@@ -75,8 +75,8 @@ pub fn find(content: &str, ignored: &[Box<str>]) -> Vec<Invite> {
 	invites
 }
 
-/// The invite, and the one before an underscore. Markdown may end the link there,
-/// and Discord's codes have none.
+/// The invite, and the one before an underscore in the middle. Markdown may also
+/// end the link there.
 fn read(host: &str, path: &str) -> impl Iterator<Item = Invite> + use<> {
 	let invite = read_path(host, path);
 	let shorter = invite.as_ref().filter(|invite| invite.official).and_then(|invite| invite.code.split_once('_'));
@@ -111,5 +111,6 @@ fn read_path(host: &str, path: &str) -> Option<Invite> {
 		None => return None,
 	};
 	let code = code.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-')).next()?;
-	Invite::new(code, !is_other)
+	// Discord's codes have no underscores, so those at the end are of Markdown.
+	Invite::new(if is_other { code } else { code.trim_end_matches('_') }, !is_other)
 }

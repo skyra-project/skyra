@@ -7,12 +7,14 @@ import type { TFunction } from '@sapphire/plugin-i18next';
 import type { Guild } from 'discord.js';
 
 export async function resolveCaseId(parameter: string, t: TFunction, guild: Guild): Promise<Result<number, UserError>> {
-	const maximum = await getModeration(guild).getCurrentId();
-	if (maximum === 0) return err(new UserError({ identifier: LanguageKeys.Arguments.CaseNoEntries }));
+	const moderation = getModeration(guild);
+	const maximum = await moderation.getCurrentId();
+	// The entries imported in September 2018 start at 0, so 0 is also the latest ID in servers with a single one:
+	if (maximum === 0 && (await moderation.fetch(0)) === null) return err(new UserError({ identifier: LanguageKeys.Arguments.CaseNoEntries }));
 
 	if (t(LanguageKeys.Arguments.CaseLatestOptions).includes(parameter)) return ok(maximum);
-	return Resolvers.resolveInteger(parameter, { minimum: 1, maximum }) //
-		.mapErr((error) => new UserError({ identifier: translate(error), context: { parameter, minimum: 1, maximum } }));
+	return Resolvers.resolveInteger(parameter, { minimum: 0, maximum }) //
+		.mapErr((error) => new UserError({ identifier: translate(error), context: { parameter, minimum: 0, maximum } }));
 }
 
 export async function resolveCase(parameter: string, t: TFunction, guild: Guild): Promise<Result<ModerationManager.Entry, UserError>> {

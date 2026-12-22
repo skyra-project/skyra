@@ -59,7 +59,7 @@ export class UserCommand extends SkyraSubcommand {
 					.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 					.addSubcommand((subcommand) =>
 						applyLocalizedBuilder(subcommand, Root.View) //
-							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(1).setRequired(true))
+							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(0).setRequired(true))
 							.addBooleanOption((option) => applyLocalizedBuilder(option, Root.OptionsShow))
 					)
 					.addSubcommand((subcommand) =>
@@ -91,17 +91,17 @@ export class UserCommand extends SkyraSubcommand {
 					)
 					.addSubcommand((subcommand) =>
 						applyLocalizedBuilder(subcommand, Root.Edit) //
-							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(1).setRequired(true))
+							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(0).setRequired(true))
 							.addStringOption((option) => applyLocalizedBuilder(option, Root.OptionsReason).setMaxLength(200))
 							.addStringOption((option) => applyLocalizedBuilder(option, Root.OptionsDuration).setMaxLength(50))
 					)
 					.addSubcommand((subcommand) =>
 						applyLocalizedBuilder(subcommand, Root.Archive) //
-							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(1).setRequired(true))
+							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(0).setRequired(true))
 					)
 					.addSubcommand((subcommand) =>
 						applyLocalizedBuilder(subcommand, Root.Delete) //
-							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(1).setRequired(true))
+							.addIntegerOption((option) => applyLocalizedBuilder(option, Root.OptionsCase).setMinValue(0).setRequired(true))
 					),
 			{
 				idHints: [
@@ -151,7 +151,8 @@ export class UserCommand extends SkyraSubcommand {
 				return interaction.reply({ content, flags: MessageFlags.Ephemeral });
 			}
 
-			if (entry.isCompleted()) {
+			// Imported entries have no creation date to count the duration from:
+			if (entry.isCompleted() || entry.createdAt === null) {
 				const content = t(Root.TimeNotAllowedInCompletedEntries, { caseId: entry.id });
 				return interaction.reply({ content, flags: MessageFlags.Ephemeral });
 			}
@@ -236,16 +237,16 @@ export class UserCommand extends SkyraSubcommand {
 
 	#listDetailsEntry(t: TFunction, entry: ModerationManager.Entry, displayUser: boolean): EmbedField {
 		const moderatorEmoji = isUserSelf(entry.moderatorId) ? Emojis.AutoModerator : Emojis.Moderator;
-		const lines = [
-			`${Emojis.Calendar} ${time(seconds.fromMilliseconds(entry.createdAt), TimestampStyles.ShortDateTime)}`,
-			t(Root.ListDetailsModerator, { emoji: moderatorEmoji, mention: userMention(entry.moderatorId), userId: entry.moderatorId })
-		];
+		const lines = [t(Root.ListDetailsModerator, { emoji: moderatorEmoji, mention: userMention(entry.moderatorId), userId: entry.moderatorId })];
+		if (entry.createdAt !== null) {
+			lines.unshift(`${Emojis.Calendar} ${time(seconds.fromMilliseconds(entry.createdAt), TimestampStyles.ShortDateTime)}`);
+		}
 		if (displayUser && entry.userId) {
 			lines.push(t(Root.ListDetailsUser, { emoji: Emojis.ShieldMember, mention: userMention(entry.userId), userId: entry.userId }));
 		}
 
-		if (!isNullishOrZero(entry.duration) && !entry.expired) {
-			const timestamp = time(seconds.fromMilliseconds(entry.expiresTimestamp!), TimestampStyles.RelativeTime);
+		if (entry.expiresTimestamp !== null && !entry.expired) {
+			const timestamp = time(seconds.fromMilliseconds(entry.expiresTimestamp), TimestampStyles.RelativeTime);
 			lines.push(t(Root.ListDetailsExpires, { emoji: Emojis.Hourglass, time: timestamp }));
 		}
 

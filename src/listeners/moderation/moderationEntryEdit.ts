@@ -94,7 +94,8 @@ export class UserListener extends Listener {
 			message.attachments.size === 0 &&
 			message.embeds.length === 1 &&
 			this.#validateModerationLogMessageEmbed(message.embeds[0]) &&
-			message.embeds[0].footer!.text.includes(caseId.toString())
+			// Match the whole number, otherwise case 0 would also match cases 10, 20, etc.:
+			message.embeds[0].footer!.text.match(/\d+/)?.[0] === caseId.toString()
 		);
 	}
 

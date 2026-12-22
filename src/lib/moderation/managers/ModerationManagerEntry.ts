@@ -17,9 +17,10 @@ export class ModerationManagerEntry<Type extends TypeVariation = TypeVariation> 
 	public readonly id: number;
 
 	/**
-	 * The timestamp when the moderation entry was created.
+	 * The timestamp when the moderation entry was created, or `null` for the
+	 * entries imported in September 2018, whose dates were not kept.
 	 */
-	public readonly createdAt: number;
+	public readonly createdAt: number | null;
 
 	/**
 	 * The duration of the moderation entry since the creation.
@@ -164,10 +165,11 @@ export class ModerationManagerEntry<Type extends TypeVariation = TypeVariation> 
 	 *
 	 * @remarks
 	 *
-	 * If {@linkcode duration} is `null` or `0`, this property will be `null`.
+	 * If {@linkcode duration} is `null` or `0`, or {@linkcode createdAt} is
+	 * `null`, this property will be `null`.
 	 */
 	public get expiresTimestamp() {
-		return isNullishOrZero(this.duration) ? null : this.createdAt + this.duration;
+		return isNullishOrZero(this.duration) || this.createdAt === null ? null : this.createdAt + this.duration;
 	}
 
 	/**
@@ -295,7 +297,7 @@ export class ModerationManagerEntry<Type extends TypeVariation = TypeVariation> 
 
 		return new this({
 			id: entity.caseId,
-			createdAt: entity.createdAt ? entity.createdAt.getTime() : Date.now(),
+			createdAt: entity.createdAt?.getTime() ?? null,
 			duration: entity.duration,
 			extraData: entity.extraData as any,
 			guild,
@@ -312,7 +314,7 @@ export class ModerationManagerEntry<Type extends TypeVariation = TypeVariation> 
 export namespace ModerationManagerEntry {
 	export interface Data<Type extends TypeVariation = TypeVariation> {
 		id: number;
-		createdAt: number;
+		createdAt: number | null;
 		duration: bigint | number | null;
 		extraData: ExtraData<Type>;
 		guild: Guild;

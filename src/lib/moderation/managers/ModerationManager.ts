@@ -82,7 +82,7 @@ export class ModerationManager {
 		const minimumTime = Date.now() - seconds(30);
 		for (const entry of this.#cache.values()) {
 			if (entry.userId !== userId) continue;
-			if (entry.createdAt < minimumTime) break;
+			if ((entry.createdAt ?? 0) < minimumTime) break;
 			return entry;
 		}
 
@@ -265,7 +265,7 @@ export class ModerationManager {
 		const checkSoftBan = type === TypeVariation.Ban;
 		for (const entry of this.#cache.values()) {
 			// If it's not the same user target or if it's at least 1 minute old, skip:
-			if (userId !== entry.userId || entry.createdAt < minimumTime) continue;
+			if (userId !== entry.userId || (entry.createdAt ?? 0) < minimumTime) continue;
 
 			// If there was a log with the same type in the last minute, return true:
 			if (type === entry.type) return true;
@@ -367,7 +367,7 @@ export class ModerationManager {
 		await this.db.moderation.create({
 			data: {
 				caseId: entry.id,
-				createdAt: new Date(entry.createdAt),
+				createdAt: entry.createdAt === null ? null : new Date(entry.createdAt),
 				duration: entry.duration,
 				extraData: entry.extraData,
 				guildId: entry.guild.id,

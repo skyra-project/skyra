@@ -170,10 +170,13 @@ pub enum Refusal {
 	AboveYou,
 	EveryoneRole,
 	RoleAboveYou,
+	/// They only have the permission in the channel they are in.
+	OnlyHere(Permissions),
 	MoveMembers,
 }
 
 pub fn refused(deed: Deed<'_>, reason: Refusal) -> String {
+	const ASK: &str = "An administrator can give it to one of your roles.";
 	const MOVE_ROLE: &str = "Move my role higher in Server Settings > Roles, then try again.";
 	let (reason, way_out) = match reason {
 		Refusal::Yourself => ("because that's you", "Ask another moderator."),
@@ -183,10 +186,13 @@ pub fn refused(deed: Deed<'_>, reason: Refusal) -> String {
 		Refusal::AboveYou => ("because their highest role isn't below yours", "Ask someone with a higher role."),
 		Refusal::EveryoneRole => ("because everyone has that role", "Choose another role."),
 		Refusal::RoleAboveYou => ("because that role isn't below yours", "Ask someone with a higher role."),
-		Refusal::MoveMembers => (
-			"because you need the **Move Members** permission for it",
-			"An administrator can give it to one of your roles.",
-		),
+		Refusal::OnlyHere(Permissions::MUTE_MEMBERS) => {
+			("because you only have the **Mute Members** permission in this channel, not in the whole server", ASK)
+		}
+		Refusal::OnlyHere(_) => {
+			("because you only have the **Manage Roles** permission in this channel, not in the whole server", ASK)
+		}
+		Refusal::MoveMembers => ("because you need the **Move Members** permission in the whole server for it", ASK),
 	};
 	refusal(&format!("I can't {}, {reason}.", deed.plan()), way_out)
 }

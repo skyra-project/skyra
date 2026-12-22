@@ -254,9 +254,6 @@ impl Invocation {
 		if user == self.bot.me {
 			return Ok(Some(Refusal::Skyra));
 		}
-		if *action == Action::VoiceKick && !self.permissions.contains(Permissions::MOVE_MEMBERS) {
-			return Ok(Some(Refusal::MoveMembers));
-		}
 		let id = self.guild()?;
 		let roles = options.member(user).map(|member| &*member.roles);
 		// Discord compares the roles for these. The others only need a permission.
@@ -267,6 +264,21 @@ impl Invocation {
 		self.bot
 			.store
 			.read(id, |guild| {
+				let permissions = guild.permissions(self.user.id, &self.roles);
+				// Discord also accepts these from a channel, but they act on the
+				// whole server. Without either, the server allowed the command.
+				let server_wide = match action {
+					Action::RoleAdd(_) | Action::RoleRemove(_) => Permissions::MANAGE_ROLES,
+					Action::VoiceMute | Action::VoiceKick => Permissions::MUTE_MEMBERS,
+					_ => Permissions::empty(),
+				};
+				let only_here = server_wide & (self.permissions - permissions);
+				if !only_here.is_empty() {
+					return Some(Refusal::OnlyHere(only_here));
+				}
+				if *action == Action::VoiceKick && !permissions.contains(Permissions::MOVE_MEMBERS) {
+					return Some(Refusal::MoveMembers);
+				}
 				let is_owner = guild.meta.owner_id == self.user.id;
 				if guild.meta.owner_id == user {
 					return Some(Refusal::Owner);

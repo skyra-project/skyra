@@ -5,6 +5,7 @@ import {
 	readSettings,
 	remove,
 	reset,
+	SchemaGroup,
 	SchemaKey,
 	set,
 	writeSettingsTransaction,
@@ -53,6 +54,9 @@ const AssignableRoleKeys = new Set<GuildDataKey>([
 	'rolesRestrictedReaction',
 	'rolesRestrictedVoice'
 ]);
+
+/** The settings that no longer do anything. */
+const RemovedKeys = new Set<GuildDataKey>(['prefix', 'disableNaturalPrefix']);
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	aliases: ['settings', 'config', 'configs', 'configuration'],
@@ -177,7 +181,7 @@ export class UserCommand extends SkyraSubcommand {
 
 	async #show(guild: Guild, t: TFunction, key: string) {
 		const schemaValue = getConfigurableGroups().getPathString(key.toLowerCase());
-		if (schemaValue === null || schemaValue.dashboardOnly) this.error(Root.ConfGetNoExt, { key });
+		this.#assertKey(schemaValue, key);
 
 		const settings = await readSettings(guild);
 		const output = schemaValue.display(settings, t);
@@ -271,11 +275,15 @@ export class UserCommand extends SkyraSubcommand {
 		return isValidCustomEmoji(response) || isValidSerializedTwemoji(response) || isValidTwemoji(response) ? response : inlineCode(response);
 	}
 
+	#assertKey(value: SchemaGroup | SchemaKey | null, key: string): asserts value is SchemaGroup | SchemaKey {
+		// The prefixes are not used anymore, so the dashboard doesn't have them either:
+		if (value === null || (isSchemaKey(value) && RemovedKeys.has(value.property))) this.error(Root.ConfGetNoExt, { key });
+		if (value.dashboardOnly) this.error(LanguageKeys.Settings.DashboardOnlyKey);
+	}
+
 	#resolveKey(key: string) {
 		const value = getConfigurableGroups().getPathString(key.toLowerCase());
-		if (isNullish(value) || value.dashboardOnly) {
-			this.error(Root.ConfGetNoExt, { key });
-		}
+		this.#assertKey(value, key);
 
 		if (isSchemaKey(value)) {
 			return [value.name, value as SchemaKey] as const;

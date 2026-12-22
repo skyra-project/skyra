@@ -825,7 +825,7 @@
 				"The reason for kicking the user(s) from the voice channel. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires the permissions **{{ManageChannels, permissions}}** to create a temporary (hidden) voice channel, and **{{MoveMembers, permissions}}** to move the user to the temporary channel.\nAfter this, the channel is quickly deleted, making the user leave the voice channel.\nFor scared moderators, this command has almost no impact in the average user, as the channel is created in a way only me and the selected user can see and join, then quickly deleted.",
+		"extendedHelp": "This command requires **{{MoveMembers, permissions}}** and disconnects the user from their voice channel. They can join again if they have access to it.",
 		"examples": [
 			"@Pete",
 			"@Pete Spamming all channels"

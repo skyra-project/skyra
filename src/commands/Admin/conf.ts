@@ -55,8 +55,18 @@ const AssignableRoleKeys = new Set<GuildDataKey>([
 	'rolesRestrictedVoice'
 ]);
 
-/** The settings that no longer do anything. */
-const RemovedKeys = new Set<GuildDataKey>(['prefix', 'disableNaturalPrefix']);
+/** The settings that the dashboard doesn't have either. They have their own commands, or no longer do anything. */
+const UnavailableKeys = new Set<GuildDataKey>([
+	'commandAutoDelete',
+	'disabledCommandsChannels',
+	'disableNaturalPrefix',
+	'permissionsRoles',
+	'permissionsUsers',
+	'prefix',
+	'reactionRoles',
+	'rolesUniqueRoleSets',
+	'stickyRoles'
+]);
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	aliases: ['settings', 'config', 'configs', 'configuration'],
@@ -276,8 +286,7 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	#assertKey(value: SchemaGroup | SchemaKey | null, key: string): asserts value is SchemaGroup | SchemaKey {
-		// The prefixes are not used anymore, so the dashboard doesn't have them either:
-		if (value === null || (isSchemaKey(value) && RemovedKeys.has(value.property))) this.error(Root.ConfGetNoExt, { key });
+		if (value === null || (isSchemaKey(value) && UnavailableKeys.has(value.property))) this.error(Root.ConfGetNoExt, { key });
 		if (value.dashboardOnly) this.error(LanguageKeys.Settings.DashboardOnlyKey);
 	}
 

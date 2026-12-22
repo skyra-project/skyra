@@ -4,6 +4,7 @@ import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { hours, seconds } from '#utils/common';
 import { resolveTimeSpan } from '#utils/resolvers';
+import { getTag } from '#utils/util';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
@@ -65,9 +66,10 @@ export class UserCommand extends SkyraCommand {
 		if (!channel.manageable) throw t(Root.SlowmodeNotManageable, { channel: channelMention(channel.id) });
 
 		const cooldown = this.#resolveCooldown(t, interaction.options.getString('duration', true));
-		await channel.setRateLimitPerUser(seconds.fromMilliseconds(cooldown));
+		await channel.setRateLimitPerUser(seconds.fromMilliseconds(cooldown), t(Root.SlowmodeAuditLog, { user: getTag(interaction.user) }));
 
-		const content = cooldown === 0 ? t(Root.SlowmodeReset) : t(Root.SlowmodeSet, { cooldown });
+		const context = { channel: channelMention(channel.id), cooldown };
+		const content = cooldown === 0 ? t(Root.SlowmodeChannelReset, context) : t(Root.SlowmodeChannelSet, context);
 		return interaction.reply({ content, flags: MessageFlags.Ephemeral });
 	}
 

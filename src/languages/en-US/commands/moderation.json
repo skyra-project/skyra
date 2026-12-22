@@ -993,6 +993,9 @@
 	"chatInputModerationDmDescription": "Choose whether you get a direct message when you are moderated.",
 	"optionsModerationDmEnabledName": "enabled",
 	"optionsModerationDmEnabledDescription": "Whether to receive the direct messages.",
+	"slowmodeAuditLog": "Slowmode changed at the request of {{user}}",
+	"slowmodeChannelReset": "{{GREENTICK}} Slowmode is now off in {{channel}}.",
+	"slowmodeChannelSet": "{{GREENTICK}} Slowmode is now {{cooldown, duration}} in {{channel}}.",
 	"slowmodeInvalidChannel": "{{REDCROSS}} Slowmode can only be set in text channels.",
 	"slowmodeNotManageable": "{{REDCROSS}} I need the Manage Channels permission in {{channel}}.",
 	"slowmodeMissingPermissions": "{{REDCROSS}} You need the Manage Channels permission in {{channel}}."

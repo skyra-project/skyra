@@ -41,6 +41,11 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	 */
 	readonly #handled = new Set<number>();
 
+	/**
+	 * The tasks that are being retried, with the time they failed first.
+	 */
+	readonly #failing = new Map<number, number>();
+
 	public async run(data: ModerationData<T>): Promise<PartialResponseValue> {
 		const guild = this.container.client.guilds.cache.get(data.guildID);
 		// If the guild is not available, cancel the task.
@@ -50,20 +55,29 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		if (!guild.available) return { type: ResponseType.Update, value: new Date(Date.now() + seconds(20)) };
 
 		try {
-			// If the entry is already complete, Skyra restarted before the task was removed.
+			// If the entry is not pending anymore, the task could not be removed at the time.
 			const entry = await getModeration(guild).fetch(data.caseID);
-			if (entry?.isCompleted()) return { type: ResponseType.Finished };
+			if (isNullish(entry) || entry.isArchived() || entry.isCompleted()) return this.#finish(data);
 
-			if (!this.#handled.has(data.id)) await this.#handle(guild, data);
+			if (!this.#handled.has(data.id)) {
+				// The same can happen when a moderator changes the duration, so check that the entry has expired:
+				if (entry.duration === null) return this.#finish(data);
+				const expiresTimestamp = entry.expiresTimestamp ?? 0;
+				if (expiresTimestamp > Date.now()) return { type: ResponseType.Update, value: new Date(expiresTimestamp) };
+
+				// The failures from before the entry was extended do not count for the retry limit:
+				if ((this.#failing.get(data.id) ?? 0) < expiresTimestamp) this.#failing.delete(data.id);
+
+				await this.#handle(guild, data);
+			}
 
 			// Mark the moderation entry as complete.
 			await getModeration(guild).complete(data.caseID);
 		} catch (error) {
-			return this.#handleError(guild, data, error);
+			return this.#handleError(data, error);
 		}
 
-		this.#handled.delete(data.id);
-		return { type: ResponseType.Finished };
+		return this.#finish(data);
 	}
 
 	protected async getActionData<ContextType = never>(
@@ -87,6 +101,12 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		return error instanceof UserError && (error.identifier === Root.ActionRequiredMember || error.identifier === Root.ActionRoleNotConfigured);
 	}
 
+	#finish(data: ModerationData<T>): PartialResponseValue {
+		this.#handled.delete(data.id);
+		this.#failing.delete(data.id);
+		return { type: ResponseType.Finished };
+	}
+
 	async #handle(guild: Guild, data: ModerationData<T>) {
 		try {
 			await this.handle(guild, data);
@@ -98,34 +118,22 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		this.#handled.add(data.id);
 	}
 
-	async #handleError(guild: Guild, data: ModerationData<T>, error: unknown): Promise<PartialResponseValue> {
+	#handleError(data: ModerationData<T>, error: unknown): PartialResponseValue {
 		if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.TargetUserIsNotConnectedToVoice) {
 			this.container.logger.warn(`${getLogPrefix(this)} Case ${data.caseID} from ${data.guildID} did not end: user is not in a voice channel`);
-			return { type: ResponseType.Finished };
+			return this.#finish(data);
 		}
 
-		if (this.#isTemporary(error) && Date.now() < (await this.#fetchRetryLimit(guild, data))) {
+		// Retry for 24 hours since the first failure, or since Skyra started if that was later:
+		const failedAt = this.#failing.get(data.id) ?? Date.now();
+		if (this.#isTemporary(error) && Date.now() < failedAt + hours(24)) {
+			this.#failing.set(data.id, failedAt);
 			return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
 		}
 
 		// Let the schedule report the error:
-		this.#handled.delete(data.id);
+		this.#finish(data);
 		throw error;
-	}
-
-	/**
-	 * Retries last until 24 hours after the entry expired, or after Skyra started if that was later.
-	 */
-	async #fetchRetryLimit(guild: Guild, data: ModerationData<T>) {
-		const startTimestamp = Date.now() - process.uptime() * 1000;
-		try {
-			// The time of the task changes with each retry, so use the time the entry expires:
-			const entry = await getModeration(guild).fetch(data.caseID);
-			return Math.max(entry?.expiresTimestamp ?? 0, startTimestamp) + hours(24);
-		} catch {
-			// The database is not available, so the time is unknown:
-			return Infinity;
-		}
 	}
 
 	#isTemporary(error: unknown) {

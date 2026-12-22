@@ -47,8 +47,10 @@ export interface CommandPermissionProposal extends Omit<CommandPermissionChange,
 	 * differently: Discord always lets them use the command. When allowing, they're the denied roles whose members would get
 	 * in. When denying, they're the roles that Discord already allows.
 	 *
-	 * Users are here too when allowing, if they have the role and are only denied some subcommands: Discord can't hold that, so
-	 * they would get all of them.
+	 * Users are here too when allowing, if they have the role and are only denied some subcommands, as Discord can't hold that
+	 * and they would get all of them.
+	 *
+	 * Both include those who are denied all of Skyra in Discord, as a command's own permissions win over that.
 	 */
 	overlaps: Snowflake[];
 }
@@ -131,13 +133,16 @@ export function getRegisteredCommands(guildId: Snowflake): RegisteredCommand[] {
  */
 export async function previewCommandPermissions(guild: Guild, settings: ReadonlyGuildData, viewer: GuildMember): Promise<CommandPermissionsPreview> {
 	const commands = getRegisteredCommands(guild.id);
-	const [existing, fetched] = await Promise.all([
-		guild.commands.permissions.fetch({}),
-		Promise.all(settings.permissionsUsers.map((node) => resolveOnErrorCodes(guild.members.fetch(node.id), RESTJSONErrorCodes.UnknownMember)))
-	]);
+	const existing = await guild.commands.permissions.fetch({});
+	const application = existing.get(guild.client.application.id) ?? [];
+
+	// The users who can't use any of Skyra's commands matter too, as allowing one to a role of theirs would let them in:
+	const deniedUsers = application.filter((entry) => entry.type === ApplicationCommandPermissionType.User && !entry.permission);
+	const userIds = [...new Set([...settings.permissionsUsers, ...deniedUsers].map((entry) => entry.id))];
+	const fetched = await Promise.all(userIds.map((id) => resolveOnErrorCodes(guild.members.fetch(id), RESTJSONErrorCodes.UnknownMember)));
 	const members = fetched.filter((member) => !isNullish(member));
 	const absentUsers = await Promise.all(
-		settings.permissionsUsers.filter((_, index) => isNullish(fetched[index])).map((node) => fetchUserName(guild, node.id))
+		settings.permissionsUsers.filter((node) => !members.some((member) => member.id === node.id)).map((node) => fetchUserName(guild, node.id))
 	);
 
 	const skyra = new SkyraPermissions(guild, settings);
@@ -149,7 +154,6 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 			roles: [...member.roles.cache.keys()]
 		}))
 	];
-	const application = existing.get(guild.client.application.id) ?? [];
 
 	const proposals: CommandPermissionProposal[] = [];
 	let unchanged = 0;
@@ -192,7 +196,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 						? command.parts.map((part, index) => ({ name: part.name, permission: parts[index]?.permission ?? null }))
 						: null,
 				conflict: permission === null ? null : getConflict(guild.id, target, permission, foreign, application),
-				overlaps: permission === null ? [] : getOverlaps(guild.id, skyra, target, targets, permission, permissions, verdicts)
+				overlaps: permission === null ? [] : getOverlaps(guild.id, skyra, target, targets, permission, permissions, application, verdicts)
 			});
 		}
 	}
@@ -410,6 +414,7 @@ function getOverlaps(
 	targets: readonly Target[],
 	permission: boolean,
 	permissions: readonly ApplicationCommandPermissions[],
+	application: readonly ApplicationCommandPermissions[],
 	verdicts: ReadonlyMap<Snowflake, readonly (Verdict | null)[]>
 ): Snowflake[] {
 	// Users and everyone don't overlap, they always go before and after the roles:
@@ -423,10 +428,18 @@ function getOverlaps(
 
 	const isDeniedInSkyra = (id: Snowflake) => verdicts.get(id)?.some((verdict) => verdict?.permission === false) ?? false;
 
-	const roles = [...new Set([...skyra.roles, ...current.keys()])].filter((id) => {
+	// Being denied all of Skyra keeps nobody out of a command that is allowed to everyone, nor the members of a role that is
+	// allowed all of Skyra, as one allowed role is enough there too:
+	const isOpen = permissions.some((entry) => entry.id === guildId && entry.permission);
+	const isTargetAllowed = application.some((entry) => entry.id === target.id && entry.permission);
+	const isDeniedInApplication = (id: Snowflake) => !isOpen && application.some((entry) => entry.id === id && !entry.permission);
+
+	const applicationRoles = application.filter((entry) => entry.type === ApplicationCommandPermissionType.Role).map((entry) => entry.id);
+	const roles = [...new Set([...skyra.roles, ...current.keys(), ...applicationRoles])].filter((id) => {
 		if (id === target.id || id === guildId) return false;
 
 		if (!permission) return current.get(id) === true && !isAllowedOver(id, target.id);
+		if (isDeniedInApplication(id) && !isTargetAllowed && current.get(id) !== true) return true;
 		return isDeniedInSkyra(id) ? !isAllowedOver(target.id, id) : current.get(id) === false;
 	});
 	if (!permission) return roles;
@@ -435,8 +448,9 @@ function getOverlaps(
 		({ id, type, roles }) =>
 			type === ApplicationCommandPermissionType.User &&
 			roles.includes(target.id) &&
-			isDeniedInSkyra(id) &&
-			getPermission(verdicts.get(id)) === null &&
+			(isDeniedInSkyra(id) || isDeniedInApplication(id)) &&
+			// If the whole command is denied to them, they get their own permission, which wins over their roles':
+			getPermission(verdicts.get(id)) !== false &&
 			!permissions.some((entry) => entry.id === id)
 	);
 	return [...roles, ...users.map((user) => user.id)];

@@ -25,6 +25,9 @@ pub struct Link {
 	/// The hosts it may lead to, as browsers write them. There are several when
 	/// that depends on how much of the text Discord takes as the link.
 	pub hosts: Vec<String>,
+	/// Where in `hosts` those start that the path belongs to. The others are
+	/// before an `@`.
+	destination: usize,
 	/// What follows the host. It may have text that is not part of the link.
 	pub path: String,
 	/// Whether it starts with `www.` instead of a protocol.
@@ -161,17 +164,24 @@ fn find_in_word<'a>(word: &'a str, budget: &'a Budget) -> impl Iterator<Item = L
 }
 
 impl Link {
+	/// The hosts that the path belongs to.
+	pub fn destinations(&self) -> &[String] {
+		&self.hosts[self.destination..]
+	}
+
 	fn read(start: &str, has_protocol: bool, rest: &str, budget: &Budget) -> Option<Self> {
 		let is_bare = start.ends_with('.');
 		let (authority, path) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
 
 		let mut hosts = Vec::new();
+		let mut destination = 0;
 		if is_bare {
 			let end = authority.find(|c| !is_host(c)).unwrap_or(authority.len());
 			read_hosts(&format!("www.{}", &authority[..end]), false, &mut hosts, budget);
 		} else {
 			// What is before an `@` is a user name, unless the link ends before it.
 			for part in authority.split('@') {
+				destination = hosts.len();
 				let mut part = part;
 				if part.starts_with('[')
 					&& let Some(end) = part.find(']')
@@ -189,7 +199,7 @@ impl Link {
 				}
 			}
 		}
-		(!hosts.is_empty()).then(|| Self { hosts, path: path.to_owned(), is_bare })
+		(!hosts.is_empty()).then(|| Self { hosts, destination, path: path.to_owned(), is_bare })
 	}
 }
 

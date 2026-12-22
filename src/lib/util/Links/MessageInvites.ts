@@ -1,8 +1,5 @@
 import { cleanContent, findLinks } from '#utils/Links/MessageLinks';
 
-/** The most invites of Discord to look up in a message. */
-const MaximumInvites = 10;
-
 /** Discord also reads invites without a protocol. */
 const InviteRegExp = /(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)(?::\d*)?(?=[/\\]([^\s<]*))/gi;
 
@@ -21,7 +18,7 @@ export interface MessageInvite {
 /**
  * Finds the invites in a message, without repeats.
  * @param ignoredCodes The codes of the invites to leave out.
- * @returns The invites, or `null` if there are too many to read.
+ * @returns The invites, or `null` if there are too many links to read.
  */
 export function findInvites(content: string, ignoredCodes: readonly string[]): MessageInvite[] | null {
 	if (!hasInviteDomain(content)) return [];
@@ -47,8 +44,7 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 		for (const host of destinations) add(host, path);
 	}
 
-	const values = [...invites.values()];
-	return values.filter((invite) => invite.official).length > MaximumInvites ? null : values;
+	return [...invites.values()];
 }
 
 /** Whether a text has the domain of an invite, however it is written. */

@@ -7,6 +7,7 @@ export const CapsFilterDm = FT<{ message: string }, string>('events/moderation:c
 export const CapsFilterFooter = T<string>('events/moderation:capsFilterFooter');
 export const InviteFilterAlert = FT<{ user: string }, string>('events/moderation:inviteFilterAlert');
 export const InviteFilterLog = FT<{ links: readonly string[]; count: number }, string>('events/moderation:inviteFilterLog');
+export const InviteFilterLogTooMany = T('events/moderation:inviteFilterLogTooMany');
 export const InviteFooter = T<string>('events/moderation:inviteLink');
 export const LinkFooter = T<string>('events/moderation:link');
 export const LinkMissing = FT<{ user: string }, string>('events/moderation:nolink');

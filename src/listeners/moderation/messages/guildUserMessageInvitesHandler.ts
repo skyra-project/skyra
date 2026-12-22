@@ -2,14 +2,20 @@ import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationMessageListener } from '#lib/moderation';
 import type { GuildMessage } from '#lib/types';
-import { findInvites } from '#utils/Links/MessageInvites';
+import { findInvites, type MessageInvite } from '#utils/Links/MessageInvites';
+import { minutes } from '#utils/common';
 import { Colors } from '#utils/constants';
 import { deleteMessage, sendTemporaryMessage } from '#utils/functions';
 import { getFullEmbedAuthor } from '#utils/util';
 import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import type { TFunction } from '@sapphire/plugin-i18next';
+import { RateLimitManager } from '@sapphire/ratelimits';
+import { chunk, cutText, partition } from '@sapphire/utilities';
 import type { TextChannel } from 'discord.js';
+
+/** The most invites to look up at the same time. */
+const BatchSize = 10;
 
 @ApplyOptions<ModerationMessageListener.Options>({
 	reasonLanguageKey: LanguageKeys.Events.Moderation.Messages.ModerationInvites,
@@ -25,6 +31,9 @@ import type { TextChannel } from 'discord.js';
 	}
 })
 export class UserModerationMessageListener extends ModerationMessageListener {
+	/** The extra batches that a server can look up, as all servers share the bot's limit of requests. */
+	private readonly batches = new RateLimitManager(minutes(1), 10);
+
 	protected async preProcess(message: GuildMessage): Promise<string[] | null> {
 		if (message.content.length === 0) return null;
 
@@ -32,13 +41,30 @@ export class UserModerationMessageListener extends ModerationMessageListener {
 		const invites = findInvites(message.content, settings.selfmodInvitesIgnoredCodes);
 		if (invites === null) return [];
 
-		const results = await Promise.allSettled(invites.map(({ code, url, official }) => (official ? this.scanLink(message, url, code) : url)));
-		const resolved = results.map((result) => (result.status === 'fulfilled' ? result.value : null)).filter((invite) => invite !== null);
-		if (resolved.length > 0) return resolved;
+		// Only Discord's invites that are not cached need a request.
+		const [pending, known] = partition(invites, ({ code, official }) => official && !message.client.invites.has(code));
+		const blocked: string[] = [];
+		const errors: unknown[] = [];
+		for (const [index, batch] of [known, ...chunk(pending, BatchSize)].entries()) {
+			if (index > 1) {
+				if (blocked.length > 0) break;
+
+				const limit = this.batches.acquire(message.guild.id);
+				if (limit.limited) return [];
+				limit.consume();
+			}
+
+			const results = await Promise.allSettled(batch.map((invite) => this.scanInvite(message, invite)));
+			for (const result of results) {
+				if (result.status === 'rejected') errors.push(result.reason);
+				else if (result.value !== null) blocked.push(result.value);
+			}
+		}
+
+		if (blocked.length > 0) return blocked;
 
 		// An invite that failed to load must not hide the others, so report it last.
-		const failed = results.find((result) => result.status === 'rejected');
-		if (failed) throw failed.reason;
+		if (errors.length > 0) throw errors[0];
 		return null;
 	}
 
@@ -51,16 +77,20 @@ export class UserModerationMessageListener extends ModerationMessageListener {
 	}
 
 	protected onLogMessage(message: GuildMessage, t: TFunction, links: readonly string[]) {
+		const description =
+			links.length === 0
+				? t(LanguageKeys.Events.Moderation.Messages.InviteFilterLogTooMany)
+				: t(LanguageKeys.Events.Moderation.Messages.InviteFilterLog, { links, count: links.length });
 		return new EmbedBuilder()
 			.setColor(Colors.Red)
 			.setAuthor(getFullEmbedAuthor(message.author, message.url))
-			.setDescription(t(LanguageKeys.Events.Moderation.Messages.InviteFilterLog, { links, count: links.length }))
+			.setDescription(cutText(description, 4096))
 			.setFooter({ text: `#${(message.channel as TextChannel).name} | ${t(LanguageKeys.Events.Moderation.Messages.InviteFooter)}` })
 			.setTimestamp();
 	}
 
-	private async scanLink(message: GuildMessage, url: string, code: string) {
-		return (await this.fetchIfAllowedInvite(message, code)) ? null : url;
+	private async scanInvite(message: GuildMessage, { code, url, official }: MessageInvite) {
+		return official && (await this.fetchIfAllowedInvite(message, code)) ? null : url;
 	}
 
 	private async fetchIfAllowedInvite(message: GuildMessage, code: string) {

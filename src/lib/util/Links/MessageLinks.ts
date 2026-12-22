@@ -25,7 +25,21 @@ const BracketLinkRegExp = /<(?=([\0-\x1F]*h[\t\n\r]*t[\t\n\r]*t[\t\n\r]*p[^ >]*)
 const MaskedLinkRegExp = /\]\([\s<]*/g;
 const MaskedProtocolRegExp = /[\0-\x1F]*https?\\?:/iy; // eslint-disable-line no-control-regex
 
+/** What needs attention in the target of a masked link. */
+const TargetStopRegExp = /[\s()\\]/g;
+
 const NotHostRegExp = /[^0-9A-Za-z._%\-\x80-\uFFFF]/;
+const SymbolRegExp = /(?=[^0-9A-Za-z._%\-\x80-\uFFFF])/;
+
+/** The characters that make a link invalid when they are in its host. */
+const ForbiddenRegExp = /[\0-\x20<>[\]^|\x7F]/; // eslint-disable-line no-control-regex
+
+/** An allowed entry that is only a host. */
+const HostEntryRegExp = /^(?:[^/\\?#@:]+|\[[^\]]*\])$/;
+
+/** The start of a link that has no slashes before it. */
+const NestedStartRegExp = /https?:|www\./i;
+
 const NotLetterRegExp = /[^\p{ASCII}\p{Alphabetic}\p{N}\u3002\uFF0E\uFF61]/u;
 const NotLatinRegExp = /[\u0250-\u1DFF\u1F00-\uFFFF]/;
 
@@ -51,7 +65,7 @@ export function hasBlockedLink(content: string, allowed: readonly string[]): boo
 	if (links === null) return true;
 	if (links.length === 0) return false;
 
-	const allowedHosts = new Set(allowed.map((entry) => trimDots(parseHost(entry) ?? entry)));
+	const allowedHosts = new Set(allowed.map((entry) => (HostEntryRegExp.test(entry) ? trimDots(parseHost(entry) ?? entry) : entry)));
 	const isAllowed = (host: string) => DiscordHostRegExp.test(host) || allowedHosts.has(host);
 	return links.some(({ hosts, isBare }) => !hosts.every((host) => isAllowed(host) || (isBare && isAllowed(host.replace(/^www\./, '')))));
 }
@@ -98,7 +112,11 @@ class LinkReader {
 			const start = match.index + match[0].length;
 			MaskedProtocolRegExp.lastIndex = start;
 			if (!MaskedProtocolRegExp.test(this.content)) continue;
-			this.readTarget(this.getMaskedTarget(start).replace(MarkdownEscapeRegExp, '$1'));
+
+			// A target without an end takes the rest of the message, so many of them take long to read.
+			const target = this.getMaskedTarget(start);
+			this.reads += Math.floor(target.length / 100);
+			this.readTarget(target.replace(MarkdownEscapeRegExp, '$1'));
 		}
 
 		return this.isFull ? null : this.links;
@@ -119,16 +137,19 @@ class LinkReader {
 			const slashes = match.index + Math.max(start.search(/[/\\]/), 0);
 			const hasProtocol = /https?:$/i.test(word.slice(Math.max(slashes - 6, 0), slashes));
 			const link = this.readLink(start, hasProtocol, rest);
-			if (link === null) {
-				position = end + indexOrEnd(rest, NotHostRegExp);
-				continue;
-			}
+			position = end + indexOrEnd(rest, NotHostRegExp);
+			if (link === null) continue;
 
 			// Discord takes everything up to a space as the path, but only of links that start like this.
-			const isLink = start === 'http://' || start === 'https://';
-			const authority = rest.length - link.path.length;
-			position = end + (isLink ? Math.max(indexOrEnd(rest, MarkdownEndRegExp), authority) : authority);
 			this.links.push(link);
+			if (start !== 'http://' && start !== 'https://') continue;
+
+			// Another link may follow the host directly.
+			const authority = rest.slice(0, rest.length - link.path.length);
+			const host = authority.lastIndexOf('@') + 1;
+			const symbol = host + indexOrEnd(authority.slice(host), NotHostRegExp);
+			position =
+				end + (NestedStartRegExp.test(authority.slice(symbol)) ? symbol : Math.max(indexOrEnd(rest, MarkdownEndRegExp), authority.length));
 		}
 	}
 
@@ -148,10 +169,14 @@ class LinkReader {
 		const { content } = this;
 		const lastClose = content.lastIndexOf(')');
 		let position = start;
-		while (position < content.length && !/[\s)]/.test(content[position])) {
-			const character = content[position++];
-			if (character === '(' && position <= lastClose) position = content.indexOf(')', position) + 1;
-			else if (character === '\\') position++;
+		while (position < content.length) {
+			TargetStopRegExp.lastIndex = position;
+			position = TargetStopRegExp.exec(content)?.index ?? content.length;
+
+			const character = content[position];
+			if (character === '\\') position += 2;
+			else if (character === '(') position = position < lastClose ? content.indexOf(')', position) + 1 : position + 1;
+			else break;
 		}
 
 		return content.slice(start, position);
@@ -165,7 +190,13 @@ class LinkReader {
 		const users = new Set<string>();
 		const destinations = new Set<string>();
 		if (isBare) {
-			this.readHosts(`www.${authority.slice(0, indexOrEnd(authority, NotHostRegExp))}`, false, destinations);
+			const text = authority.slice(0, indexOrEnd(authority, NotHostRegExp));
+			this.readHosts(`www.${text}`, false, destinations);
+
+			// A word can end in "www", so one label after it is not enough.
+			for (const host of destinations) {
+				if (host.split('.').length < 3) destinations.delete(host);
+			}
 		} else {
 			// What is before an `@` is a user name, unless the link ends before it.
 			const parts = authority.split('@');
@@ -182,18 +213,19 @@ class LinkReader {
 		const address = /^\[[^\]]*\]/.exec(part)?.[0];
 		if (address !== undefined) {
 			this.readHost(address, true, hosts);
-			part = part.slice(address.length);
+			return;
 		}
 
-		// Browsers accept most symbols in a host, but Markdown may end it there.
-		const [whole] = part.split(':', 1);
-		if (NotHostRegExp.test(whole)) {
-			this.reads++;
-			this.readHost(whole, false, hosts);
-		}
+		// What follows a colon is a port or a password.
+		const [text] = part.split(':', 1);
+		const end = indexOrEnd(text, NotHostRegExp);
+		this.readHosts(text.slice(0, end), hasProtocol, hosts);
+		if (!hasProtocol) return;
 
-		for (const [index, text] of part.split(NotHostRegExp).entries()) {
-			this.readHosts(text, index === 0 && hasProtocol, hosts);
+		// Browsers accept other symbols in a subdomain, so the text after one may be the end of a longer host.
+		const others = text.slice(end, indexOrEnd(text, ForbiddenRegExp)).split(SymbolRegExp);
+		for (const other of others) {
+			if (other.length > 1) this.readHosts(other, false, hosts);
 		}
 	}
 
@@ -239,7 +271,10 @@ function readHostname(text: string): string | null {
 	if (host === 'localhost' || host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host)) return host;
 
 	const labels = host.split('.');
-	return labels.length > 1 && KnownTLDs.has(labels.at(-1)!) && labels.every((label) => label.length > 0) ? host : null;
+	if (labels.length < 2 || !KnownTLDs.has(labels.at(-1)!) || labels.some((label) => label.length === 0)) return null;
+
+	// Only subdomains can have symbols.
+	return /^[\w-]+$/.test(labels.at(-2)!) ? host : null;
 }
 
 function parseHost(text: string): string | null {

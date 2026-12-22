@@ -15,7 +15,11 @@ describe('MessageLinks', () => {
 		'https://user:pass@allowed.com:443/',
 		'https://bücher.example.com',
 		'https://cdn.discordapp.com/x.png',
-		'https://media.discordapp.net/x.png'
+		'https://media.discordapp.net/x.png',
+		'awww.so cute',
+		'//console.log(user.name)',
+		'{"url":"https://allowed.com","name":"file.py"}',
+		'[a](https://allowed.com)[b.py](https://allowed.com)'
 	])('GIVEN %j THEN returns false', (content) => {
 		expect(hasBlockedLink(content, allowed)).toBe(false);
 	});
@@ -59,7 +63,7 @@ describe('MessageInvites', () => {
 		expect(findInvites('//a.b '.repeat(3000), [])).toEqual([]);
 	});
 
-	test('GIVEN too many invites THEN returns null', () => {
-		expect(findInvites(Array.from({ length: 11 }, (_, index) => `discord.gg/code${index}`).join(' '), [])).toBeNull();
+	test('GIVEN many invites THEN returns them all', () => {
+		expect(findInvites(Array.from({ length: 50 }, (_, index) => `discord.gg/code${index}`).join(' '), [])).toHaveLength(50);
 	});
 });

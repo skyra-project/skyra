@@ -11,6 +11,7 @@
 	"inviteFilterAlert": "{{REDCROSS}} Dear {{user}}, invite links aren't allowed here.",
 	"inviteFilterLog_one": "**Link**: {{links, list(conjunction)}}",
 	"inviteFilterLog_other": "**Links**: {{links, list(conjunction)}}",
+	"inviteFilterLogTooMany": "The message has too many links to check them all.",
 	"inviteLink": "Invite link",
 	"invites": "[Auto-Moderation] Triggered invite filter, no threshold.",
 	"invitesWithMaximum": "[Auto-Moderation] Triggered invite filter, reached {{amount}} out of {{maximum}} infractions.",

@@ -38,8 +38,9 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 		if (domain === undefined || segments > MaximumSegments) return;
 
 		const parts = path.split(/[?#]/, 1)[0].split(/[/\\]/);
-		if (DotsRegExp.test(path)) segments += parts.length;
-		for (const names of readPaths(parts)) {
+		const hasDots = DotsRegExp.test(path);
+		if (hasDots) segments += parts.length;
+		for (const names of readPaths(parts, hasDots)) {
 			const invite = readInvite(domain, names);
 			if (invite === null) continue;
 
@@ -79,10 +80,12 @@ function normalizeText(text: string): string {
  * Resolves the dots of a path like a browser. The link may end before any of them, so it also gives the paths until each.
  * @returns The first two names of every path.
  */
-function* readPaths(parts: readonly string[]): Generator<readonly string[]> {
+function* readPaths(parts: readonly string[], hasDots: boolean): Generator<readonly string[]> {
 	const parents: (readonly string[])[] = [];
 	let names: readonly string[] = [];
 	for (const part of parts.slice(1)) {
+		if (!hasDots && names.length === 2) break;
+
 		const text = part.replace(/%([0-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
 		if (text === '.') continue;
 		if (text === '..') {

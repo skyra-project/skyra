@@ -1,6 +1,6 @@
 {
 	"discordAbortError": "I had a small network error when messaging Discord. Please run this command again!",
-	"fetchBansFail": "Failed to fetch bans. Do I have the **{{ADMINISTRATOR, permissions}}** permission?",
+	"fetchBansFail": "Failed to fetch bans. Do I have the **{{Administrator, permissions}}** permission?",
 	"helpTitles": {
 		"aliases": "🖇️ | **Aliases**",
 		"usages": "📝 | **Command Usage**",

@@ -71,8 +71,9 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 						})
 					);
 				}
-			} catch {
-				// noop, this try/catch is only here so we don't get a runtime error.
+			} catch (error) {
+				// Only log the type, as the rest of the error can have the request or the stream's details.
+				this.container.logger.error(`[TWITCH] Failed to announce a stream: ${(error as Error).constructor.name}`);
 			}
 		}
 	}
@@ -83,7 +84,7 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 			gameName: streamData?.game_name,
 			language: streamData?.language,
 			startedAt: new Date(notification.started_at),
-			title: this.escapeText(streamData?.title),
+			title: this.escapeText(streamData?.title) || this.escapeText(notification.broadcaster_user_name),
 			userName: notification.broadcaster_user_name,
 			viewerCount: streamData?.viewer_count,
 			embedImageUrl: streamData?.thumbnail_url.replace(this.kTwitchImageReplacerRegex, '128')

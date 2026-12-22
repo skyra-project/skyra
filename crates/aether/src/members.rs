@@ -54,12 +54,14 @@ impl Bot {
 		problem: &'static str,
 		attempt: impl Fn(Arc<Self>) -> F + Send + 'static,
 	) where
-		F: Future<Output = Result<()>> + Send,
+		F: Future<Output = Result<()>> + Send + 'static,
 	{
 		let bot = Arc::clone(self);
 		tokio::spawn(async move {
 			for wait in [5, 60, 600, 0] {
-				match attempt(Arc::clone(&bot)).await {
+				// A stopping process waits for an attempt, but not for the next one.
+				let attempt = bot.tasks.spawn(attempt(Arc::clone(&bot)));
+				match attempt.await.expect("welcoming someone does not panic") {
 					// They left again.
 					Ok(()) | Err(ModerationError::NotMember) => return,
 					Err(error) => {

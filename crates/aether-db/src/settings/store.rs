@@ -116,9 +116,11 @@ impl Edit<'_> {
 		let on_change = Arc::clone(&store.on_change);
 		let save = async move {
 			let _lock = lock;
-			// It may be written even if this fails, so it has to be read again.
-			cache.write().remove(&guild);
-			upsert(guild, &settings, &changes).build().execute(&pool).await?;
+			if let Err(error) = upsert(guild, &settings, &changes).build().execute(&pool).await {
+				// It may be written anyway, so it has to be read again.
+				cache.write().remove(&guild);
+				return Err(error);
+			}
 			let settings = Arc::new(settings);
 			cache.write().insert(guild, Arc::clone(&settings));
 			on_change(guild, &settings);

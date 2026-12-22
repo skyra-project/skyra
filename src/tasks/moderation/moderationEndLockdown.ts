@@ -18,7 +18,8 @@ export class UserTask extends Task {
 		try {
 			const t = await fetchT(guild);
 			await endLockdown(guild, data.id, data, t(LanguageKeys.Commands.Lockdown.AuditLogExpired));
-			return { type: ResponseType.Finished };
+			// It is deleted by now, so there is nothing left to do with it:
+			return { type: ResponseType.Ignore };
 		} catch (error) {
 			if (error instanceof HTTPError || (error as Error).name === 'AbortError') return this.#retry();
 			if (error instanceof DiscordAPIError && UnknownErrors.includes(error.code)) return { type: ResponseType.Finished };

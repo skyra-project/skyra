@@ -42,7 +42,9 @@ import {
 	TimestampStyles,
 	channelMention,
 	time,
+	type GuildMember,
 	type Role,
+	type Snowflake,
 	type User
 } from 'discord.js';
 
@@ -96,6 +98,7 @@ export class UserCommand extends SkyraCommand {
 		const name = Actions.find((action) => action === context.commandName) ?? (await args.pick('enum', { enum: [...Actions] }).catch(() => null));
 		const role = await args.pick('roleName').catch(() => message.guild.roles.everyone);
 		const channel = args.finished ? message.channel : await args.pick('textChannelName');
+		if (channel.isThread()) this.#assertChannelAccess(t, message.member, message.channelId, channel);
 
 		const action = name ?? (this.#isLocked(channel, role) ? 'unlock' : 'lock');
 		if (action === 'unlock') {
@@ -123,7 +126,7 @@ export class UserCommand extends SkyraCommand {
 			if (!channel) throw t(Root.NotFound);
 		}
 
-		if (channel) this.#assertChannelAccess(t, interaction, channel);
+		if (channel) this.#assertChannelAccess(t, interaction.member, interaction.channelId, channel);
 		else this.#assertGuildAccess(t, interaction, role);
 
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -143,11 +146,11 @@ export class UserCommand extends SkyraCommand {
 	/**
 	 * Discord only checks the command's permissions in the channel it was used in, and those don't include managing threads.
 	 */
-	#assertChannelAccess(t: TFunction, interaction: SkyraCommand.ChatInputInteraction, channel: LockdownChannel | LockdownThreadChannel) {
-		if (channel.id === interaction.channelId && !channel.isThread()) return;
+	#assertChannelAccess(t: TFunction, member: GuildMember, currentId: Snowflake, channel: LockdownChannel | LockdownThreadChannel) {
+		if (channel.id === currentId && !channel.isThread()) return;
 
 		const manage = channel.isThread() ? PermissionFlagsBits.ManageThreads : PermissionFlagsBits.ManageChannels | PermissionFlagsBits.ManageRoles;
-		if (channel.permissionsFor(interaction.member).has(PermissionFlagsBits.ViewChannel | manage)) return;
+		if (channel.permissionsFor(member).has(PermissionFlagsBits.ViewChannel | manage)) return;
 		throw t(Root.ChannelMissingPermissions, { channel: channelMention(channel.id) });
 	}
 

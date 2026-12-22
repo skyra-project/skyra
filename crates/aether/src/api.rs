@@ -2,7 +2,7 @@
 //! says which user it calls for. It must not be reachable from outside.
 
 use std::{
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	sync::Arc,
 	time::{Duration, Instant},
 };
@@ -13,7 +13,7 @@ use anyhow::Context;
 use axum::{
 	Extension, Json, Router,
 	body::Bytes,
-	extract::{Path, Request, State},
+	extract::{DefaultBodyLimit, Path, Request, State, rejection::BytesRejection},
 	http::{HeaderMap, HeaderValue, StatusCode, header::RETRY_AFTER},
 	middleware::{self, Next},
 	response::{IntoResponse, Response},
@@ -23,9 +23,10 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
-use tokio::task::JoinSet;
+use tokio::{sync::Semaphore, task::JoinSet};
 use twilight_model::{
 	application::command::CommandType,
+	guild::Permissions,
 	id::{
 		Id,
 		marker::{GuildMarker, RoleMarker, UserMarker},
@@ -44,17 +45,30 @@ type UserId = Id<UserMarker>;
 
 /// What Discord returns at most for a user.
 const MAXIMUM_GUILDS: usize = 200;
+/// Every setting at its longest is shorter, even with a few lists from before
+/// they had a maximum.
+const MAXIMUM_BODY: usize = 512 * 1024;
+/// How many members of the list of servers are looked up at once.
+const LOOKUPS: usize = 4;
 
 struct Api {
 	bot: Arc<Bot>,
 	secret: String,
 	limits: Limits,
+	managers: Managers,
+	lookups: Semaphore,
 }
 
 type Shared = State<Arc<Api>>;
 
 pub fn router(bot: Arc<Bot>, secret: String) -> Router {
-	let api = Arc::new(Api { bot, secret, limits: Limits::default() });
+	let api = Arc::new(Api {
+		bot,
+		secret,
+		limits: Limits::default(),
+		managers: Managers::default(),
+		lookups: Semaphore::new(LOOKUPS),
+	});
 	let commands = Json(list_commands());
 	Router::new()
 		.route("/languages", get(Json(LANGUAGES)))
@@ -63,6 +77,7 @@ pub fn router(bot: Arc<Bot>, secret: String) -> Router {
 		.route("/guilds/{id}/settings", get(get_settings).patch(change_settings))
 		.layer(middleware::from_fn_with_state(Arc::clone(&api), authenticate))
 		.route("/commands", get(commands))
+		.layer(DefaultBodyLimit::max(MAXIMUM_BODY))
 		.with_state(api)
 }
 
@@ -75,6 +90,8 @@ enum Error {
 	/// Skyra is not in the guild.
 	UnknownGuild,
 	Limited,
+	/// The body is too long, or did not arrive.
+	Body(BytesRejection),
 	/// Skyra does not know the guild yet.
 	Starting,
 	Unexpected(anyhow::Error),
@@ -96,6 +113,7 @@ impl IntoResponse for Error {
 			Self::Forbidden => (StatusCode::FORBIDDEN, "the user cannot manage the server"),
 			Self::UnknownGuild => (StatusCode::NOT_FOUND, "Skyra is not in the server"),
 			Self::Limited => (StatusCode::TOO_MANY_REQUESTS, "the user makes too many requests"),
+			Self::Body(error) => (error.status(), "the body is too long or incomplete"),
 			Self::Starting => (StatusCode::SERVICE_UNAVAILABLE, "Skyra is starting"),
 			Self::Unexpected(error) => {
 				tracing::error!(error = format!("{error:#}"), "the API failed");
@@ -147,14 +165,52 @@ impl Limits {
 	}
 }
 
+/// Who could manage which guild a moment ago, for the list of servers.
+#[derive(Default)]
+struct Managers(Mutex<HashMap<(GuildId, UserId), (Instant, bool)>>);
+
+impl Managers {
+	const LIFETIME: Duration = Duration::from_secs(60);
+
+	fn get(&self, guild: GuildId, user: UserId) -> Option<bool> {
+		let known = self.0.lock().get(&(guild, user)).copied();
+		known.filter(|(since, _)| since.elapsed() < Self::LIFETIME).map(|(_, is_manager)| is_manager)
+	}
+
+	fn set(&self, guild: GuildId, user: UserId, is_manager: bool) {
+		let mut known = self.0.lock();
+		if known.len() >= 10_000 {
+			known.retain(|_, (since, _)| since.elapsed() < Self::LIFETIME);
+		}
+		known.insert((guild, user), (Instant::now(), is_manager));
+	}
+}
+
 impl Api {
+	/// Whether a user may manage a guild, for the list of servers.
+	async fn is_manager(&self, guild: GuildId, user: UserId) -> anyhow::Result<bool> {
+		if let Some(is_manager) = self.managers.get(guild, user) {
+			return Ok(is_manager);
+		}
+		let _permit = self.lookups.acquire().await?;
+		// Another request may have looked it up meanwhile.
+		if let Some(is_manager) = self.managers.get(guild, user) {
+			return Ok(is_manager);
+		}
+		let is_manager = manager_roles(&self.bot, guild, user).await?.is_some();
+		self.managers.set(guild, user, is_manager);
+		Ok(is_manager)
+	}
+
 	/// The roles of a user who may manage the guild.
 	async fn authorize(&self, id: &str, user: UserId) -> Result<(GuildId, Vec<Id<RoleMarker>>)> {
 		let guild = id.parse().map_err(|_| Error::UnknownGuild)?;
 		if self.bot.store.read(guild, |_| ()).is_none() {
 			return Err(if self.bot.is_missing(guild) { Error::UnknownGuild } else { Error::Starting });
 		}
-		let roles = manager_roles(&self.bot, guild, user).await?.ok_or(Error::Forbidden)?;
+		let roles = manager_roles(&self.bot, guild, user).await?;
+		self.managers.set(guild, user, roles.is_some());
+		let roles = roles.ok_or(Error::Forbidden)?;
 		Ok((guild, roles))
 	}
 }
@@ -165,9 +221,13 @@ async fn manager_roles(bot: &Bot, guild: GuildId, user: UserId) -> anyhow::Resul
 	if bot.store.read(guild, |guild| guild.meta.owner_id == user) == Some(true) {
 		return Ok(Some(Vec::new()));
 	}
-	let Some(roles) = bot.member_roles(guild, user).await? else { return Ok(None) };
+	let Some((roles, is_timed_out)) = bot.member_roles(guild, user).await? else { return Ok(None) };
 	let settings = bot.settings.get(guild).await?;
-	let is_manager = bot.store.read(guild, |guild| access::is_manager(guild, &settings, user, &roles));
+	let is_manager = bot.store.read(guild, |guild| {
+		// Discord takes their permissions meanwhile, unless they are an administrator.
+		(!is_timed_out || guild.permissions(user, &roles).contains(Permissions::ADMINISTRATOR))
+			&& access::is_manager(guild, &settings, user, &roles)
+	});
 	Ok(is_manager.unwrap_or(false).then_some(roles))
 }
 
@@ -178,28 +238,30 @@ struct AccessBody {
 }
 
 /// Which of the guilds have Skyra, and whether the user may manage them.
-async fn get_access(State(api): Shared, Extension(user): Extension<UserId>, body: Bytes) -> Result<Json<Value>> {
+async fn get_access(
+	State(api): Shared,
+	Extension(user): Extension<UserId>,
+	body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>> {
+	let body = body.map_err(Error::Body)?;
 	let body = serde_json::from_slice::<AccessBody>(&body).ok().filter(|body| body.guild_ids.len() <= MAXIMUM_GUILDS);
 	let guilds = body.ok_or_else(|| Error::Invalid(vec![format!("guildIds: up to {MAXIMUM_GUILDS} IDs")]))?.guild_ids;
 
 	let mut access = JoinSet::new();
-	for guild in guilds {
+	for guild in guilds.into_iter().collect::<HashSet<_>>() {
 		if api.bot.is_missing(guild) {
 			continue;
 		}
-		let bot = Arc::clone(&api.bot);
+		let api = Arc::clone(&api);
 		access.spawn(async move {
 			// Discord is down for it, or she is still starting.
-			let is_known = bot.store.read(guild, |_| ()).is_some();
+			let is_known = api.bot.store.read(guild, |_| ()).is_some();
 			let can_manage = is_known
-				&& manager_roles(&bot, guild, user).await.map_or_else(
-					|error| {
-						// The other servers still work.
-						tracing::warn!(%guild, error = format!("{error:#}"), "could not look up who manages a server");
-						false
-					},
-					|roles| roles.is_some(),
-				);
+				&& api.is_manager(guild, user).await.unwrap_or_else(|error| {
+					// The other servers still work.
+					tracing::warn!(%guild, error = format!("{error:#}"), "could not look up who manages a server");
+					false
+				});
 			json!({ "id": guild, "canManage": can_manage })
 		});
 	}
@@ -280,8 +342,9 @@ async fn change_settings(
 	State(api): Shared,
 	Extension(user): Extension<UserId>,
 	Path(id): Path<String>,
-	body: Bytes,
+	body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>> {
+	let body = body.map_err(Error::Body)?;
 	let (guild, roles) = api.authorize(&id, user).await?;
 	let body = serde_json::from_slice::<ChangeBody>(&body).ok().filter(|body| body.guild_id == guild);
 	let data = body.ok_or_else(|| Error::Invalid(vec!["the body is not valid".to_owned()]))?.data;
@@ -293,7 +356,11 @@ async fn change_settings(
 	if !unknown.is_empty() {
 		return Err(Error::Invalid(unknown.into_iter().filter_map(Result::err).collect()));
 	}
-	let changes = changes.into_iter().filter_map(Result::ok).collect();
+	let changes = changes.into_iter().filter_map(Result::ok).collect::<Vec<_>>();
+	let mut seen = HashSet::new();
+	if let Some((key, _)) = changes.iter().find(|(key, _)| !seen.insert(&key.property)) {
+		return Err(Error::Invalid(vec![format!("{}: This setting is there twice", key.property)]));
+	}
 
 	let edit = api.bot.settings.edit(guild).await?;
 	let editor = Editor { user, roles: &roles };

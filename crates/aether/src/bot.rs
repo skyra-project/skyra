@@ -181,18 +181,28 @@ impl Bot {
 		has.unwrap_or(true)
 	}
 
-	/// The roles of a member, or `None` when the user is not one.
+	/// The roles of a member and whether they are timed out, or `None` when the
+	/// user is not one.
 	pub async fn member_roles(
 		&self,
 		guild: Id<GuildMarker>,
 		user: Id<UserMarker>,
-	) -> anyhow::Result<Option<Vec<Id<RoleMarker>>>> {
-		let kept = self.store.read(guild, |guild| Some(guild.members.as_ref()?.get(user)?.roles.to_vec()));
-		if let Some(roles) = kept.flatten() {
-			return Ok(Some(roles));
+	) -> anyhow::Result<Option<(Vec<Id<RoleMarker>>, bool)>> {
+		let is_timed_out =
+			|until: Option<i64>| until.is_some_and(|until| until > OffsetDateTime::now_utc().unix_timestamp());
+		let kept = self.store.read(guild, |guild| {
+			let member = guild.members.as_ref()?.get(user)?;
+			Some((member.roles.to_vec(), is_timed_out(member.timeout_until.map(i64::from))))
+		});
+		if let Some(member) = kept.flatten() {
+			return Ok(Some(member));
 		}
 		match self.http.guild_member(guild, user).await {
-			Ok(response) => Ok(Some(response.model().await?.roles)),
+			Ok(response) => {
+				let member = response.model().await?;
+				let until = member.communication_disabled_until.map(|until| until.as_secs());
+				Ok(Some((member.roles, is_timed_out(until))))
+			}
 			Err(error) if matches!(error_code(&error), Some(10_004 | 10_007 | 10_013)) => Ok(None),
 			Err(error) => Err(error.into()),
 		}

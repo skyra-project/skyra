@@ -1,8 +1,12 @@
 -- Drops the custom commands column, left by a feature that no longer exists. Databases created with Prisma do not have it.
--- This cannot be undone: take a backup first, stop the bot, and set how many servers with custom commands you expect to delete:
+-- This cannot be undone: take a backup first, stop the bot, and set how many servers with custom commands you expect to delete, as a PostgreSQL superuser:
 -- ALTER DATABASE skyra SET skyra.expected_custom_commands = '<number>';
+-- If it stops, correct the number and run `prisma migrate resolve --rolled-back 20261222110300_07_drop_custom_commands` before trying again.
+-- Prisma then refuses to run the next files. psql does not, so do not run them yourself.
 -- The deleted data stays in the files on disk until `VACUUM FULL ANALYZE` runs afterwards.
--- To keep a copy, export it first. `set -C` keeps a second run from emptying the file:
+-- To keep a copy, export it first, and do not continue until the file has that many rows. psql refuses the
+-- `?schema=public` of Prisma's address, so remove it. `set -C` keeps a second run from emptying the file, but a failed
+-- run leaves an empty one, which has to be deleted before trying again:
 -- set -C; psql "$DATABASE_URL" -c "COPY (SELECT id, \"custom-commands\" FROM public.guilds WHERE \"custom-commands\" <> '[]') TO STDOUT CSV HEADER" > custom-commands.csv
 DO $$
 DECLARE

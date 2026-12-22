@@ -1,7 +1,11 @@
 -- Drops the giveaways table, left by a feature that no longer exists. Databases created with Prisma do not have it.
--- This cannot be undone: take a backup first, stop the bot, and set how many giveaways you expect to delete:
+-- This cannot be undone: take a backup first, stop the bot, and set how many giveaways you expect to delete, as a PostgreSQL superuser:
 -- ALTER DATABASE skyra SET skyra.expected_giveaways = '<number>';
--- To keep a copy, export it first. `set -C` keeps a second run from emptying the file:
+-- If it stops, correct the number and run `prisma migrate resolve --rolled-back 20261222110200_06_drop_giveaways` before trying again.
+-- Prisma then refuses to run the next files. psql does not, so do not run them yourself.
+-- To keep a copy, export it first, and do not continue until the file has that many rows. psql refuses the
+-- `?schema=public` of Prisma's address, so remove it. `set -C` keeps a second run from emptying the file, but a failed
+-- run leaves an empty one, which has to be deleted before trying again:
 -- set -C; psql "$DATABASE_URL" -c 'COPY public.giveaway TO STDOUT CSV HEADER' > giveaways.csv
 DO $$
 DECLARE

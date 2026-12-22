@@ -1,6 +1,8 @@
 -- Deletes the reminders left by a command that no longer exists. Nothing runs them.
--- This cannot be undone: take a backup first, stop the bot, and set how many reminders you expect to delete:
+-- This cannot be undone: take a backup first, stop the bot, and set how many reminders you expect to delete, as a PostgreSQL superuser:
 -- ALTER DATABASE skyra SET skyra.expected_reminders = '<number>';
+-- If it stops, correct the number and run `prisma migrate resolve --rolled-back 20261222110100_05_delete_old_reminders` before trying again.
+-- Prisma then refuses to run the next files. psql does not, so do not run them yourself.
 -- The deleted data stays in the files on disk until `VACUUM FULL ANALYZE` runs afterwards.
 DO $$
 DECLARE

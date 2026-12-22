@@ -1,6 +1,8 @@
 -- Deletes the users that only have the default setting, as Skyra treats a missing user the same way.
--- This cannot be undone: take a backup first, stop the bot, and set how many users you expect to delete:
+-- This cannot be undone: take a backup first, stop the bot, and set how many users you expect to delete, as a PostgreSQL superuser:
 -- ALTER DATABASE skyra SET skyra.expected_default_users = '<number>';
+-- If it stops, correct the number and run `prisma migrate resolve --rolled-back 20261222110000_04_delete_default_users` before trying again.
+-- Prisma then refuses to run the next files. psql does not, so do not run them yourself.
 -- The deleted data stays in the files on disk until `VACUUM FULL ANALYZE` runs afterwards.
 DO $$
 DECLARE

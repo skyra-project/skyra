@@ -1,16 +1,19 @@
-import { readSettings, writeSettings, writeSettingsTransaction, type ReadonlyGuildData } from '#lib/database';
+import { readSettings, writeSettings, writeSettingsTransaction, type ReadonlyGuildData, type StickyRole } from '#lib/database';
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
+import { getReplacedRoles } from '#lib/moderation/managers/StickyRoleManager';
 import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { resolveOnErrorCodes } from '#utils/common';
 import { getCodeStyle, getStickyRoles, promptConfirmation } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
+import { AsyncQueue } from '@sapphire/async-queue';
 import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
 import {
+	Collection,
 	DiscordAPIError,
 	Guild,
 	GuildMember,
@@ -22,6 +25,7 @@ import {
 	type NonThreadGuildBasedChannel,
 	type PermissionOverwriteOptions,
 	type RoleData,
+	type RoleResolvable,
 	type Snowflake,
 	type User
 } from 'discord.js';
@@ -84,7 +88,10 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		if (isNullish(roleId)) return false;
 
 		const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-		return !isNullish(member) && member.roles.cache.has(roleId);
+		if (isNullish(member)) return false;
+
+		const replaced = await getStickyRoles(guild).getReplaced(userId, roleId);
+		return member.roles.cache.hasAny(roleId, ...replaced);
 	}
 
 	/**
@@ -140,6 +147,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * Changes the role for this action, moving the members that have the previous one to it. Undoing the action only looks
 	 * at the configured role, so they would keep the previous one forever otherwise.
 	 *
+	 * The members that could not be moved are remembered, so using the same role again retries them. The changes in a guild
+	 * run one at a time, as two of them would undo each other's work.
+	 *
 	 * @param guild - The guild to change the role at.
 	 * @param role - The new role.
 	 * @param author - The user who authorized the change.
@@ -147,31 +157,14 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * @throws {UserError} If the previous role is in use and shared with another action, as it is unknown which one applied it.
 	 */
 	public async replaceRole(guild: Guild, role: Role, author: User): Promise<number> {
-		const replaced = await this.#replaceRoleSettings(guild, role);
-		if (replaced === null) return 0;
-
-		const { previousId, userIds } = replaced;
-		const reason = `[Role Setup] Authorized by ${author.username} (${author.id}).`;
-		let failed = 0;
-		for (const userId of userIds) {
-			try {
-				const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-				// Members who left get the new role when they join back:
-				if (!member?.roles.cache.has(previousId)) continue;
-
-				const roles = new Set(member.roles.cache.keys());
-				roles.delete(guild.id);
-				roles.delete(previousId);
-				// The action may have been undone since the settings were changed:
-				if (await getStickyRoles(guild).has(userId, role.id)) roles.add(role.id);
-				await member.edit({ roles: [...roles], reason });
-			} catch (error) {
-				container.logger.error(this.logPrefix, `Could not replace the role ${previousId} of ${userId}:`, error);
-				failed++;
-			}
+		const queue = ReplaceQueues.ensure(guild.id, () => new AsyncQueue());
+		await queue.wait();
+		try {
+			return await this.#replaceRole(guild, role, author);
+		} finally {
+			queue.shift();
+			if (queue.remaining === 0) ReplaceQueues.delete(guild.id);
 		}
-
-		return failed;
 	}
 
 	/**
@@ -269,13 +262,15 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			throw new UserError({ identifier: Root.ActionRoleHigherPosition });
 		}
 
-		await getStickyRoles(guild).remove(entry.userId, role.id);
+		const stickyRoles = getStickyRoles(guild);
+		const replaced = await stickyRoles.getReplaced(entry.userId, role.id);
+		await stickyRoles.remove(entry.userId, role.id);
 
 		const reason = await this.getReason(guild, entry.reason, true);
 		if (this.replace) {
 			await this.#handleUndoPreRolesReplace(member, role, reason, position);
 		} else {
-			await this.#handleUndoPreRolesRemove(member, role, reason);
+			await this.#handleUndoPreRolesRemove(member, [role, ...replaced], reason);
 		}
 	}
 
@@ -351,11 +346,11 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * Handles the undo action for removing the action role from a member.
 	 *
 	 * @param member - The guild member to remove the role from.
-	 * @param role - The role to be removed.
+	 * @param roles - The role to be removed, and the ones it replaced.
 	 * @param reason - The reason for removing the role.
 	 */
-	async #handleUndoPreRolesRemove(member: GuildMember, role: Role, reason: string) {
-		await member.roles.remove(role, reason);
+	async #handleUndoPreRolesRemove(member: GuildMember, roles: readonly RoleResolvable[], reason: string) {
+		await member.roles.remove(roles.length === 1 ? roles[0] : roles, reason);
 	}
 
 	/**
@@ -456,11 +451,6 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		return role;
 	}
 
-	/**
-	 * Replaces the configured role, and the sticky roles of the members it was applied to, in a single write.
-	 *
-	 * @returns The previous role and the users who had it, or `null` if there is nobody to move.
-	 */
 	#getRestrictedUserIds(settings: ReadonlyGuildData, roleId: Snowflake | null) {
 		if (isNullish(roleId)) return [];
 		return settings.stickyRoles.filter((entry) => entry.roles.includes(roleId)).map((entry) => entry.user);
@@ -472,29 +462,78 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		}
 	}
 
+	async #replaceRole(guild: Guild, role: Role, author: User): Promise<number> {
+		const pending = await this.#replaceRoleSettings(guild, role);
+		if (pending.size === 0) return 0;
+
+		const moved = new Set<Snowflake>();
+		const reason = `[Role Setup] Authorized by ${author.username} (${author.id}).`;
+		let failed = 0;
+		for (const [userId, previousIds] of pending) {
+			try {
+				const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
+				// Members who left get the new role when they join back:
+				if (member?.roles.cache.hasAny(...previousIds)) {
+					const roles = new Set(member.roles.cache.keys());
+					roles.delete(guild.id);
+					for (const previousId of previousIds) roles.delete(previousId);
+					// The action may have been undone since the settings were changed:
+					if (await getStickyRoles(guild).has(userId, role.id)) roles.add(role.id);
+					await member.edit({ roles: [...roles], reason });
+				}
+
+				moved.add(userId);
+			} catch (error) {
+				container.logger.error(this.logPrefix, `Could not replace the roles ${previousIds.join(', ')} of ${userId}:`, error);
+				failed++;
+			}
+		}
+
+		await this.#forgetReplacedRoles(guild, role, moved);
+		return failed;
+	}
+
+	/**
+	 * Replaces the configured role, and the sticky roles of the members it was applied to, in a single write.
+	 *
+	 * @returns The users that may still have a previous role, and those roles.
+	 */
 	async #replaceRoleSettings(guild: Guild, role: Role) {
 		using trx = await writeSettingsTransaction(guild);
 
 		const { settings } = trx;
 		const previousId = settings[this.roleKey];
-		if (previousId === role.id) return null;
+		if (!isNullish(previousId) && previousId !== role.id) {
+			// Every role action adds a sticky role, and removes it when undone:
+			if (this.#getRestrictedUserIds(settings, previousId).length > 0) this.#assertNotShared(settings, previousId);
 
-		// Every role action adds a sticky role, and removes it when undone:
-		const userIds = this.#getRestrictedUserIds(settings, previousId);
-		if (isNullish(previousId) || userIds.length === 0) {
+			const stickyRoles = settings.stickyRoles.map((entry) => replaceStickyRole(entry, previousId, role.id));
+			await trx.write({ [this.roleKey]: role.id, stickyRoles }).submit();
+		} else if (isNullish(previousId)) {
 			await trx.write({ [this.roleKey]: role.id }).submit();
-			return null;
 		}
 
-		this.#assertNotShared(settings, previousId);
+		// This includes the ones left by a previous run that failed or did not finish:
+		const pending = new Map<Snowflake, readonly Snowflake[]>();
+		for (const entry of trx.settings.stickyRoles) {
+			const roleIds = entry.roles.includes(role.id) ? getReplacedRoles(entry, role.id) : [];
+			if (roleIds.length > 0) pending.set(entry.user, roleIds);
+		}
 
-		const stickyRoles = settings.stickyRoles.map((entry) =>
-			entry.roles.includes(previousId)
-				? { user: entry.user, roles: [...new Set(entry.roles.map((id) => (id === previousId ? role.id : id)))] }
-				: entry
-		);
-		await trx.write({ [this.roleKey]: role.id, stickyRoles }).submit();
-		return { previousId, userIds };
+		return pending;
+	}
+
+	async #forgetReplacedRoles(guild: Guild, role: Role, userIds: ReadonlySet<Snowflake>) {
+		if (userIds.size === 0) return;
+
+		using trx = await writeSettingsTransaction(guild);
+		const stickyRoles = trx.settings.stickyRoles.map((entry) => {
+			if (!userIds.has(entry.user) || !entry.replaced) return entry;
+
+			const replaced = entry.replaced.filter(({ to }) => to !== role.id);
+			return { user: entry.user, roles: entry.roles, ...(replaced.length > 0 && { replaced }) };
+		});
+		await trx.write({ stickyRoles }).submit();
 	}
 
 	#extractRoles(member: GuildMember, highestPosition: number) {
@@ -548,3 +587,16 @@ const RoleKeys = [
 	RoleModerationAction.RoleKey.Attachment,
 	RoleModerationAction.RoleKey.Voice
 ] as const;
+
+const ReplaceQueues = new Collection<Snowflake, AsyncQueue>();
+
+function replaceStickyRole(entry: StickyRole, from: Snowflake, to: Snowflake): StickyRole {
+	if (!entry.roles.includes(from)) return entry;
+
+	// If the member still has an even older role, it is now replaced by the new one too:
+	const replaced = [
+		...(entry.replaced ?? []).map((replacement) => (replacement.to === from ? { from: replacement.from, to } : replacement)),
+		{ from, to }
+	].filter((replacement) => replacement.from !== replacement.to);
+	return { user: entry.user, roles: [...new Set(entry.roles.map((id) => (id === from ? to : id)))], replaced };
+}

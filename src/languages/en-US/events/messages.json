@@ -2,6 +2,7 @@
 	"messageDelete": "Message Deleted • {{channel}}",
 	"messageDeleteUnknown": "Unknown Message Deleted • {{channel}}",
 	"messageUpdate": "Message Edited • {{channel}}",
+	"messageUpdateTooLong": "The message is too long to show in full, so there may be more changes.",
 	"messageUpdateUnknown": "Unknown Message Edited • {{channel}}",
 	"messageNotFound": "Unknown Message",
 	"messageDeleteBulk_one": "{{count}} message deleted in {{channel}} by {{author}}",

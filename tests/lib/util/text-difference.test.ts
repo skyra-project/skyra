@@ -1,4 +1,7 @@
-import { getTextDifference } from '#utils/text-difference';
+import { getTextDifference as getDifference } from '#utils/text-difference';
+
+const notice = 'There may be more.';
+const getTextDifference = (old: string, current: string) => getDifference(old, current, notice);
 
 describe('getTextDifference', () => {
 	test('GIVEN a changed word THEN marks the old and the new one', () => {
@@ -13,7 +16,7 @@ describe('getTextDifference', () => {
 	test('GIVEN many different emojis THEN fits in a description without cutting any', () => {
 		const result = getTextDifference('😀'.repeat(1900), '😁'.repeat(1900));
 		expect(result.length).toBeLessThan(4096);
-		expect(result).toMatch(/^~~(?:😀)+…~~\n\*\*(?:😁)+…\*\*$/u);
+		expect(result).toMatch(/^~~(?:😀)+…~~\n\*\*(?:😁)+…\*\*\nThere may be more\.$/u);
 	});
 
 	test('GIVEN a change after a long start that does not fit THEN shows the change', () => {
@@ -22,5 +25,12 @@ describe('getTextDifference', () => {
 		expect(result.length).toBeLessThan(4096);
 		expect(result).toContain('bbb~~');
 		expect(result).toContain('ccc**');
+	});
+
+	test('GIVEN changes at both ends of a long text THEN shows both', () => {
+		const text = '*a* '.repeat(900);
+		const result = getTextDifference(`one ${text}two`, `three ${text}four`);
+		expect(result.length).toBeLessThan(4096);
+		expect(result).toMatch(/^~~one~~ \*\*three\*\* .+….+ ~~two~~ \*\*four\*\*$/);
 	});
 });

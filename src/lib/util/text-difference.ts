@@ -8,25 +8,32 @@ const DiffOptions = { ignoreCase: false, timeout: 15 };
 /** The most characters that an embed's description can have. */
 const MaximumLength = 4096;
 
-/** The most to show of each text when there is no difference to show, so that both fit. */
-const MaximumExcerptLength = 2000;
+/** How much of the unchanged text to show next to each change, from the most to the least, when all of it does not fit. */
+const ContextLengths = [200, 50, 10];
+
+/** The most to show of each text when there is no difference to show, so that both and the notice fit. */
+const MaximumExcerptLength = 1900;
 
 /** How much of the unchanged text to show before the first change in an excerpt. */
 const ExcerptContextLength = 200;
 
 /**
- * Shows the difference between two texts, with the removed text struck through and the new text in bold. If comparing
- * them takes too long or the result does not fit in an embed's description, shows both texts from the first change on.
+ * Shows the difference between two texts, with the removed text struck through and the new text in bold. The unchanged
+ * text is shortened if the result does not fit in an embed's description. If comparing them takes too long or the changes
+ * do not fit either, shows both texts from the first change on.
+ * @param notice What to add when a text is cut at its end, as there may be more changes.
  */
-export function getTextDifference(old: string, current: string): string {
+export function getTextDifference(old: string, current: string, notice: string): string {
 	old = escapeMarkdown(old);
 	current = escapeMarkdown(current);
 
 	const changes: Change[] | undefined = diffWordsWithSpace(old, current, DiffOptions);
-	const difference = changes
-		?.map((result) => (result.added ? bold(result.value) : result.removed ? strikethrough(result.value) : result.value))
-		.join(' ');
-	if (difference && difference.length < MaximumLength) return difference;
+	if (changes) {
+		for (const context of [Infinity, ...ContextLengths]) {
+			const difference = formatChanges(changes, context);
+			if (difference.length < MaximumLength) return difference;
+		}
+	}
 
 	let start = 0;
 	if (Math.max(old.length, current.length) > MaximumExcerptLength) {
@@ -34,7 +41,25 @@ export function getTextDifference(old: string, current: string): string {
 		start = Math.max(start - ExcerptContextLength, 0);
 	}
 
-	return `${strikethrough(getExcerpt(old, start))}\n${bold(getExcerpt(current, start))}`;
+	const excerpts = [getExcerpt(old, start), getExcerpt(current, start)];
+	const lines: string[] = [strikethrough(excerpts[0]), bold(excerpts[1])];
+	if (excerpts.some((excerpt) => excerpt.endsWith('…'))) lines.push(notice);
+	return lines.join('\n');
+}
+
+function formatChanges(changes: readonly Change[], context: number): string {
+	return changes
+		.map(({ added, removed, value }, index) => {
+			if (added) return bold(value);
+			if (removed) return strikethrough(value);
+
+			// Before the first change and after the last one, only one side is next to a change
+			const before = index === 0 ? 0 : context;
+			const after = index > 0 && index === changes.length - 1 ? 0 : context;
+			if (value.length <= before + after + 1) return value;
+			return `${value.slice(0, getBoundary(value, before))}…${value.slice(getBoundary(value, value.length - after))}`;
+		})
+		.join(' ');
 }
 
 function getExcerpt(text: string, start: number): string {

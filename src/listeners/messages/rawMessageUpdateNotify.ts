@@ -10,6 +10,7 @@ import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { isNsfwChannel } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
+import type { TFunction } from '@sapphire/plugin-i18next';
 import { isNullish, isNullishOrEmpty } from '@sapphire/utilities';
 import {
 	GatewayDispatchEvents,
@@ -54,7 +55,7 @@ export class UserListener extends Listener {
 					addAutomaticFields(embed, currentContent) //
 						.setFooter({ text: t(LanguageKeys.Events.Messages.MessageUpdateUnknown, { channel: `#${channel.name}` }) });
 				} else {
-					addAutomaticFields(embed, this.getMessageDifference(oldContent!, currentContent)) //
+					addAutomaticFields(embed, this.getMessageDifference(oldContent!, currentContent, t)) //
 						.setFooter({ text: t(LanguageKeys.Events.Messages.MessageUpdate, { channel: `#${channel.name}` }) });
 				}
 				return embed;
@@ -77,7 +78,7 @@ export class UserListener extends Listener {
 		return true;
 	}
 
-	private getMessageDifference(old: string, current: string) {
+	private getMessageDifference(old: string, current: string, t: TFunction) {
 		const oldEmpty = isNullishOrEmpty(old);
 		const currentEmpty = isNullishOrEmpty(current);
 
@@ -88,6 +89,6 @@ export class UserListener extends Listener {
 		// If it went from not empty to empty, return the old strikethrough
 		if (!oldEmpty && currentEmpty) return strikethrough(old);
 		// If both are not empty, return the difference
-		return getTextDifference(old, current);
+		return getTextDifference(old, current, t(LanguageKeys.Events.Messages.MessageUpdateTooLong));
 	}
 }

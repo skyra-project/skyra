@@ -24,6 +24,7 @@
 	"channelNotLocked": "{{channel}} is not locked for {{role}}.",
 	"channelUnlockConfirm": "I don't know of a lockdown in {{channel}} for {{role}}, so it may be read-only on purpose. Do you want to stop denying them Send Messages?",
 	"channelUnlockCancelled": "I left {{channel}} as it was.",
+	"channelUnlockChanged": "Somebody locked {{channel}} for {{role}} before you answered, so I left it as it is. Please try again.",
 	"cancel": "Cancel",
 	"channelMissingPermissions": "You need the permissions to view {{channel}}, and to manage it and its permissions, to do that.",
 	"channelUnmanageable": "I am not allowed to manage {{channel}}, please update my permissions and try again.",

@@ -22,7 +22,7 @@ import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { minutes, months, seconds } from '#utils/common';
-import { getCodeStyle, getLogPrefix, isGuildOwner, promptConfirmation } from '#utils/functions';
+import { getCodeStyle, getLogPrefix, isGuildOwner, isModerator, promptConfirmation } from '#utils/functions';
 import { assertMemberPermissions } from '#utils/moderation-utilities';
 import { resolveTimeSpan } from '#utils/resolvers';
 import { getTag } from '#utils/util';
@@ -32,7 +32,7 @@ import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, createLocalizedChoice, type TFunction } from '@sapphire/plugin-i18next';
-import { isNullish } from '@sapphire/utilities';
+import { isNullish, type Awaitable } from '@sapphire/utilities';
 import {
 	ButtonStyle,
 	ChannelType,
@@ -105,9 +105,10 @@ export class UserCommand extends SkyraCommand {
 
 		const action = name ?? (this.#isLocked(channel, role) ? 'unlock' : 'lock');
 		if (action === 'unlock') {
-			const content = await this.#runUnlock(t, message.author, channel, role, (content) =>
-				promptConfirmation(message, { content, allowedMentions: { parse: [] } })
-			);
+			const content = await this.#runUnlock(t, message.author, channel, role, {
+				hasAccess: isModerator,
+				confirm: (content) => promptConfirmation(message, { content, allowedMentions: { parse: [] } })
+			});
 			return canSendMessages(message.channel) ? send(message, { content, allowedMentions: { parse: [] } }) : null;
 		}
 
@@ -138,7 +139,10 @@ export class UserCommand extends SkyraCommand {
 		const content =
 			action === 'lock'
 				? await this.#run(t, channel, role, () => this.#lock(t, user, channel, role, duration))
-				: await this.#runUnlock(t, user, channel, role, (content) => this.#confirm(t, interaction, content));
+				: await this.#runUnlock(t, user, channel, role, {
+						hasAccess: (member) => this.#hasChannelAccess(member, channel!),
+						confirm: (content) => this.#confirm(t, interaction, content)
+					});
 		return interaction.editReply({ content, components: [] });
 	}
 
@@ -166,10 +170,12 @@ export class UserCommand extends SkyraCommand {
 	 */
 	#assertChannelAccess(t: TFunction, member: GuildMember, currentId: Snowflake, channel: LockdownChannel | LockdownThreadChannel) {
 		if (channel.id === currentId && !channel.isThread()) return;
+		if (!this.#hasChannelAccess(member, channel)) throw t(Root.ChannelMissingPermissions, { channel: channelMention(channel.id) });
+	}
 
+	#hasChannelAccess(member: GuildMember, channel: LockdownChannel | LockdownThreadChannel) {
 		const manage = channel.isThread() ? PermissionFlagsBits.ManageThreads : PermissionFlagsBits.ManageChannels | PermissionFlagsBits.ManageRoles;
-		if (channel.permissionsFor(member).has(PermissionFlagsBits.ViewChannel | manage)) return;
-		throw t(Root.ChannelMissingPermissions, { channel: channelMention(channel.id) });
+		return channel.permissionsFor(member).has(PermissionFlagsBits.ViewChannel | manage);
 	}
 
 	/** Locking the server edits the role itself, so it needs what Discord asks for that. */
@@ -188,7 +194,7 @@ export class UserCommand extends SkyraCommand {
 		user: User,
 		channel: LockdownChannel | LockdownThreadChannel | null,
 		role: Role,
-		confirm: (content: string) => Promise<boolean | null>
+		{ hasAccess, confirm }: UnlockPrompt
 	) {
 		// If somebody else unlocks it first, there will be no lockdown left when it is this one's turn:
 		const known = channel !== null && !channel.isThread() && findChannelLockdown(channel, role) !== null;
@@ -196,7 +202,15 @@ export class UserCommand extends SkyraCommand {
 		if (content !== null) return content;
 
 		const context = { channel: channelMention(channel!.id), role: role.toString() };
+		const checkAccess = async () => {
+			const member = await role.guild.members.fetch(user.id).catch(() => null);
+			return member === null ? false : hasAccess(member);
+		};
+
+		// The server may let members without the usual permissions use the command, so only losing them matters:
+		const hadAccess = await checkAccess();
 		if (!(await confirm(t(Root.ChannelUnlockConfirm, context)))) return t(Root.ChannelUnlockCancelled, context);
+		if (hadAccess && !(await checkAccess())) return t(Root.ChannelMissingPermissions, context);
 		return (await this.#run(t, channel, role, () => this.#unlock(t, user, channel, role, 'reset')))!;
 	}
 
@@ -311,6 +325,9 @@ export class UserCommand extends SkyraCommand {
 			return unknown === 'ask' && this.#isLocked(channel, role) ? null : t(Root.ChannelNotLocked, context);
 		}
 
+		// Somebody locked it while the question was open, which is not what was confirmed:
+		if (entry && unknown === 'reset') return t(Root.ChannelUnlockChanged, context);
+
 		const unlocked = await unlockChannel(channel, role, me, entry?.data ?? null, t(Root.AuditLogUnlock, { user: getTag(user) }));
 		await deleteLockdown(entry);
 		return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
@@ -355,3 +372,9 @@ export class UserCommand extends SkyraCommand {
 
 /** What to do with a channel that Skyra has no stored lockdown for. */
 type UnknownLockdown = 'ignore' | 'ask' | 'reset';
+
+interface UnlockPrompt {
+	/** Whether the member may unlock the channel, checked again once they confirm. */
+	hasAccess: (member: GuildMember) => Awaitable<boolean>;
+	confirm: (content: string) => Promise<boolean | null>;
+}

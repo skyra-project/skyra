@@ -14,6 +14,9 @@ if (envIsDefined('SENTRY_URL')) {
 	Sentry.init({
 		dsn: envParseString('SENTRY_URL'),
 		beforeSend: cleanErrorReport,
+		// Sentry would cut the text before it is cleaned, which can remove the end of a value:
+		maxValueLength: 0,
+		maxBreadcrumbs: 0,
 		integrations: [
 			Sentry.consoleIntegration(),
 			Sentry.functionToStringIntegration(),

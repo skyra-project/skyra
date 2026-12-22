@@ -1,4 +1,5 @@
 import { cleanErrorReport, cleanErrorText, cleanLogText, getErrorLogText } from '#utils/error-reports';
+import { DiscordAPIError } from 'discord.js';
 
 describe('error-reports', () => {
 	describe('cleanErrorText', () => {
@@ -8,6 +9,15 @@ describe('error-reports', () => {
 				'Invalid Form Body\nuser_id[NUMBER_TYPE_COERCE]: Value <value> is not snowflake.\nname[BASE_TYPE_REQUIRED]: This field is required'
 			],
 			['Value "first\nsecond" is not valid', 'Value <value> is not valid'],
+			['Value "first "x" more\nsecond" is not valid', 'Value <value> is not valid'],
+			['Value "first"\nsecond\n"third" is not valid', 'Value <value> is not valid'],
+			['Value "first\n    at home" is not valid', 'Value <value> is not valid'],
+			['Value "cut before the end\nsecond', 'Value <value>'],
+			[
+				'Invalid Form Body\na[X]: Value "first" is wrong\nb[Y]: Value "second" is wrong',
+				'Invalid Form Body\na[X]: Value <value> is wrong\nb[Y]: Value <value> is wrong'
+			],
+			['Key (name)=(first (x) second) already exists.', 'Key (name)=(<value>) already exists.'],
 			[
 				"Failed to request 'https://discord.com/api/webhooks/266624760782258186/token?wait=true' with code 404.",
 				"Failed to request '<url>' with code 404."
@@ -26,6 +36,11 @@ describe('error-reports', () => {
 		expect(cleanLogText(text)).toBe('Value <value> for 266624760782258186 at https://discord.com/api/v10/guilds/1/members/search and <url>');
 	});
 
+	test('GIVEN routes with a token THEN keeps only the ID', () => {
+		const text = 'POST https://discord.com/api/v10/webhooks/1/a-b_c?wait=true and /interactions/2/abc/callback';
+		expect(cleanLogText(text)).toBe('POST https://discord.com/api/v10/webhooks/1/<token> and /interactions/2/<token>/callback');
+	});
+
 	test('GIVEN an error with a rejected value THEN leaves the value out and keeps the cause', () => {
 		const error = Object.assign(new Error('Invalid length', { cause: new Error('Value "typed" is not valid') }), { given: 'typed' });
 		const text = getErrorLogText(error);
@@ -35,22 +50,82 @@ describe('error-reports', () => {
 		expect(text).not.toContain('typed');
 	});
 
+	test('GIVEN a cut value THEN keeps the calls of the stack trace', () => {
+		const error = new Error('Value "typed\n    at home');
+		const text = getErrorLogText(error);
+
+		expect(text).toMatch(/^Error: Value <value>\n {4}at .+:\d+:\d+/);
+		expect(text).not.toContain('home');
+	});
+
+	test('GIVEN a Discord error THEN adds the request without the token', () => {
+		const error = new DiscordAPIError(
+			{ code: 10015, message: 'Unknown Webhook' },
+			10015,
+			404,
+			'POST',
+			'https://discord.com/api/v10/webhooks/1/abc',
+			{}
+		);
+		expect(getErrorLogText(error)).toContain('Request: POST https://discord.com/api/v10/webhooks/1/<token> (404)');
+	});
+
+	test('GIVEN errors that contain themselves THEN prints each once', () => {
+		const error = new AggregateError([new Error('first'), new Error('second')], 'both');
+		error.errors.push(error);
+		error.cause = error;
+
+		expect(getErrorLogText(error).match(/^(Inner error: )?(Aggregate)?Error: \w+$/gm)).toEqual([
+			'AggregateError: both',
+			'Inner error: Error: first',
+			'Inner error: Error: second'
+		]);
+	});
+
+	test('GIVEN a report that cannot be cleaned THEN does not send it', () => {
+		expect(cleanErrorReport({ type: undefined, exception: { values: [null!] } })).toBeNull();
+	});
+
 	test('GIVEN a report THEN keeps only the error and its tags', () => {
 		const report = cleanErrorReport({
 			type: undefined,
 			tags: { command: 'ban' },
 			server_name: 'host',
+			transaction: 'GET /guilds/1',
 			user: { id: '1' },
 			request: { url: 'https://api.skyra.pw' },
 			extra: { thrown: 'text' },
 			breadcrumbs: [{ message: 'text' }],
-			exception: { values: [{ type: 'Error', value: 'Unknown member 266624760782258186' }] }
+			exception: {
+				values: [
+					{
+						type: 'Error',
+						value: 'Unknown member 266624760782258186',
+						stacktrace: {
+							frames: [
+								{ filename: 'app:///dist/Skyra.js' },
+								{ filename: 'node:internal/timers' },
+								{ filename: 'home' },
+								{ filename: 'app:///../home' }
+							]
+						}
+					}
+				]
+			}
 		});
 
 		expect(report).toEqual({
 			type: undefined,
 			tags: { command: 'ban' },
-			exception: { values: [{ type: 'Error', value: 'Unknown member <id>' }] }
+			exception: {
+				values: [
+					{
+						type: 'Error',
+						value: 'Unknown member <id>',
+						stacktrace: { frames: [{ filename: 'app:///dist/Skyra.js' }, { filename: 'node:internal/timers' }] }
+					}
+				]
+			}
 		});
 	});
 });

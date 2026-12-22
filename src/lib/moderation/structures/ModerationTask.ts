@@ -5,10 +5,9 @@ import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { hours, minutes, seconds } from '#utils/common';
 import { getLogPrefix, getModeration } from '#utils/functions';
 import type { SchemaKeys } from '#utils/moderationConstants';
-import { Prisma } from '@prisma/client';
 import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
-import { DiscordAPIError, HTTPError, RESTJSONErrorCodes, type Guild, type Snowflake } from 'discord.js';
+import { DiscordAPIError, RESTJSONErrorCodes, type Guild, type Snowflake } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
 
@@ -18,22 +17,6 @@ const UnknownErrors: unknown[] = [
 	RESTJSONErrorCodes.UnknownUser,
 	RESTJSONErrorCodes.UnknownBan
 ];
-
-const NetworkErrors: unknown[] = [
-	'EAI_AGAIN',
-	'ECONNREFUSED',
-	'ECONNRESET',
-	'ENOTFOUND',
-	'EPIPE',
-	'ETIMEDOUT',
-	'UND_ERR_BODY_TIMEOUT',
-	'UND_ERR_CONNECT_TIMEOUT',
-	'UND_ERR_HEADERS_TIMEOUT',
-	'UND_ERR_SOCKET'
-];
-
-// Prisma's connection and timeout errors:
-const DatabaseErrors: unknown[] = ['P1001', 'P1002', 'P1008', 'P1017', 'P2024'];
 
 export abstract class ModerationTask<T = unknown> extends Task {
 	/**
@@ -126,7 +109,11 @@ export abstract class ModerationTask<T = unknown> extends Task {
 
 		// Retry for 24 hours since the first failure, or since Skyra started if that was later:
 		const failedAt = this.#failing.get(data.id) ?? Date.now();
-		if (this.#isTemporary(error) && Date.now() < failedAt + hours(24)) {
+		if (!this.#isFinal(error) && Date.now() < failedAt + hours(24)) {
+			if (!this.#failing.has(data.id)) {
+				this.container.logger.error(`${getLogPrefix(this)} Case ${data.caseID} from ${data.guildID} did not end yet, trying again:`, error);
+			}
+
 			this.#failing.set(data.id, failedAt);
 			return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
 		}
@@ -136,14 +123,15 @@ export abstract class ModerationTask<T = unknown> extends Task {
 		throw error;
 	}
 
-	#isTemporary(error: unknown) {
-		// HTTPError is only thrown for 5xx, and AbortError when the request times out:
-		if (error instanceof HTTPError) return true;
-		if (error instanceof Prisma.PrismaClientInitializationError) return true;
-		// The first query after losing the connection throws this one:
-		if (error instanceof Prisma.PrismaClientUnknownRequestError) return true;
-		if (error instanceof Prisma.PrismaClientKnownRequestError) return DatabaseErrors.includes(error.code);
-		return error instanceof Error && (error.name === 'AbortError' || NetworkErrors.includes((error as NodeJS.ErrnoException).code));
+	/**
+	 * Whether trying again would fail the same way. Any error that is not known to be final is retried, as removing the task
+	 * would leave the user punished forever.
+	 */
+	#isFinal(error: unknown) {
+		// Discord's own errors have a code. The others can come from a proxy, or from a token that is no longer valid:
+		if (error instanceof DiscordAPIError) return Number(error.code) > 0;
+		// Skyra's own errors, for example when she cannot manage the role:
+		return error instanceof UserError;
 	}
 
 	protected abstract handle(guild: Guild, data: ModerationData<T>): unknown;

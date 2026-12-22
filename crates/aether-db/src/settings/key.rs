@@ -88,6 +88,10 @@ pub enum Problem {
 		minimum: i64,
 		maximum: i64,
 	},
+	/// A word has a range such as `[z-a]`.
+	ReversedRange {
+		value: String,
+	},
 	Structured,
 	/// Milliseconds.
 	TimeoutDuration {
@@ -135,6 +139,7 @@ impl Display for Problem {
 				RoleRefusal::NotAssignable => write!(f, "nobody can give @{name} to a member"),
 			},
 			Self::Range { value, minimum, maximum } => write!(f, "{value} is not between {minimum} and {maximum}"),
+			Self::ReversedRange { value } => write!(f, "{value} has a range that ends before it starts"),
 			Self::Structured => f.write_str("this setting cannot be changed here"),
 			Self::TimeoutDuration { value } => {
 				let value = value.map_or_else(|| "null".to_owned(), |value| value.to_string());

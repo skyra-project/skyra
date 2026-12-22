@@ -119,6 +119,7 @@ pub fn unknown_value(key: &Key, value: &str) -> String {
 		Kind::Guild => "It has to be the ID of a server.",
 		Kind::Hostname => "It has to be a website, like `example.com`.",
 		Kind::InviteCode => "It has to be an invite.",
+		Kind::Word => "It has to be in lower case, with something else than `*`.",
 		_ => "Choose one from the menu that `value` shows.",
 	};
 	refusal(&format!("**{}** can't be **{}**.", key.name, escape(&shorten(value, 100))), what)
@@ -140,6 +141,10 @@ pub fn invalid(errors: &[InvalidValue]) -> String {
 			"",
 		),
 		Problem::Type { value: Value::String(text) } => unknown_value(key, text),
+		Problem::ReversedRange { value } => refusal(
+			&format!("**{}** has a range that ends before it starts.", escape(value)),
+			"Write the lower letter first, such as `[a-z]`.",
+		),
 		problem => refusal(&format!("I can't change **{}**: {}.", key.name, escape(&problem.to_string())), ""),
 	});
 	lines.collect::<Vec<_>>().join("\n")

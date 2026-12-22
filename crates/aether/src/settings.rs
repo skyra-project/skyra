@@ -21,6 +21,7 @@ use twilight_model::{
 		marker::{GuildMarker, RoleMarker, UserMarker},
 	},
 };
+use word_match::{DEFAULT_BUDGET, Mode, WordErrorCode, WordSet};
 
 use crate::bot::Bot;
 
@@ -157,7 +158,11 @@ fn check_entry(guild: &Guild, editor: Editor<'_>, key: &'static Key, text: &str)
 			return refusal.map_or(Ok(()), |refusal| Err(Problem::Role { name: role.name.to_string(), refusal }));
 		}
 		Kind::Language => LANGUAGES.contains(&text),
-		Kind::Word => text == text.trim().to_lowercase() && !text.trim_matches('*').is_empty(),
+		Kind::Word => match WordSet::compile([text], Mode::V6, DEFAULT_BUDGET).errors.first().map(|error| error.code) {
+			// The filter would leave it out.
+			Some(WordErrorCode::ReversedRange) => return Err(Problem::ReversedRange { value: text.to_owned() }),
+			error => error.is_none() && text == text.trim().to_lowercase(),
+		},
 		Kind::Hostname => is_hostname(text),
 		Kind::InviteCode => {
 			(2..=100).contains(&text.len())

@@ -10,7 +10,7 @@ export class UserSerializer extends Serializer<StickyRole> {
 	public isValid(value: StickyRole, { t, guild }: Serializer.UpdateContext): Awaitable<boolean> {
 		if (
 			isObject(value) &&
-			Object.keys(value).length === 2 &&
+			Object.keys(value).every((key) => key === 'user' || key === 'roles' || key === 'replaced') &&
 			typeof value.user === 'string' &&
 			Array.isArray(value.roles) &&
 			value.roles.every((role) => typeof role === 'string' && guild.roles.cache.has(role))

@@ -3,7 +3,7 @@ import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraCommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { urlRegex } from '#utils/Links/UrlRegex';
-import { days, seconds } from '#utils/common';
+import { days, resolveOnErrorCodes, seconds } from '#utils/common';
 import { andMix, type BooleanFn } from '#utils/common/comparators';
 import { getLogger, sendTemporaryMessage } from '#utils/functions';
 import { parseMessageReference, resolveTimeSpan } from '#utils/resolvers';
@@ -130,6 +130,11 @@ export class UserCommand extends SkyraCommand {
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
 		const channel = interaction.channel!;
+		// Any ID is a valid position for Discord, even if it isn't a message's, and would delete unrelated messages:
+		if (target && !(await resolveOnErrorCodes(channel.messages.fetch(reference.messageId), RESTJSONErrorCodes.UnknownMessage))) {
+			throw t(Root.PruneMessageNotFound);
+		}
+
 		const limit = options.getInteger('amount', true);
 		const position = after ? 'after' : 'before';
 		const messages = await this.fetchMessages(channel, position, reference.messageId, matches);

@@ -7,9 +7,10 @@ export class UserSerializer extends Serializer<string> {
 		return this.result(args, await args.pickResult('commandMatch'));
 	}
 
-	public isValid(value: string, { t, entry }: Serializer.UpdateContext): Awaitable<boolean> {
-		const command = CommandMatcher.resolve(value);
-		if (!command) throw t(LanguageKeys.Serializers.InvalidCommand, { name: entry.name });
+	public isValid(value: string, { t, entry, entity }: Serializer.UpdateContext): Awaitable<boolean> {
+		// The saved commands may have been removed, they must not prevent others from being changed:
+		const saved = (entity[entry.property] as readonly string[]).includes(value);
+		if (!saved && !CommandMatcher.resolve(value)) throw t(LanguageKeys.Serializers.InvalidCommand, { name: entry.name });
 		return true;
 	}
 

@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use aether_db::settings::{ReactionRole, UniqueRoleSet};
+use aether_db::settings::{ReactionRole, RoleRefusal, UniqueRoleSet};
 use anyhow::Context;
 use regex::Regex;
 use twilight_model::{
@@ -122,6 +122,19 @@ impl Invocation {
 		}
 	}
 
+	/// Checks that the member may take the roles from someone.
+	fn check_taken_roles(&self, roles: &[Id<RoleMarker>]) -> Result {
+		let above = self.bot.store.read(self.guild()?, |guild| {
+			let is_owner = guild.meta.owner_id == self.user.id;
+			let mut roles = roles.iter().filter(|role| guild.roles.contains_key(role));
+			roles.find(|role| !is_owner && !guild.outranks(&self.roles, &[**role])).copied()
+		});
+		match above.ok_or_else(|| Failure::Told(render_commands::not_ready()))? {
+			Some(role) => Err(Failure::Told(render::refused(role, RoleRefusal::AboveUser))),
+			None => Ok(()),
+		}
+	}
+
 	/// Keeps the roles that exist.
 	fn existing(&self, roles: impl Iterator<Item = Id<RoleMarker>>) -> Result<Vec<Id<RoleMarker>>> {
 		let existing = self
@@ -234,12 +247,14 @@ pub async fn sticky_roles(invocation: &mut Invocation, options: &Options) -> Res
 		}
 		Some("remove") => {
 			let role = role()?;
+			invocation.check_taken_roles(&[role])?;
 			if !settings.set_sticky(user.id, role, false) {
 				return Err(Failure::Told(render::not_sticky(&user.name, Some(role))));
 			}
 			render::sticky_removed(&user.name, role)
 		}
 		Some("reset") => {
+			invocation.check_taken_roles(&roles)?;
 			if !settings.sticky_roles.retain(|sticky| sticky.user != user.id) {
 				return Err(Failure::Told(render::not_sticky(&user.name, None)));
 			}
@@ -366,6 +381,9 @@ pub async fn setup(invocation: &mut Invocation, options: &Options) -> Result {
 	let selected = options.role("role");
 	if let Some(role) = selected {
 		invocation.check_roles(&[role])?;
+		// It is taken from the members who have it.
+		let previous = restriction.role(&*invocation.bot.settings.get(guild).await?);
+		invocation.check_taken_roles(previous.as_slice())?;
 	}
 	let bot = invocation.bot.clone();
 	let missing = bot.store.read(guild, |guild| {

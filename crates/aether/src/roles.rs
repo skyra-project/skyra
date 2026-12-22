@@ -93,6 +93,10 @@ impl Bot {
 			// The event may be older than another reaction's change.
 			let member = self.http.guild_member(guild, user).await?.model().await?;
 			others.retain(|other| member.roles.contains(other));
+			// They would have two of them.
+			if others.iter().any(|other| self.check_role(guild, *other).is_err()) {
+				return Err(ModerationError::Forbidden);
+			}
 		}
 		self.set_role(guild, user, role, true, render::REACTION).await?;
 		for other in others {

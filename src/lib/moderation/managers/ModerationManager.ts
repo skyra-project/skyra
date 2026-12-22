@@ -385,10 +385,11 @@ export class ModerationManager {
 	}
 
 	async #performUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
+		// Clone it before waiting, as another update could change the entry in the meantime:
+		const clone = entry.clone();
 		const result = await this.db.moderation.updateMany({ where: { caseId: entry.id, guildId: entry.guild.id }, data });
 		if (result.count === 0) return entry;
 
-		const clone = entry.clone();
 		entry.patch(data);
 		container.client.emit(Events.ModerationEntryEdit, clone, entry);
 		return entry;

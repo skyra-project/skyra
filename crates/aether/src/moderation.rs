@@ -387,7 +387,8 @@ pub type Turn = Pin<Box<dyn Future<Output = OwnedMutexGuard<()>> + Send>>;
 pub struct Targets {
 	locks: Locks<(GuildId, UserId)>,
 	/// The unfinished actions, by their start, that are known to have happened,
-	/// because only their case could not be saved.
+	/// because only their case is not saved. A softban is there once its ban is
+	/// lifted.
 	done: Mutex<HashSet<(GuildId, UserId, OffsetDateTime)>>,
 }
 
@@ -429,12 +430,13 @@ impl Bot {
 	}
 
 	async fn run(self: Arc<Self>, mut request: Request) -> Result<Outcome> {
+		let asked_at = OffsetDateTime::now_utc();
 		let lock = self.targets.lock(request.guild, request.user).await;
 		self.finish_all_interrupted(request.guild, request.user).await?;
 		let now = OffsetDateTime::now_utc();
 		// The database keeps no more than that, and it identifies the action.
 		let created_at = now.replace_microsecond(now.microsecond()).expect("it is the current one");
-		let context = self.prepare_action(&request).await?;
+		let context = self.prepare_action(&request, asked_at).await?;
 		let mut extra_data = remembered(&request, &context);
 
 		// Saving a case is all that happens for the others.
@@ -461,7 +463,7 @@ impl Bot {
 		if request.action.removes() && !request.lift {
 			(notified, message) = self.notify(&request).await;
 		}
-		if !is_away && let Err(error) = self.act(&request, &context, &mut extra_data).await {
+		if !is_away && let Err(error) = self.act(&request, &context, &mut extra_data, created_at).await {
 			// It would tell the user about something that did not happen.
 			if let Some((channel, message)) = message {
 				_ = self.http.delete_message(channel, message).await;
@@ -480,12 +482,13 @@ impl Bot {
 			if unfinished.is_none() {
 				return error.into();
 			}
-			// A softban only lifts the ban if there still is one of hers.
+			// It may not be over for a softban, which knows by itself.
 			if !matches!(request.action, Action::Softban { .. }) {
 				self.targets.done.lock().insert((request.guild, request.user, created_at));
 			}
 			ModerationError::NotRecorded(error)
 		})?;
+		self.targets.done.lock().remove(&(request.guild, request.user, created_at));
 		// The case comes first: without it, the end of an action runs again.
 		if !request.action.removes() || request.lift {
 			(notified, _) = self.notify(&request).await;
@@ -558,7 +561,7 @@ impl Bot {
 		let roles = self.roles(&request, data.extra_data.as_ref().and_then(role_of)).await?;
 		let was_done = self.targets.done.lock().contains(&(guild, user, created_at));
 		let is_done = was_done
-			|| self.has_happened(&request, &roles, data.extra_data.as_ref()).await?
+			|| self.has_happened(&request, &roles, data.extra_data.as_ref(), created_at).await?
 			|| (request.ends.is_some() && self.was_ended(&request, &roles, created_at).await?);
 		// Its end would lift what someone else did since. Without an end, what
 		// Skyra certainly did still gets its case.
@@ -577,14 +580,24 @@ impl Bot {
 	}
 
 	/// Asks Discord whether an action is in effect that was not before.
-	async fn has_happened(&self, request: &Request, roles: &[RoleId], extra_data: Option<&Value>) -> Result<bool> {
+	async fn has_happened(
+		&self,
+		request: &Request,
+		roles: &[RoleId],
+		extra_data: Option<&Value>,
+		since: OffsetDateTime,
+	) -> Result<bool> {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		if matches!(action, Action::Ban { .. } | Action::Softban { .. }) {
 			let ban = self.ban(guild, user).await?;
+			if matches!(action, Action::Softban { .. }) && !lift && ban.is_none() {
+				// She may have lifted it already.
+				return self.is_logged(request, roles, since).await;
+			}
 			return Ok(if lift { ban.is_none() } else { ban == Some(Banned::BySkyra) });
 		}
 		let Some(member) = self.member(guild, user).await? else {
-			return Ok(lift || *action == Action::Kick);
+			return Ok(lift || *action == Action::Kick || self.is_logged(request, roles, since).await?);
 		};
 		let holds = || roles.iter().any(|role| member.roles.contains(role));
 		Ok(match action {
@@ -610,33 +623,50 @@ impl Bot {
 	/// did the same since. Ending it a second time would lift that.
 	async fn was_ended(&self, request: &Request, roles: &[RoleId], since: OffsetDateTime) -> Result<bool> {
 		let Request { guild, user, ref action, ends, .. } = *request;
-		let role = roles.first().copied();
-		let (kind, change, given) = match action {
-			Action::Ban { .. } => {
-				return Ok(self.ban(guild, user).await? != Some(Banned::BySkyra));
-			}
-			Action::VoiceMute => (AuditLogEventType::MemberUpdate, Some(("mute", json!(false))), false),
-			Action::Nickname(nickname) => (AuditLogEventType::MemberUpdate, Some(("nick", json!(nickname))), false),
-			Action::RoleRemove(_) => (AuditLogEventType::MemberRoleUpdate, None, true),
-			_ => (AuditLogEventType::MemberRoleUpdate, None, false),
-		};
-		// The clocks may differ a little.
-		let mut since = since - Duration::MINUTE;
+		if matches!(action, Action::Ban { .. }) {
+			return Ok(self.ban(guild, user).await? != Some(Banned::BySkyra));
+		}
+		let mut since = since;
 		if let Some(id) = ends
 			&& let Some(start) = self.database.case(guild, id).await?.and_then(|case| case.created_at)
 		{
 			// What came before that ended an earlier case.
-			since = since.max(start);
+			since = since.max(start + Duration::MINUTE);
 		}
-		let was_ended = self.is_in_audit_log(guild, user, kind, since, |entry| {
+		self.is_logged(request, roles, since).await
+	}
+
+	/// Whether the audit log says that Skyra did it.
+	async fn is_logged(&self, request: &Request, roles: &[RoleId], since: OffsetDateTime) -> Result<bool> {
+		let Request { guild, user, ref action, lift, .. } = *request;
+		let role = roles.first().copied();
+		let update = AuditLogEventType::MemberUpdate;
+		let (kind, change) = match action {
+			Action::Ban { .. } | Action::Softban { .. } if lift => (AuditLogEventType::MemberBanRemove, None),
+			Action::Ban { .. } | Action::Softban { .. } => (AuditLogEventType::MemberBanAdd, None),
+			Action::Timeout => (update, Some(("communication_disabled_until", None))),
+			Action::VoiceMute => (update, Some(("mute", Some(json!(!lift))))),
+			Action::Nickname(nickname) => (update, Some(("nick", Some(json!(nickname))))),
+			Action::Kick | Action::VoiceKick | Action::Warning => return Ok(false),
+			Action::Mute | Action::RoleAdd(_) | Action::RoleRemove(_) | Action::Restriction(_) => {
+				(AuditLogEventType::MemberRoleUpdate, None)
+			}
+		};
+		let is_given = matches!(action, Action::RoleRemove(_)) == lift;
+		// The clocks may differ a little.
+		let is_logged = self.is_in_audit_log(guild, user, kind, since - Duration::MINUTE, |entry| {
 			let is_same = match &change {
-				Some((key, value)) => entry.has_new(key, value),
-				None => role.is_some_and(|role| entry.has_role(role, given)),
+				Some((key, Some(value))) => entry.has_new(key, value),
+				Some((key, None)) => entry.has(key),
+				None if kind == AuditLogEventType::MemberRoleUpdate => {
+					role.is_some_and(|role| entry.has_role(role, is_given))
+				}
+				None => true,
 			};
 			entry.user_id == Some(self.me) && is_same
 		});
 		// Without the audit log, it more likely did not happen.
-		Ok(was_ended.await?.unwrap_or(false))
+		Ok(is_logged.await?.unwrap_or(false))
 	}
 
 	/// `None` when the user is not in the guild.
@@ -684,7 +714,7 @@ impl Bot {
 	}
 
 	/// Checks everything that can be known before acting.
-	async fn prepare_action(&self, request: &Request) -> Result<Context> {
+	async fn prepare_action(&self, request: &Request, asked_at: OffsetDateTime) -> Result<Context> {
 		let Request { guild, user, ref action, lift, .. } = *request;
 		let settings = self.settings.get(guild).await?;
 		let permission = action.permission();
@@ -695,7 +725,11 @@ impl Bot {
 			return Err(ModerationError::NoDuration);
 		}
 
-		if request.moderator.is_none() && !lift && action.removes() && self.recent_removal(guild, user).await?.is_some()
+		// Several messages of the same user can ask for it while it is being done.
+		if request.moderator.is_none()
+			&& !lift
+			&& action.removes()
+			&& self.removal_since(guild, user, asked_at - RECENT).await?.is_some()
 		{
 			return Err(ModerationError::AlreadyActive);
 		}
@@ -886,7 +920,13 @@ impl Bot {
 	}
 
 	/// Does it. If Discord does not say whether it happened, this looks it up.
-	async fn act(&self, request: &Request, context: &Context, extra_data: &mut Option<Value>) -> Result<()> {
+	async fn act(
+		&self,
+		request: &Request,
+		context: &Context,
+		extra_data: &mut Option<Value>,
+		created_at: OffsetDateTime,
+	) -> Result<()> {
 		let error = match self.ask(request, context, extra_data).await {
 			Err(ModerationError::Discord(error)) if !is_refusal(&error) => error,
 			result => return result,
@@ -895,7 +935,7 @@ impl Bot {
 		let mut has_happened = Ok(false);
 		for wait in [1, 3] {
 			sleep(StdDuration::from_secs(wait)).await;
-			has_happened = self.has_happened(request, &context.roles, extra_data.as_ref()).await;
+			has_happened = self.has_happened(request, &context.roles, extra_data.as_ref(), created_at).await;
 			if let Ok(true) = has_happened {
 				return Ok(());
 			}
@@ -998,7 +1038,11 @@ impl Bot {
 			}
 			Action::Softban { .. } => {
 				let reason = render::audit_reason(CaseKind::Softban, false, request.reason.as_deref());
-				if !self.end_softban(guild, user, &reason).await {
+				// Someone else may have banned them since.
+				let was_over = self.targets.done.lock().contains(&(guild, user, created_at));
+				if was_over || self.end_softban(guild, user, &reason).await {
+					self.targets.done.lock().insert((guild, user, created_at));
+				} else {
 					// The timed actions keep trying.
 					new.kind = CaseKind::Ban;
 					new.duration = Some(Duration::SECOND);
@@ -1082,7 +1126,16 @@ impl Bot {
 		self.settle(guild, user, CaseKind::VoiceMute, false).await?;
 		let settings = self.settings.get(guild).await?;
 		let sticky = settings.sticky_roles.iter().find(|sticky| sticky.user == user);
-		for role in sticky.into_iter().flat_map(|sticky| sticky.roles.iter().copied()) {
+		let is_muted =
+			sticky.is_some_and(|sticky| settings.roles_muted.is_some_and(|role| sticky.roles.contains(&role)));
+		// The others may let a muted member write. They come back with the unmute.
+		let is_given = |role: RoleId| {
+			!is_muted
+				|| settings.roles_muted == Some(role)
+				|| Restriction::ALL.iter().any(|restriction| restriction.role(&settings) == Some(role))
+		};
+		let roles = sticky.into_iter().flat_map(|sticky| sticky.roles.iter().copied());
+		for role in roles.filter(|role| is_given(*role)) {
 			if self.check_role(guild, role).is_ok() {
 				self.set_role(guild, user, role, true, render::CAME_BACK).await?;
 			}
@@ -1120,12 +1173,20 @@ impl Bot {
 			if !can_lift {
 				return Ok(None);
 			}
-			let reason = render::audit_reason(kind, true, case.reason.as_deref());
-			let request = self.http.update_guild_member(guild, user).reason(&reason);
-			match kind {
-				CaseKind::Timeout => request.communication_disabled_until(None).await?,
-				_ => request.mute(false).await?,
+			// It may be a new one of someone else.
+			let key = if kind == CaseKind::Timeout { "communication_disabled_until" } else { "mute" };
+			let is_theirs = match case.created_at {
+				Some(start) => self.was_changed_since(guild, user, key, start).await?,
+				None => false,
 			};
+			if !is_theirs {
+				let reason = render::audit_reason(kind, true, case.reason.as_deref());
+				let request = self.http.update_guild_member(guild, user).reason(&reason);
+				match kind {
+					CaseKind::Timeout => request.communication_disabled_until(None).await?,
+					_ => request.mute(false).await?,
+				};
+			}
 		}
 		match self.database.close_case(guild, case.id, CaseFlags::COMPLETED).await {
 			Err(CaseError::Database(error)) => Err(error.into()),
@@ -1218,6 +1279,7 @@ impl Bot {
 			Some(evidence) => self
 				.download(&evidence)
 				.await
+				.map_err(reqwest::Error::without_url)
 				.inspect_err(|error| tracing::warn!(%guild, case = case.id, %error, "could not keep an image"))
 				.ok(),
 			None => None,
@@ -1294,12 +1356,16 @@ impl Bot {
 
 	/// The case of a removal of the user a moment ago.
 	pub async fn recent_removal(&self, guild: GuildId, user: UserId) -> Result<Option<Case>> {
+		self.removal_since(guild, user, OffsetDateTime::now_utc() - RECENT).await
+	}
+
+	async fn removal_since(&self, guild: GuildId, user: UserId, since: OffsetDateTime) -> Result<Option<Case>> {
 		let filter = CaseFilter { user: Some(user), without_notes: true, ..CaseFilter::default() };
 		let latest = self.database.cases(guild, filter, 1, 0).await?.into_iter().next();
 		Ok(latest.filter(|case| {
 			matches!(case.kind, Some(CaseKind::Ban | CaseKind::Softban | CaseKind::Kick))
 				&& !case.flags.contains(CaseFlags::UNDO)
-				&& case.created_at.is_some_and(|created_at| OffsetDateTime::now_utc() - created_at < RECENT)
+				&& case.created_at.is_some_and(|created_at| created_at > since)
 		}))
 	}
 }

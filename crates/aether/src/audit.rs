@@ -25,12 +25,25 @@ const KEPT: Duration = Duration::days(45);
 #[derive(Deserialize)]
 struct Page {
 	audit_log_entries: Vec<Entry>,
+	/// Those who did it, and others.
+	#[serde(default)]
+	users: Vec<Author>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+	id: Id<UserMarker>,
+	#[serde(default)]
+	bot: bool,
 }
 
 #[derive(Deserialize)]
 pub struct Entry {
 	id: Id<AuditLogEntryMarker>,
 	pub user_id: Option<Id<UserMarker>>,
+	/// Whether an app did it.
+	#[serde(skip)]
+	pub is_by_bot: bool,
 	target_id: Option<String>,
 	#[serde(default)]
 	changes: Vec<Change>,
@@ -90,10 +103,13 @@ impl Bot {
 					error => return Err(error),
 				},
 			};
-			let Ok(Page { audit_log_entries: entries }) = serde_json::from_slice(&page) else {
+			let Ok(Page { audit_log_entries: mut entries, users }) = serde_json::from_slice(&page) else {
 				tracing::warn!(%guild, "could not read the audit log");
 				return Ok(None);
 			};
+			for entry in &mut entries {
+				entry.is_by_bot = users.iter().any(|user| user.bot && Some(user.id) == entry.user_id);
+			}
 			// The newest come first.
 			let mut new = entries.iter().take_while(|entry| created_at(entry.id) >= since);
 			if new.any(|entry| entry.target_id.as_deref() == Some(&*target) && is_wanted(entry)) {

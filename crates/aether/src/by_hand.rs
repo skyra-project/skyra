@@ -327,6 +327,21 @@ impl Bot {
 		self.was_done_since(case.guild_id, user, action, role, start).await
 	}
 
+	/// Whether someone else changed the timeout or the voice mute of a member
+	/// since then.
+	pub async fn was_changed_since(
+		&self,
+		guild: GuildId,
+		user: UserId,
+		key: &str,
+		start: OffsetDateTime,
+	) -> Result<bool> {
+		let is_theirs = self.is_in_audit_log(guild, user, AuditLogEventType::MemberUpdate, start, |entry| {
+			entry.user_id != Some(self.me) && entry.has(key)
+		});
+		Ok(is_theirs.await?.unwrap_or(false))
+	}
+
 	/// Whether someone else did the same since then. Skyra may have been offline
 	/// when it happened, so this asks Discord.
 	pub async fn was_done_since(
@@ -352,7 +367,10 @@ impl Bot {
 		let is_replaced = self.is_in_audit_log(guild, user, kind, start, |entry| {
 			let is_same = match (kind, key) {
 				(_, Some(key)) => entry.has(key),
-				(AuditLogEventType::MemberRoleUpdate, _) => role.is_some_and(|role| entry.has_role(role, given)),
+				// Other apps give members the roles they had when they come back.
+				(AuditLogEventType::MemberRoleUpdate, _) => {
+					!(given && entry.is_by_bot) && role.is_some_and(|role| entry.has_role(role, given))
+				}
 				_ => true,
 			};
 			entry.user_id != Some(self.me) && is_same

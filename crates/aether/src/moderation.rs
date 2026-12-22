@@ -463,6 +463,16 @@ impl Bot {
 		if request.action.removes() && !request.lift {
 			(notified, message) = self.notify(&request).await;
 		}
+		let logged_as = match request.action {
+			Action::Nickname(_) => Some(AuditLogEventType::MemberUpdate),
+			Action::Mute | Action::RoleAdd(_) | Action::RoleRemove(_) | Action::Restriction(_) => {
+				Some(AuditLogEventType::MemberRoleUpdate)
+			}
+			_ => None,
+		};
+		if let (Some(kind), Some(moderator)) = (logged_as, request.moderator) {
+			self.on_behalf(request.guild, kind, request.user.get(), moderator);
+		}
 		if !is_away && let Err(error) = self.act(&request, &context, &mut extra_data, created_at).await {
 			// It would tell the user about something that did not happen.
 			if let Some((channel, message)) = message {
@@ -1256,7 +1266,7 @@ impl Bot {
 		}
 	}
 
-	async fn send_direct_message(
+	pub async fn send_direct_message(
 		&self,
 		user: UserId,
 		text: &str,

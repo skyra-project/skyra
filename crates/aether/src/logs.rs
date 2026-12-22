@@ -73,6 +73,8 @@ struct Queue {
 	entries: Vec<Entry>,
 	/// How many events did not fit.
 	skipped: usize,
+	/// When the last one arrived whose audit log entry may still come.
+	asked_at: Option<Instant>,
 }
 
 struct Entry {
@@ -105,6 +107,8 @@ struct Deed {
 	kind: AuditLogEventType,
 	target: u64,
 	by: UserId,
+	/// Whether Skyra did it for them. There is another entry that names her.
+	is_on_behalf: bool,
 	at: OffsetDateTime,
 	received_at: Instant,
 }
@@ -113,9 +117,25 @@ impl Bot {
 	/// Logs an event if the guild wants it. Called on the shard's task.
 	pub fn log(self: &Arc<Self>, event: &Event, before: Before) {
 		let Some(guild) = guild_of(event) else { return };
-		// Before they are loaded, she does not know what a guild wants.
-		let Some(settings) = self.settings.cached(guild) else { return };
-		let scene = Scene { bot: self, guild, settings: &settings };
+		if let Some(settings) = self.settings.cached(guild) {
+			return self.log_with(guild, &settings, event, before);
+		}
+		if self.store.read(guild, |_| ()).is_none() {
+			return;
+		}
+		// After a start, the events that she missed arrive before the settings.
+		let (bot, event) = (Arc::clone(self), event.clone());
+		self.tasks.spawn(async move {
+			match bot.settings.get(guild).await {
+				Ok(settings) => bot.log_with(guild, &settings, &event, before),
+				// Loading them is tried again, which says it too.
+				Err(error) => tracing::debug!(%guild, %error, "could not log an event"),
+			}
+		});
+	}
+
+	fn log_with(self: &Arc<Self>, guild: GuildId, settings: &GuildSettings, event: &Event, before: Before) {
+		let scene = Scene { bot: self, guild, settings };
 		match (event, before) {
 			(Event::GuildAuditLogEntryCreate(entry), _) => self.remember(guild, entry),
 
@@ -136,6 +156,8 @@ impl Bot {
 			(Event::VoiceStateUpdate(event), Before::VoiceState(before)) => {
 				scene.voice_changed(event, before.map(|state| state.channel_id));
 			}
+			// She did not know who was connected when she began to look.
+			(Event::VoiceStateUpdate(event), Before::Unknown) => scene.voice_changed(event, None),
 
 			(Event::MessageCreate(event), _) => scene.images(event),
 			(Event::MessageDelete(event), before) => {
@@ -227,14 +249,15 @@ impl Bot {
 			deeds.pop_front();
 		}
 		let (kind, at) = (entry.action_type, created_at(entry.id));
-		deeds.push_back(Deed { guild, kind, target: target.get(), by, at, received_at: Instant::now() });
+		let received_at = Instant::now();
+		deeds.push_back(Deed { guild, kind, target: target.get(), by, is_on_behalf: false, at, received_at });
 	}
 
 	/// Says who is behind something that Skyra does next, which the audit log
 	/// cannot know.
 	pub fn on_behalf(&self, guild: GuildId, kind: AuditLogEventType, target: u64, by: UserId) {
 		let (at, received_at) = (OffsetDateTime::now_utc(), Instant::now());
-		self.logs.audit.lock().push_back(Deed { guild, kind, target, by, at, received_at });
+		self.logs.audit.lock().push_back(Deed { guild, kind, target, by, is_on_behalf: true, at, received_at });
 	}
 
 	/// Who did something about then, and what it was. If Skyra did it for
@@ -251,16 +274,20 @@ impl Bot {
 		let is_it = |deed: &&Deed| {
 			deed.guild == guild && deed.target == target && kinds.contains(&deed.kind) && distance(deed) < NEAR
 		};
-		deeds
-			.iter()
-			.filter(is_it)
-			.min_by_key(|deed| (deed.by == self.me, distance(deed)))
-			.map(|deed| (deed.by, deed.kind))
+		let nearest = |is_on_behalf: bool| {
+			deeds.iter().filter(is_it).filter(|deed| deed.is_on_behalf == is_on_behalf).min_by_key(distance)
+		};
+		let deed = nearest(false);
+		let is_hers = deed.is_none_or(|deed| deed.by == self.me);
+		let deed = if is_hers { nearest(true).or(deed) } else { deed };
+		deed.map(|deed| (deed.by, deed.kind))
 	}
 
 	fn enqueue(self: &Arc<Self>, guild: GuildId, channel: ChannelId, entry: Entry) {
+		let asked_at = (!matches!(entry.cause, Cause::Known)).then(Instant::now);
 		let mut queues = self.logs.queues.lock();
 		if let Some(queue) = queues.get_mut(&channel) {
+			queue.asked_at = asked_at.or(queue.asked_at);
 			if queue.entries.len() < MAXIMUM_QUEUE {
 				queue.entries.push(entry);
 			} else {
@@ -268,7 +295,7 @@ impl Bot {
 			}
 			return;
 		}
-		queues.insert(channel, Queue { entries: vec![entry], skipped: 0 });
+		queues.insert(channel, Queue { entries: vec![entry], skipped: 0, asked_at });
 		drop(queues);
 
 		let bot = Arc::clone(self);
@@ -284,6 +311,10 @@ impl Bot {
 					}
 					queue
 				};
+				// The audit log needs the time for the last one as well.
+				if let Some(asked_at) = queue.asked_at {
+					tokio::time::sleep(COLLECT.saturating_sub(asked_at.elapsed())).await;
+				}
 				bot.post_logs(guild, channel, queue).await;
 			}
 		});

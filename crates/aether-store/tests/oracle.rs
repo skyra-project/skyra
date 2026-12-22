@@ -183,6 +183,7 @@ fn theirs(cache: &DefaultInMemoryCache) -> Snapshot {
 					managed: emoji.managed(),
 					name: emoji.name().into(),
 					require_colons: emoji.require_colons(),
+					roles: emoji.roles().into(),
 				};
 				(id.get(), emoji)
 			})

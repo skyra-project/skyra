@@ -408,6 +408,13 @@ pub fn emoji_changed(before: &Emoji, after: &Emoji) -> Option<Card> {
 	let mut facts = Changes::default();
 	facts.text("Name", Some(&before.name), Some(&after.name));
 	facts.switch("Can be used", before.available, after.available);
+	let roles = |roles: &[Id<RoleMarker>]| match roles {
+		[] => "everyone".to_owned(),
+		roles => roles.iter().map(|role| format!("<@&{role}>")).collect::<Vec<_>>().join(", "),
+	};
+	if before.roles != after.roles {
+		facts.0.push(format!("Who can use it: {} → {}", roles(&before.roles), roles(&after.roles)));
+	}
 	(!facts.0.is_empty()).then(|| Card { facts: facts.0, ..emoji_card(Tone::Blue, "Emoji changed", after) })
 }
 

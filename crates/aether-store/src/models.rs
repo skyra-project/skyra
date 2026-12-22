@@ -164,6 +164,9 @@ pub struct Emoji {
 	pub managed: bool,
 	pub name: CompactString,
 	pub require_colons: bool,
+	/// Who can use it. Without any, everybody can.
+	#[serde(default)]
+	pub roles: Box<[Id<RoleMarker>]>,
 }
 
 impl From<&ModelEmoji> for Emoji {
@@ -175,6 +178,7 @@ impl From<&ModelEmoji> for Emoji {
 			managed: emoji.managed,
 			name: emoji.name.as_str().into(),
 			require_colons: emoji.require_colons,
+			roles: emoji.roles.as_slice().into(),
 		}
 	}
 }

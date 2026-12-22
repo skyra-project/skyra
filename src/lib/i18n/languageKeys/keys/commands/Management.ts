@@ -107,7 +107,6 @@ export const SetModerationLogsExtended = T<LanguageHelpDisplayOptions>('commands
 export const SetModerationLogsSet = FT<{ channel: string }, string>('commands/management:setModLogsSet');
 export const SetPrefixDescription = T<string>('commands/management:setprefixDescription');
 export const SetPrefixExtended = T<LanguageHelpDisplayOptions>('commands/management:setprefixExtended');
-export const SetPrefixSet = FT<{ prefix: string }, string>('commands/management:setPrefixSet');
 export const StickyRolesAdd = FT<{ user: string }, string>('commands/management:stickyRolesAdd');
 export const StickyRolesDescription = T<string>('commands/management:stickyRolesDescription');
 export const StickyRolesExtended = T<LanguageHelpDisplayOptions>('commands/management:stickyRolesExtended');

@@ -3,6 +3,7 @@ import { fetchT, translate } from '#lib/i18n/translate';
 import type { SkyraArgs } from '#lib/structures';
 import { Colors, ZeroWidthSpace, rootFolder } from '#utils/constants';
 import { sendTemporaryMessage } from '#utils/functions';
+import { getDisplayPrefix } from '#utils/slash-commands';
 import { EmbedBuilder } from '@discordjs/builders';
 import { ArgumentError, Command, Events, UserError, container, type MessageCommandErrorPayload } from '@sapphire/framework';
 import type { TFunction } from '@sapphire/plugin-i18next';
@@ -87,7 +88,8 @@ function argumentError(message: Message, t: TFunction, error: ArgumentError<unkn
 	const argument = error.argument.name;
 	const identifier = translate(error.identifier);
 	const parameter = error.parameter.replaceAll('`', '῾');
-	return alert(message, t(identifier, { ...error, ...(error.context as object), argument, parameter: cutText(parameter, 50) }));
+	const commandContext = { commandPrefix: getDisplayPrefix() };
+	return alert(message, t(identifier, { ...error, ...(error.context as object), commandContext, argument, parameter: cutText(parameter, 50) }));
 }
 
 function userError(message: Message, t: TFunction, error: UserError) {

@@ -81,11 +81,6 @@ function parsePresenceActivity(): ActivitiesOptions[] {
 	];
 }
 
-function parseRegExpPrefix(): RegExp | undefined {
-	const { CLIENT_REGEX_PREFIX } = process.env;
-	return CLIENT_REGEX_PREFIX ? new RegExp(CLIENT_REGEX_PREFIX, 'i') : undefined;
-}
-
 export const PROJECT_ROOT = join(rootFolder, process.env.OVERRIDE_ROOT_PATH ?? 'dist');
 export const LANGUAGE_ROOT = join(PROJECT_ROOT, 'languages');
 
@@ -212,8 +207,6 @@ export const CLIENT_OPTIONS: ClientOptions = {
 	allowedMentions: { users: [], roles: [] },
 	api: parseApi(),
 	caseInsensitiveCommands: true,
-	caseInsensitivePrefixes: true,
-	defaultPrefix: envParseString('CLIENT_PREFIX'),
 	intents: [
 		GatewayIntentBits.Guilds,
 		GatewayIntentBits.GuildMembers,
@@ -239,7 +232,6 @@ export const CLIENT_OPTIONS: ClientOptions = {
 	},
 	partials: [Partials.Channel],
 	presence: { activities: parsePresenceActivity() },
-	regexPrefix: parseRegExpPrefix(),
 	schedule: { interval: seconds(5) },
 	nms: {
 		everyone: 5,

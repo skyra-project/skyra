@@ -62,7 +62,6 @@
 	"setMessageUpdateLogsSet": "Successfully set the message update logs channel to {{channel}}.",
 	"setMessageDeleteLogsSet": "Successfully set the message delete logs channel to {{channel}}.",
 	"setModLogsSet": "Successfully set the mod logs channel to {{channel}}.",
-	"setPrefixSet": "Successfully set the prefix to `{{prefix}}`. Use `{{prefix}}setPrefix NewPrefix` to change it again.",
 	"stickyRolesNotExists": "The user {{user}} does not have any sticky roles or does not have the specified one.",
 	"stickyRolesReset": "Successfully removed all sticky roles from {{user}}.",
 	"stickyRolesRemove": "Successfully removed the specified role from {{user}}.",

@@ -1,18 +1,21 @@
+mod access;
+mod automod;
 mod bot;
 mod config;
 mod gateway;
+mod moderation;
+mod render;
 mod snapshot;
+mod timed;
 
-use std::sync::Arc;
-
-use aether_db::{Database, SettingsStore};
-use aether_store::Store;
+use aether_db::Database;
 use anyhow::{Context, Result, bail, ensure};
 use bot::Bot;
 use config::Config;
 use tokio::signal;
 use tracing_subscriber::EnvFilter;
 use twilight_http::Client;
+use twilight_model::channel::message::AllowedMentions;
 
 /// Runs the bot, or changes the database with `aether migrate`.
 #[tokio::main]
@@ -33,15 +36,15 @@ async fn main() -> Result<()> {
 	let config = Config::from_env()?;
 	ensure!(database.is_migrated().await?, "run `aether migrate` first, but only on a database that no other bot uses");
 
-	let mut http = Client::builder().token(config.token.clone());
+	// Nobody is mentioned unless a message says so.
+	let mut http = Client::builder().token(config.token.clone()).default_allowed_mentions(AllowedMentions::default());
 	if let Some(url) = &config.api_proxy {
 		http = http.proxy(url.clone(), true);
 	}
 	let http = http.build();
 	let me = http.current_user().await?.model().await?;
 
-	let bot = Arc::new(Bot::new(http, SettingsStore::new(database), Store::new(me.id)));
-	gateway::run(bot, &config, shutdown()).await
+	gateway::run(Bot::new(me.id, http, database), &config, shutdown()).await
 }
 
 /// Completes when the process is asked to stop.

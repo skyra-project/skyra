@@ -16,6 +16,7 @@ use crate::{
 	bot::{Bot, EVENTS},
 	config::Config,
 	snapshot::{self, Sessions, ShardSession},
+	timed,
 };
 
 /// Only what a feature reads.
@@ -24,6 +25,7 @@ const INTENTS: Intents = Intents::GUILDS
 	.union(Intents::GUILD_EMOJIS_AND_STICKERS)
 	.union(Intents::GUILD_VOICE_STATES)
 	.union(Intents::GUILD_MESSAGES)
+	.union(Intents::GUILD_MESSAGE_REACTIONS)
 	.union(Intents::MESSAGE_CONTENT);
 
 /// How long a stopping process waits for its shards. Docker kills it after 10 seconds.
@@ -57,9 +59,10 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 		Shard::with_config(ShardId::new(number, total), builder.build())
 	});
 	let shards = shards.collect::<Vec<_>>();
+	bot.set_shards(shards.iter().map(Shard::sender).collect());
 	// A resumed session does not send its guilds again.
 	for guild in bot.store.guild_ids() {
-		bot.prepare(guild, shards[((guild.get() >> 22) % u64::from(total)) as usize].sender());
+		bot.prepare(guild);
 	}
 
 	let (stop, stopping) = watch::channel(false);
@@ -67,13 +70,18 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 		shards.into_iter().map(|shard| run_shard(Arc::clone(&bot), shard, stopping.clone())).collect::<JoinSet<_>>();
 	tracing::info!(total, resumed, "started the shards");
 
+	let mut timed = tokio::spawn(timed::run(Arc::clone(&bot)));
 	let mut sweep = time::interval(Duration::from_secs(60));
 	let mut stopped = Vec::new();
 	tokio::pin!(shutdown);
 	loop {
 		tokio::select! {
 			() = &mut shutdown => break,
-			_ = sweep.tick() => bot.store.sweep_messages(SystemTime::now()),
+			_ = sweep.tick() => {
+				bot.store.sweep_messages(SystemTime::now());
+				bot.invites.sweep();
+			}
+			result = &mut timed => result?,
 			// Discord refused the token, the intents or the shard count.
 			Some(shard) = shards.join_next() => {
 				stopped.push(shard?);
@@ -83,8 +91,14 @@ pub async fn run(bot: Arc<Bot>, config: &Config, shutdown: impl Future<Output = 
 	}
 
 	tracing::info!("stopping");
+	timed.abort();
 	stop.send_replace(true);
 	stopped.extend(shards.join_all().await);
+	// An action in progress still needs its case.
+	bot.tasks.close();
+	if time::timeout(SHUTDOWN, bot.tasks.wait()).await.is_err() {
+		tracing::warn!(tasks = bot.tasks.len(), "stopped before every task finished");
+	}
 
 	if let Some(path) = &config.snapshot {
 		stopped.sort_unstable_by_key(|(number, _)| *number);
@@ -119,7 +133,6 @@ async fn run_shard(
 	mut stopping: watch::Receiver<bool>,
 ) -> (u32, Option<ShardSession>) {
 	let number = shard.id().number();
-	let sender = shard.sender();
 	loop {
 		let event = tokio::select! {
 			_ = stopping.wait_for(|stopping| *stopping) => break,
@@ -130,7 +143,7 @@ async fn run_shard(
 				if let Event::Ready(_) | Event::Resumed = event {
 					tracing::info!(shard = number, event = ?event.kind(), "connected");
 				}
-				bot.handle(&event, &sender);
+				bot.handle(&event);
 			}
 			// The shard reconnects by itself.
 			Some(Err(error)) => log_error(number, &error),
@@ -146,7 +159,7 @@ async fn run_shard(
 		while let Some(event) = shard.next_event(EVENTS).await {
 			match event {
 				Ok(Event::GatewayClose(_)) => break,
-				Ok(event) => bot.handle(&event, &sender),
+				Ok(event) => bot.handle(&event),
 				Err(_) => {}
 			}
 		}

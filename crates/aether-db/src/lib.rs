@@ -7,7 +7,7 @@ mod schedule;
 pub mod settings;
 mod users;
 
-pub use cases::{Case, CaseError, CaseFlags, CaseKind, Completes, CreatedCase, NewCase};
+pub use cases::{Case, CaseError, CaseFlags, CaseKind, Completes, CreatedCase, MAXIMUM_TIMEOUT, NewCase};
 pub use schedule::{ModerationTask, ScheduleRow};
 pub use settings::{GuildSettings, SettingsStore};
 pub use sqlx::{Error, PgPool, Result};

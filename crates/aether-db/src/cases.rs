@@ -4,7 +4,7 @@ use sqlx::{PgConnection, Row, postgres::PgRow, types::Json};
 use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 use twilight_model::id::{
 	Id,
-	marker::{GuildMarker, RoleMarker, UserMarker},
+	marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker},
 };
 
 use crate::{Database, Result, ids, schedule::ModerationTask};
@@ -102,11 +102,21 @@ pub struct Case {
 	/// `None` for a type that Aether does not know.
 	pub kind: Option<CaseKind>,
 	pub flags: CaseFlags,
+	/// The message about it in the moderation log.
+	pub log: Option<(Id<ChannelMarker>, Id<MessageMarker>)>,
 }
 
 impl Case {
 	pub fn expires_at(&self) -> Option<OffsetDateTime> {
 		self.created_at?.checked_add(self.duration?)
+	}
+
+	/// When Skyra has to act on the case after `last`: at its end, or a day
+	/// before Discord ends a timeout that has to last longer.
+	pub fn next_run(&self, last: OffsetDateTime) -> Option<OffsetDateTime> {
+		let end = self.expires_at()?;
+		let is_long = self.kind == Some(CaseKind::Timeout) && end - last > MAXIMUM_TIMEOUT;
+		Some(if is_long { last + MAXIMUM_TIMEOUT - Duration::DAY } else { end })
 	}
 }
 
@@ -154,7 +164,15 @@ pub enum CaseError {
 	Database(#[from] sqlx::Error),
 }
 
+/// The cases that Skyra has nothing to end for.
+const CLOSED: CaseFlags = CaseFlags::UNDO.union(CaseFlags::ARCHIVED).union(CaseFlags::COMPLETED);
+
+/// How long Discord keeps a timeout at most. A longer one is set again before
+/// that, see [`Case::next_run`].
+pub const MAXIMUM_TIMEOUT: Duration = Duration::days(28);
+
 const COLUMNS: &str = r#""case_id", "guild_id", "created_at", "duration", "extra_data", "moderator_id", "user_id", "reason", "image_url", "type", "metadata""#;
+const LOG_COLUMNS: &str = r#""log_channel_id", "log_message_id""#;
 
 impl Database {
 	/// Creates a case, completes the ones it replaces and schedules its end, all
@@ -176,7 +194,7 @@ impl Database {
 			r#"INSERT INTO "moderation" ({COLUMNS})
 			SELECT COALESCE(MAX("case_id"), 0) + 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
 			FROM "moderation" WHERE "guild_id" = $1
-			RETURNING {COLUMNS}"#
+			RETURNING {COLUMNS}, {LOG_COLUMNS}"#
 		);
 		let row = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(new.guild_id))
@@ -201,9 +219,32 @@ impl Database {
 	}
 
 	pub async fn case(&self, guild: Id<GuildMarker>, id: i32) -> Result<Option<Case>> {
-		let query = format!(r#"SELECT {COLUMNS} FROM "moderation" WHERE "guild_id" = $1 AND "case_id" = $2"#);
+		let query =
+			format!(r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation" WHERE "guild_id" = $1 AND "case_id" = $2"#);
 		let row =
 			sqlx::query(sqlx::AssertSqlSafe(query)).bind(ids::text(guild)).bind(id).fetch_optional(&self.pool).await?;
+		row.as_ref().map(read).transpose()
+	}
+
+	/// The user's latest case of this kind that is neither lifted nor archived.
+	pub async fn open_case(
+		&self,
+		guild: Id<GuildMarker>,
+		user: Id<UserMarker>,
+		kind: CaseKind,
+	) -> Result<Option<Case>> {
+		let query = format!(
+			r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation"
+			WHERE "guild_id" = $1 AND "user_id" = $2 AND "type" = $3 AND "metadata" & $4 = 0
+			ORDER BY "case_id" DESC LIMIT 1"#
+		);
+		let row = sqlx::query(sqlx::AssertSqlSafe(query))
+			.bind(ids::text(guild))
+			.bind(ids::text(user))
+			.bind(kind as i16)
+			.bind(CLOSED.bits())
+			.fetch_optional(&self.pool)
+			.await?;
 		row.as_ref().map(read).transpose()
 	}
 
@@ -216,7 +257,7 @@ impl Database {
 		offset: i64,
 	) -> Result<Vec<Case>> {
 		let query = format!(
-			r#"SELECT {COLUMNS} FROM "moderation"
+			r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation"
 			WHERE "guild_id" = $1 AND ($2::varchar IS NULL OR "user_id" = $2)
 			ORDER BY "case_id" DESC LIMIT $3 OFFSET $4"#
 		);
@@ -230,6 +271,27 @@ impl Database {
 		rows.iter().map(read).collect()
 	}
 
+	/// Remembers the message about a case in the moderation log.
+	pub async fn set_case_log(
+		&self,
+		guild: Id<GuildMarker>,
+		id: i32,
+		channel: Id<ChannelMarker>,
+		message: Id<MessageMarker>,
+	) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "moderation" SET "log_channel_id" = $3, "log_message_id" = $4
+			WHERE "guild_id" = $1 AND "case_id" = $2"#,
+		)
+		.bind(ids::text(guild))
+		.bind(id)
+		.bind(ids::text(channel))
+		.bind(ids::text(message))
+		.execute(&self.pool)
+		.await
+		.map(drop)
+	}
+
 	pub async fn edit_case_reason(
 		&self,
 		guild: Id<GuildMarker>,
@@ -237,7 +299,7 @@ impl Database {
 		reason: Option<&str>,
 	) -> Result<Case, CaseError> {
 		let query = format!(
-			r#"UPDATE "moderation" SET "reason" = $3 WHERE "guild_id" = $1 AND "case_id" = $2 RETURNING {COLUMNS}"#
+			r#"UPDATE "moderation" SET "reason" = $3 WHERE "guild_id" = $1 AND "case_id" = $2 RETURNING {COLUMNS}, {LOG_COLUMNS}"#
 		);
 		let row = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(guild))
@@ -257,7 +319,8 @@ impl Database {
 	) -> Result<Case, CaseError> {
 		let mut transaction = self.pool.begin().await?;
 		lock_guild(&mut transaction, guild).await?;
-		let query = format!(r#"SELECT {COLUMNS} FROM "moderation" WHERE "guild_id" = $1 AND "case_id" = $2"#);
+		let query =
+			format!(r#"SELECT {COLUMNS}, {LOG_COLUMNS} FROM "moderation" WHERE "guild_id" = $1 AND "case_id" = $2"#);
 		let row = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(guild))
 			.bind(id)
@@ -300,7 +363,7 @@ impl Database {
 		lock_guild(&mut transaction, guild).await?;
 		let query = format!(
 			r#"UPDATE "moderation" SET "metadata" = "metadata" | $3
-			WHERE "guild_id" = $1 AND "case_id" = $2 RETURNING {COLUMNS}"#
+			WHERE "guild_id" = $1 AND "case_id" = $2 RETURNING {COLUMNS}, {LOG_COLUMNS}"#
 		);
 		let row = sqlx::query(sqlx::AssertSqlSafe(query))
 			.bind(ids::text(guild))
@@ -344,7 +407,6 @@ async fn complete_open(
 	user: Id<UserMarker>,
 	completes: Completes<'_>,
 ) -> Result<Vec<i32>> {
-	let closed = CaseFlags::UNDO | CaseFlags::ARCHIVED | CaseFlags::COMPLETED;
 	let completed = sqlx::query_scalar(
 		r#"UPDATE "moderation" SET "metadata" = "metadata" | $1
 		WHERE "guild_id" = $2 AND "user_id" = $3 AND "type" = ANY($4)
@@ -356,7 +418,7 @@ async fn complete_open(
 	.bind(ids::text(guild))
 	.bind(ids::text(user))
 	.bind(completes.kinds.iter().map(|kind| *kind as i16).collect::<Vec<_>>())
-	.bind(closed.bits())
+	.bind(CLOSED.bits())
 	.bind(completes.role.map(ids::text))
 	.fetch_all(&mut *connection)
 	.await?;
@@ -365,9 +427,12 @@ async fn complete_open(
 }
 
 async fn schedule_end(connection: &mut PgConnection, case: &Case) -> Result<()> {
-	let (Some(task), Some(end), Some(duration), Some(user_id)) =
-		(case.kind.and_then(CaseKind::end_task), case.expires_at(), case.duration, case.user_id)
-	else {
+	let (Some(task), Some(time), Some(duration), Some(user_id)) = (
+		case.kind.and_then(CaseKind::end_task),
+		case.created_at.and_then(|created_at| case.next_run(created_at)),
+		case.duration,
+		case.user_id,
+	) else {
 		return Ok(());
 	};
 	let data = ModerationTask {
@@ -381,7 +446,7 @@ async fn schedule_end(connection: &mut PgConnection, case: &Case) -> Result<()> 
 	};
 	sqlx::query(r#"INSERT INTO "schedule" ("task_id", "time", "data") VALUES ($1, $2, $3)"#)
 		.bind(task)
-		.bind(utc(end))
+		.bind(utc(time))
 		.bind(Json(data))
 		.execute(connection)
 		.await
@@ -419,11 +484,15 @@ fn read(row: &PgRow) -> Result<Case> {
 		image_url: row.try_get("image_url")?,
 		kind: CaseKind::from_i16(row.try_get("type")?),
 		flags: CaseFlags::from_bits_retain(row.try_get("metadata")?),
+		log: row
+			.try_get::<Option<&str>, _>("log_channel_id")?
+			.and_then(ids::parse)
+			.zip(row.try_get::<Option<&str>, _>("log_message_id")?.and_then(ids::parse)),
 	})
 }
 
 /// The columns have no time zone and hold UTC.
-fn utc(time: OffsetDateTime) -> PrimitiveDateTime {
+pub(crate) fn utc(time: OffsetDateTime) -> PrimitiveDateTime {
 	PrimitiveDateTime::new(time.date(), time.time())
 }
 

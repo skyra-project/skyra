@@ -10,6 +10,7 @@ rust-version = "1.95"
 version      = "8.0.0-alpha.0"
 
 [workspace.dependencies]
+aether-automod           = { path = "crates/aether-automod" }
 aether-db                = { path = "crates/aether-db" }
 aether-store             = { path = "crates/aether-store" }
 anyhow                   = "1.0"
@@ -25,6 +26,7 @@ sqlx                     = { version = "0.9.1", default-features = false, featur
 thiserror                = "2.0"
 time                     = "0.3"
 tokio                    = { version = "1.55", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util               = { version = "0.7", features = ["rt"] }
 tracing                  = "0.1"
 tracing-subscriber       = { version = "0.3", features = ["env-filter"] }
 twilight-cache-inmemory  = "0.18.0"

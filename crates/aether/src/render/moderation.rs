@@ -1,0 +1,169 @@
+use aether_db::{Case, CaseFlags, CaseKind};
+use time::{Duration, OffsetDateTime};
+use twilight_model::{
+	channel::message::Component,
+	id::{Id, marker::UserMarker},
+};
+
+use super::{Card, Tone, at, duration, escape, moderator, person, quoted, shorten};
+
+/// The longest reason that Discord takes for its audit log.
+const MAXIMUM_REASON: usize = 512;
+
+/// The message about a case in the moderation log.
+pub fn log(case: &Case, user: &str) -> Vec<Component> {
+	let lift = case.flags.contains(CaseFlags::UNDO);
+	let kind = case.kind.map_or("Unknown action", |kind| title(kind, lift, case.duration.is_some()));
+	let mut headline = format!("**{kind}**");
+	if let Some(id) = case.user_id {
+		headline = format!("{headline} · {}", person(user, id));
+	}
+	if let Some(end) = case.expires_at() {
+		headline = format!("{headline} · ends {}", at(end, 'R'));
+	}
+
+	let extra = |key| case.extra_data.as_ref()?.get(key)?.as_str();
+	let mut facts = Vec::new();
+	if let Some(role) = extra("role") {
+		facts.push(format!("Role: <@&{role}>"));
+	}
+	if let Some(name) = extra("oldName") {
+		facts.push(format!("Nickname before: {}", escape(name)));
+	}
+
+	let created_at = case.created_at.unwrap_or_else(OffsetDateTime::now_utc);
+	Card {
+		tone: case.kind.map_or(Tone::Amber, |kind| tone(kind, lift)),
+		headline,
+		facts,
+		quote: case.reason.clone(),
+		footer: format!("Case {} · by {} · {}", case.id, moderator(case.moderator_id), at(created_at, 'f')),
+	}
+	.build()
+}
+
+/// What a user is told about an action on them.
+#[derive(Clone, Copy, Debug)]
+pub struct Notice<'a> {
+	pub guild: &'a str,
+	pub kind: CaseKind,
+	pub lift: bool,
+	pub duration: Option<Duration>,
+	pub reason: Option<&'a str>,
+	/// `None` when the moderator stays anonymous.
+	pub moderator: Option<Id<UserMarker>>,
+}
+
+pub fn notice(notice: Notice) -> String {
+	let guild = format!("**{}**", escape(notice.guild));
+	let mut text = match (notice.kind, notice.lift) {
+		(CaseKind::Ban, false) => format!("You were banned from {guild}"),
+		(CaseKind::Ban, true) => format!("You were unbanned from {guild}"),
+		(CaseKind::Kick, _) => format!("You were kicked from {guild}"),
+		(CaseKind::Softban, _) => {
+			format!("You were kicked from {guild} and your latest messages were deleted")
+		}
+		(CaseKind::Mute, false) => format!("You were muted in {guild}"),
+		(CaseKind::Mute, true) => format!("You were unmuted in {guild}"),
+		(CaseKind::Timeout, false) => format!("You were timed out in {guild}"),
+		(CaseKind::Timeout, true) => format!("Your timeout in {guild} was lifted"),
+		(CaseKind::Warning, false) => format!("You were warned in {guild}"),
+		(CaseKind::Warning, true) => format!("A warning you had in {guild} was lifted"),
+		(CaseKind::VoiceKick, _) => format!("You were disconnected from voice in {guild}"),
+		(CaseKind::VoiceMute, false) => format!("You were muted in the voice channels of {guild}"),
+		(CaseKind::VoiceMute, true) => format!("You were unmuted in the voice channels of {guild}"),
+		(CaseKind::SetNickname, false) => format!("Your nickname in {guild} was changed"),
+		(CaseKind::SetNickname, true) => format!("Your nickname in {guild} was restored"),
+		(CaseKind::RoleAdd, false) | (CaseKind::RoleRemove, true) => format!("You were given a role in {guild}"),
+		(CaseKind::RoleRemove, false) | (CaseKind::RoleAdd, true) => format!("A role was taken from you in {guild}"),
+		(CaseKind::RestrictedReaction, lift) => restriction(lift, "reactions", &guild),
+		(CaseKind::RestrictedEmbed, lift) => restriction(lift, "embeds", &guild),
+		(CaseKind::RestrictedAttachment, lift) => restriction(lift, "attachments", &guild),
+		(CaseKind::RestrictedVoice, lift) => restriction(lift, "voice channels", &guild),
+		(CaseKind::RestrictedEmoji, lift) => restriction(lift, "external emojis", &guild),
+	};
+	if let Some(length) = notice.duration {
+		text = format!("{text} for {}", duration(length));
+	}
+	text.push('.');
+	if let Some(id) = notice.moderator {
+		text = format!("{text}\nModerator: {}", moderator(id));
+	}
+	if let Some(reason) = notice.reason {
+		text = format!("{text}\n{}", quoted(&shorten(reason, 1500)));
+	}
+	shorten(&format!("{text}\n-# You can turn these messages off with `/moderation-dm`."), 2000)
+}
+
+/// The reason in Discord's audit log.
+pub fn audit_reason(kind: CaseKind, lift: bool, reason: Option<&str>) -> String {
+	let action = format!("[Action] {}", title(kind, lift, false));
+	match reason {
+		// A header cannot have line breaks.
+		Some(reason) => shorten(&format!("{action} | Reason: {reason}").replace(['\r', '\n'], " "), MAXIMUM_REASON),
+		None => action,
+	}
+}
+
+/// The reason of the case that ends a timed one.
+pub fn expired(length: Duration) -> String {
+	format!("Ended after {}", duration(length))
+}
+
+fn restriction(lift: bool, what: &str, guild: &str) -> String {
+	if lift {
+		format!("You can use {what} in {guild} again")
+	} else {
+		format!("You can no longer use {what} in {guild}")
+	}
+}
+
+fn title(kind: CaseKind, lift: bool, temporary: bool) -> &'static str {
+	match (kind, lift) {
+		(CaseKind::Ban, false) if temporary => "Temporary ban",
+		(CaseKind::Ban, false) => "Ban",
+		(CaseKind::Ban, true) => "Unban",
+		(CaseKind::Kick, _) => "Kick",
+		(CaseKind::Softban, _) => "Softban",
+		(CaseKind::Mute, false) => "Mute",
+		(CaseKind::Mute, true) => "Unmute",
+		(CaseKind::Timeout, false) => "Timeout",
+		(CaseKind::Timeout, true) => "Timeout lifted",
+		(CaseKind::Warning, false) => "Warning",
+		(CaseKind::Warning, true) => "Warning lifted",
+		(CaseKind::VoiceKick, _) => "Voice kick",
+		(CaseKind::VoiceMute, false) => "Voice mute",
+		(CaseKind::VoiceMute, true) => "Voice unmute",
+		(CaseKind::SetNickname, false) => "Nickname set",
+		(CaseKind::SetNickname, true) => "Nickname restored",
+		(CaseKind::RoleAdd, false) => "Role added",
+		(CaseKind::RoleAdd, true) => "Added role removed",
+		(CaseKind::RoleRemove, false) => "Role removed",
+		(CaseKind::RoleRemove, true) => "Removed role given back",
+		(CaseKind::RestrictedReaction, false) => "Reaction restriction",
+		(CaseKind::RestrictedReaction, true) => "Reaction restriction lifted",
+		(CaseKind::RestrictedEmbed, false) => "Embed restriction",
+		(CaseKind::RestrictedEmbed, true) => "Embed restriction lifted",
+		(CaseKind::RestrictedAttachment, false) => "Attachment restriction",
+		(CaseKind::RestrictedAttachment, true) => "Attachment restriction lifted",
+		(CaseKind::RestrictedVoice, false) => "Voice restriction",
+		(CaseKind::RestrictedVoice, true) => "Voice restriction lifted",
+		(CaseKind::RestrictedEmoji, false) => "Emoji restriction",
+		(CaseKind::RestrictedEmoji, true) => "Emoji restriction lifted",
+	}
+}
+
+fn tone(kind: CaseKind, lift: bool) -> Tone {
+	match kind {
+		CaseKind::RoleAdd => {
+			if lift {
+				Tone::Red
+			} else {
+				Tone::Green
+			}
+		}
+		_ if lift => Tone::Green,
+		CaseKind::Warning | CaseKind::SetNickname => Tone::Amber,
+		_ => Tone::Red,
+	}
+}

@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, types::Json};
-use time::PrimitiveDateTime;
+use time::{OffsetDateTime, PrimitiveDateTime};
 use twilight_model::id::{
 	Id,
 	marker::{GuildMarker, UserMarker},
 };
 
-use crate::{Database, Result};
+use crate::{Database, Result, cases};
 
 /// A row of `schedule`. Until the TypeScript bot is retired, either bot must be
 /// able to run what the other wrote.
@@ -42,22 +42,23 @@ pub struct ModerationTask {
 }
 
 impl Database {
-	/// What is due at `now`, oldest first.
-	pub async fn due_tasks(&self, now: PrimitiveDateTime, limit: i64) -> Result<Vec<ScheduleRow>> {
+	/// The moderation actions to end at `now`, oldest first. Other rows are of
+	/// the TypeScript bot.
+	pub async fn due_moderation_tasks(&self, now: OffsetDateTime, limit: i64) -> Result<Vec<ScheduleRow>> {
 		sqlx::query_as(
 			r#"SELECT "id", "task_id", "time", "recurring", "data" FROM "schedule"
-			WHERE "time" <= $1 ORDER BY "time", "id" LIMIT $2"#,
+			WHERE "time" <= $1 AND "task_id" LIKE 'moderationEnd%' ORDER BY "time", "id" LIMIT $2"#,
 		)
-		.bind(now)
+		.bind(cases::utc(now))
 		.bind(limit)
 		.fetch_all(&self.pool)
 		.await
 	}
 
-	pub async fn postpone_task(&self, id: i32, time: PrimitiveDateTime) -> Result<()> {
+	pub async fn postpone_task(&self, id: i32, time: OffsetDateTime) -> Result<()> {
 		sqlx::query(r#"UPDATE "schedule" SET "time" = $2 WHERE "id" = $1"#)
 			.bind(id)
-			.bind(time)
+			.bind(cases::utc(time))
 			.execute(&self.pool)
 			.await
 			.map(drop)

@@ -14,21 +14,33 @@ use crate::{Database, Result, ids};
 
 type GuildId = Id<GuildMarker>;
 
+type OnChange = Arc<dyn Fn(GuildId, &GuildSettings) + Send + Sync>;
+
 static DEFAULTS: LazyLock<Arc<GuildSettings>> = LazyLock::new(Arc::default);
 
 /// The settings of the guilds Skyra is in. Only one process may write a guild's
 /// settings, as the cache does not see changes made elsewhere.
-#[derive(Debug)]
 pub struct SettingsStore {
 	database: Database,
 	cache: Arc<RwLock<HashMap<GuildId, Arc<GuildSettings>>>>,
 	/// Edits of the same guild wait for each other.
 	locks: Mutex<HashMap<GuildId, Arc<tokio::sync::Mutex<()>>>>,
+	on_change: OnChange,
 }
 
 impl SettingsStore {
-	pub fn new(database: Database) -> Self {
-		Self { database, cache: Arc::default(), locks: Mutex::default() }
+	/// `on_change` runs for every [`refresh`](Self::refresh) and every change,
+	/// in order for each guild. It must not wait for anything.
+	pub fn new(database: Database, on_change: impl Fn(GuildId, &GuildSettings) + Send + Sync + 'static) -> Self {
+		Self { database, cache: Arc::default(), locks: Mutex::default(), on_change: Arc::new(on_change) }
+	}
+
+	/// Loads a guild's settings and tells `on_change` about them.
+	pub async fn refresh(&self, guild: GuildId) -> Result<()> {
+		let _lock = self.lock(guild).await;
+		let settings = self.load(guild).await?;
+		(self.on_change)(guild, &settings);
+		Ok(())
 	}
 
 	/// A guild without a row has the defaults, and gets a row when it changes
@@ -82,7 +94,6 @@ impl SettingsStore {
 }
 
 /// An edit of a guild's settings. It holds the guild's lock.
-#[derive(Debug)]
 pub struct Edit<'a> {
 	store: &'a SettingsStore,
 	guild: GuildId,
@@ -102,6 +113,7 @@ impl Edit<'_> {
 
 		let Self { store, guild, settings, previous: _, _lock: lock } = self;
 		let (pool, cache) = (store.database.pool.clone(), Arc::clone(&store.cache));
+		let on_change = Arc::clone(&store.on_change);
 		let save = async move {
 			let _lock = lock;
 			// It may be written even if this fails, so it has to be read again.
@@ -109,6 +121,7 @@ impl Edit<'_> {
 			upsert(guild, &settings, &changes).build().execute(&pool).await?;
 			let settings = Arc::new(settings);
 			cache.write().insert(guild, Arc::clone(&settings));
+			on_change(guild, &settings);
 			Ok(settings)
 		};
 		tokio::spawn(save).await.expect("saving does not panic")

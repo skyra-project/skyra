@@ -1,19 +1,26 @@
 use std::{
-	collections::{HashMap, HashSet},
-	sync::Arc,
+	collections::HashSet,
+	sync::{Arc, OnceLock, Weak},
 	time::Duration,
 };
 
-use aether_db::{GuildSettings, SettingsStore};
+use aether_automod::Automod;
+use aether_db::{Database, GuildSettings, SettingsStore};
 use aether_store::{Guild, Retention, Store};
 use parking_lot::Mutex;
 use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 use twilight_gateway::{Event, EventTypeFlags, MessageSender};
 use twilight_http::Client;
 use twilight_model::{
 	gateway::payload::{incoming::GuildCreate, outgoing::RequestGuildMembers},
-	id::{Id, marker::GuildMarker},
+	id::{
+		Id,
+		marker::{GuildMarker, UserMarker},
+	},
 };
+
+use crate::{automod::Invites, moderation::Targets};
 
 /// The events that anything reads. The others are not even parsed.
 pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
@@ -40,65 +47,114 @@ pub const EVENTS: EventTypeFlags = EventTypeFlags::READY
 	.union(EventTypeFlags::MESSAGE_CREATE)
 	.union(EventTypeFlags::MESSAGE_UPDATE)
 	.union(EventTypeFlags::MESSAGE_DELETE)
-	.union(EventTypeFlags::MESSAGE_DELETE_BULK);
+	.union(EventTypeFlags::MESSAGE_DELETE_BULK)
+	.union(EventTypeFlags::REACTION_ADD);
 
 /// What every feature shares.
 pub struct Bot {
+	pub me: Id<UserMarker>,
 	pub http: Client,
+	pub database: Database,
 	pub settings: SettingsStore,
 	pub store: Store,
+	pub automod: Automod,
+	pub invites: Invites,
+	pub targets: Targets,
+	/// What a stopping process waits for.
+	pub tasks: TaskTracker,
+	/// By shard number. Empty until the shards start.
+	shards: OnceLock<Vec<MessageSender>>,
 	/// The guilds whose settings could not be loaded.
-	failed: Mutex<HashMap<Id<GuildMarker>, MessageSender>>,
+	failed: Mutex<HashSet<Id<GuildMarker>>>,
 	/// The guilds whose members are being requested.
 	requesting: Mutex<HashSet<Id<GuildMarker>>>,
 }
 
 impl Bot {
-	pub fn new(http: Client, settings: SettingsStore, store: Store) -> Self {
-		Self { http, settings, store, failed: Mutex::default(), requesting: Mutex::default() }
+	pub fn new(me: Id<UserMarker>, http: Client, database: Database) -> Arc<Self> {
+		Arc::new_cyclic(|bot: &Weak<Self>| {
+			let bot = Weak::clone(bot);
+			let settings = SettingsStore::new(database.clone(), move |guild, settings| {
+				if let Some(bot) = bot.upgrade() {
+					bot.store.set_retention(guild, retention(settings));
+					bot.request_members(guild);
+				}
+			});
+			Self {
+				me,
+				http,
+				database,
+				settings,
+				store: Store::new(me),
+				automod: Automod::default(),
+				invites: Invites::default(),
+				targets: Targets::default(),
+				tasks: TaskTracker::new(),
+				shards: OnceLock::new(),
+				failed: Mutex::default(),
+				requesting: Mutex::default(),
+			}
+		})
+	}
+
+	/// Call this once, before the shards start.
+	pub fn set_shards(&self, shards: Vec<MessageSender>) {
+		self.shards.set(shards).expect("the shards start once");
 	}
 
 	/// Handles an event on the shard's task, so it must not wait for anything.
-	pub fn handle(self: &Arc<Self>, event: &Event, shard: &MessageSender) {
+	pub fn handle(self: &Arc<Self>, event: &Event) {
 		self.store.apply(event);
 		match event {
 			Event::GuildCreate(event) => {
 				if let GuildCreate::Available(guild) = &**event {
-					self.prepare(guild.id, shard.clone());
+					self.prepare(guild.id);
 				}
 			}
-			Event::GuildDelete(event) if event.unavailable != Some(true) => self.settings.evict(event.id),
+			Event::GuildDelete(event) if event.unavailable != Some(true) => {
+				self.settings.evict(event.id);
+				self.automod.evict(event.id);
+			}
+			Event::ChannelDelete(event) => {
+				if let Some(guild) = event.guild_id {
+					self.automod.evict_channel(guild, event.id);
+				}
+			}
+			Event::ThreadDelete(event) => self.automod.evict_channel(event.guild_id, event.id),
+			Event::MessageCreate(event) => self.check_message(event, false),
+			Event::MessageUpdate(event) => self.check_message(event, true),
+			Event::ReactionAdd(event) => self.check_reaction(event),
 			_ => {}
 		}
 	}
 
-	/// Loads a guild's settings, and requests its members if they need them.
-	pub fn prepare(self: &Arc<Self>, guild: Id<GuildMarker>, shard: MessageSender) {
+	/// Loads a guild's settings, which decide what is kept about its members.
+	pub fn prepare(self: &Arc<Self>, guild: Id<GuildMarker>) {
 		let bot = Arc::clone(self);
 		tokio::spawn(async move {
-			if let Err(error) = bot.load(guild, &shard).await {
-				bot.retry(guild, shard, &error);
+			if let Err(error) = bot.load(guild).await {
+				bot.retry(guild, &error);
 			}
 		});
 	}
 
-	async fn load(self: &Arc<Self>, guild: Id<GuildMarker>, shard: &MessageSender) -> aether_db::Result<()> {
+	async fn load(&self, guild: Id<GuildMarker>) -> aether_db::Result<()> {
 		if self.store.read(guild, |_| ()).is_none() {
 			return Ok(());
 		}
-		let settings = self.settings.get(guild).await;
-		// Without settings, nothing may be kept.
-		self.store.set_retention(guild, settings.as_deref().map(retention).unwrap_or_default());
-		settings?;
-		self.request_members(guild, shard.clone());
-		Ok(())
+		let result = self.settings.refresh(guild).await;
+		if result.is_err() {
+			// Without settings, nothing may be kept.
+			self.store.set_retention(guild, Retention::default());
+		}
+		result.map(drop)
 	}
 
 	/// Loads the settings again later, in one task for all guilds.
-	fn retry(self: &Arc<Self>, guild: Id<GuildMarker>, shard: MessageSender, error: &aether_db::Error) {
+	fn retry(self: &Arc<Self>, guild: Id<GuildMarker>, error: &aether_db::Error) {
 		let mut failed = self.failed.lock();
 		let is_running = !failed.is_empty();
-		failed.insert(guild, shard);
+		failed.insert(guild);
 		if is_running {
 			return;
 		}
@@ -108,9 +164,9 @@ impl Bot {
 			loop {
 				tokio::time::sleep(Duration::from_secs(30)).await;
 				let guilds = bot.failed.lock().clone();
-				let loads = guilds.into_iter().map(|(guild, shard)| {
+				let loads = guilds.into_iter().map(|guild| {
 					let bot = Arc::clone(&bot);
-					async move { (guild, bot.load(guild, &shard).await) }
+					async move { (guild, bot.load(guild).await) }
 				});
 				let results = loads.collect::<JoinSet<_>>().join_all().await;
 				if let Some(error) = results.iter().find_map(|(_, result)| result.as_ref().err()) {
@@ -132,24 +188,27 @@ impl Bot {
 
 	/// Requests a guild's members until they are complete, if its settings need
 	/// them.
-	fn request_members(self: &Arc<Self>, guild: Id<GuildMarker>, shard: MessageSender) {
+	fn request_members(self: &Arc<Self>, guild: Id<GuildMarker>) {
 		if !self.needs_members(guild) || !self.requesting.lock().insert(guild) {
 			return;
 		}
 		let bot = Arc::clone(self);
 		tokio::spawn(async move {
 			loop {
-				// Discord refuses to send the members of a guild twice in 30 seconds, and
-				// a request is lost when the shard disconnects.
-				let is_closed = shard.command(&RequestGuildMembers::builder(guild).query("", None)).is_err();
-				if !is_closed {
-					tokio::time::sleep(Duration::from_secs(120)).await;
+				{
+					let mut requesting = bot.requesting.lock();
+					if !bot.needs_members(guild) {
+						requesting.remove(&guild);
+						return;
+					}
 				}
-				let mut requesting = bot.requesting.lock();
-				if is_closed || !bot.needs_members(guild) {
-					requesting.remove(&guild);
-					return;
+				// Discord refuses to send the members of a guild twice in 30 seconds,
+				// and a request is lost when the shard disconnects.
+				if let Some(shards) = bot.shards.get() {
+					let shard = &shards[((guild.get() >> 22) % shards.len() as u64) as usize];
+					_ = shard.command(&RequestGuildMembers::builder(guild).query("", None));
 				}
+				tokio::time::sleep(Duration::from_secs(120)).await;
 			}
 		});
 	}

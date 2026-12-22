@@ -9,7 +9,7 @@ use aether_db::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use time::{Duration, OffsetDateTime, PrimitiveDateTime};
+use time::Duration;
 use twilight_model::id::{Id, marker::GuildMarker};
 
 const GUILD: Id<GuildMarker> = Id::new(254_360_814_063_058_944);
@@ -37,7 +37,7 @@ async fn scheduled(pool: &PgPool) -> Vec<(String, Value)> {
 #[sqlx::test]
 async fn every_setting_survives_a_round_trip(pool: PgPool) {
 	let database = Database::new(pool);
-	let store = SettingsStore::new(database.clone());
+	let store = SettingsStore::new(database.clone(), |_, _| {});
 	let mut edit = store.edit(GUILD).await.unwrap();
 	for key in KEYS.iter() {
 		let entry = match key.kind {
@@ -65,7 +65,7 @@ async fn every_setting_survives_a_round_trip(pool: PgPool) {
 	for key in KEYS.iter() {
 		assert_ne!(values[&key.property], defaults[&key.property], "{} was not changed", key.name);
 	}
-	assert_eq!(SettingsStore::new(database).get(GUILD).await.unwrap(), saved);
+	assert_eq!(SettingsStore::new(database, |_, _| {}).get(GUILD).await.unwrap(), saved);
 }
 
 trait CloneValue {
@@ -80,7 +80,7 @@ impl CloneValue for aether_db::GuildSettings {
 
 #[sqlx::test]
 async fn a_row_is_created_by_the_first_change_only(pool: PgPool) {
-	let store = SettingsStore::new(Database::new(pool.clone()));
+	let store = SettingsStore::new(Database::new(pool.clone()), |_, _| {});
 	let rows =
 		|| async { sqlx::query_scalar::<_, i64>(r#"SELECT count(*) FROM "guilds""#).fetch_one(&pool).await.unwrap() };
 	store.get(GUILD).await.unwrap();
@@ -99,7 +99,7 @@ async fn a_row_is_created_by_the_first_change_only(pool: PgPool) {
 
 #[sqlx::test]
 async fn edits_at_the_same_time_do_not_undo_each_other(pool: PgPool) {
-	let store = Arc::new(SettingsStore::new(Database::new(pool)));
+	let store = Arc::new(SettingsStore::new(Database::new(pool), |_, _| {}));
 	let edits = (1..=20).map(|role| {
 		let store = Arc::clone(&store);
 		tokio::spawn(async move {
@@ -116,7 +116,7 @@ async fn edits_at_the_same_time_do_not_undo_each_other(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_save_that_nobody_waits_for_still_finishes(pool: PgPool) {
-	let store = SettingsStore::new(Database::new(pool.clone()));
+	let store = SettingsStore::new(Database::new(pool.clone()), |_, _| {});
 	for role in 1..=50 {
 		let mut edit = store.edit(GUILD).await.unwrap();
 		edit.roles_public.add(Id::new(role));
@@ -124,7 +124,7 @@ async fn a_save_that_nobody_waits_for_still_finishes(pool: PgPool) {
 	}
 	let settings = store.get(GUILD).await.unwrap();
 	assert_eq!(settings.roles_public.len(), 50);
-	assert_eq!(SettingsStore::new(Database::new(pool)).get(GUILD).await.unwrap(), settings);
+	assert_eq!(SettingsStore::new(Database::new(pool), |_, _| {}).get(GUILD).await.unwrap(), settings);
 }
 
 #[sqlx::test]
@@ -232,9 +232,8 @@ async fn the_schedule_follows_edits_of_the_case(pool: PgPool) {
 	let edited = database.edit_case_duration(GUILD, 1, Some(Duration::HOUR)).await.unwrap();
 	assert_eq!(edited.flags, CaseFlags::TEMPORARY);
 	let end = edited.expires_at().unwrap();
-	let at = |time: OffsetDateTime| PrimitiveDateTime::new(time.date(), time.time());
-	assert!(database.due_tasks(at(end - Duration::SECOND), 10).await.unwrap().is_empty());
-	assert_eq!(database.due_tasks(at(end), 10).await.unwrap().len(), 1);
+	assert!(database.due_moderation_tasks(end - Duration::SECOND, 10).await.unwrap().is_empty());
+	assert_eq!(database.due_moderation_tasks(end, 10).await.unwrap().len(), 1);
 
 	let past = database.edit_case_duration(GUILD, 1, Some(Duration::MICROSECOND)).await;
 	assert!(matches!(past, Err(CaseError::InPast)));
@@ -245,6 +244,22 @@ async fn the_schedule_follows_edits_of_the_case(pool: PgPool) {
 	database.close_case(GUILD, 1, CaseFlags::ARCHIVED).await.unwrap();
 	assert!(scheduled(&pool).await.is_empty());
 	assert!(matches!(database.edit_case_duration(GUILD, 1, None).await, Err(CaseError::Closed)));
+}
+
+#[sqlx::test]
+async fn a_long_timeout_is_due_before_discord_ends_it(pool: PgPool) {
+	let database = Database::new(pool.clone());
+	let long = NewCase { duration: Some(Duration::days(60)), ..case(5, CaseKind::Timeout) };
+	let case = database.create_case(long).await.unwrap().case;
+	let start = case.created_at.unwrap();
+	assert!(database.due_moderation_tasks(start + Duration::days(26), 10).await.unwrap().is_empty());
+	assert_eq!(database.due_moderation_tasks(start + Duration::days(27), 10).await.unwrap().len(), 1);
+	assert_eq!(case.next_run(start + Duration::days(27)), Some(start + Duration::days(54)));
+	assert_eq!(case.next_run(start + Duration::days(54)), case.expires_at());
+
+	// The rows of the TypeScript bot stay with it.
+	sqlx::query(r#"UPDATE "schedule" SET "task_id" = 'poststats'"#).execute(&pool).await.unwrap();
+	assert!(database.due_moderation_tasks(start + Duration::days(27), 10).await.unwrap().is_empty());
 }
 
 #[sqlx::test]

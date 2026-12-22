@@ -1,0 +1,421 @@
+//! Runs the filters on what members write and react with, and does what the
+//! guild wants done about it.
+
+use std::{
+	collections::HashMap,
+	sync::Arc,
+	time::{Duration as StdDuration, SystemTime, UNIX_EPOCH},
+};
+
+use aether_automod::{
+	Automod, Filter, HardAction, Infraction, Invite, InviteTarget, Mentions, Message, Punishment, SoftAction, Source,
+};
+use aether_db::GuildSettings;
+use parking_lot::Mutex;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use time::{Duration, OffsetDateTime};
+use tokio::time::Instant;
+use twilight_http::request::{AuditLogReason, channel::reaction::RequestReactionType};
+use twilight_model::{
+	channel::{
+		Message as ModelMessage,
+		message::{AllowedMentions, EmojiReactionType, MessageFlags, MessageType},
+	},
+	gateway::GatewayReaction,
+	guild::Permissions,
+	id::{
+		Id,
+		marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker},
+	},
+};
+
+use crate::{
+	access::is_moderator,
+	bot::Bot,
+	moderation::{Action, DirectMessage, ModerationError, Request, error_code},
+	render::automod::{self as render, Offence},
+};
+
+type GuildId = Id<GuildMarker>;
+
+/// How long what Discord says about an invite counts.
+const INVITE_LIFETIME: StdDuration = StdDuration::from_secs(15 * 60);
+/// A message with more invites than this is blocked without asking Discord
+/// about each.
+const MAXIMUM_INVITES: usize = 10;
+/// How much a softban deletes.
+const SOFTBAN_MESSAGES: Duration = Duration::minutes(5);
+
+/// What JavaScript's `encodeURIComponent` leaves alone, as the settings have it.
+const EMOJI: &AsciiSet = &NON_ALPHANUMERIC
+	.remove(b'-')
+	.remove(b'_')
+	.remove(b'.')
+	.remove(b'!')
+	.remove(b'~')
+	.remove(b'*')
+	.remove(b'\'')
+	.remove(b'(')
+	.remove(b')');
+
+/// What Discord said about invites.
+#[derive(Debug, Default)]
+pub struct Invites {
+	known: Mutex<HashMap<Box<str>, (InviteTarget, Instant)>>,
+	/// One at a time, so that a raid with one invite asks once.
+	asking: tokio::sync::Mutex<()>,
+}
+
+impl Invites {
+	fn get(&self, code: &str) -> Option<InviteTarget> {
+		self.known.lock().get(code).filter(|(_, at)| at.elapsed() < INVITE_LIFETIME).map(|(target, _)| *target)
+	}
+
+	pub fn sweep(&self) {
+		self.known.lock().retain(|_, (_, at)| at.elapsed() < INVITE_LIFETIME);
+	}
+}
+
+/// Where something against the filters happened, and who did it.
+#[derive(Clone, Copy, Debug)]
+struct Scene<'a> {
+	guild: GuildId,
+	channel: Id<ChannelMarker>,
+	message: Id<MessageMarker>,
+	user: Id<UserMarker>,
+	username: &'a str,
+	content: &'a str,
+	/// `None` for a message.
+	reaction: Option<&'a EmojiReactionType>,
+}
+
+impl Bot {
+	/// Checks a message on another task. Called on the shard's task.
+	pub fn check_message(self: &Arc<Self>, message: &ModelMessage, edited: bool) {
+		let Some(guild) = message.guild_id else { return };
+		let is_from_member = !message.author.bot && message.webhook_id.is_none() && message.member.is_some();
+		if !is_from_member || !matches!(message.kind, MessageType::Regular | MessageType::Reply) {
+			return;
+		}
+		// Discord also sends an edit when it adds the embed of a link.
+		let was_edited_now = || {
+			let now = OffsetDateTime::now_utc().unix_timestamp();
+			message.edited_timestamp.is_some_and(|edited| now - edited.as_secs() < 60)
+		};
+		if edited && !was_edited_now() {
+			return;
+		}
+		if self.settings.cached(guild).is_some_and(|settings| !aether_automod::reads_messages(&settings)) {
+			return;
+		}
+		let (bot, message) = (Arc::clone(self), message.clone());
+		self.tasks.spawn(async move { bot.filter_message(guild, &message, edited).await });
+	}
+
+	async fn filter_message(self: &Arc<Self>, guild: GuildId, message: &ModelMessage, edited: bool) {
+		let Some(roles) = message.member.as_ref().map(|member| &member.roles) else { return };
+		let Some(settings) = self.filtering(guild, message.author.id, roles).await else { return };
+		if !aether_automod::reads_messages(&settings) {
+			return;
+		}
+
+		// A forward has no content of its own.
+		let forwarded = message.message_snapshots.first().map(|snapshot| &snapshot.message);
+		let content = forwarded.map_or(&message.content, |message| &message.content);
+		let embeds = forwarded.map_or(&message.embeds, |message| &message.embeds);
+		let attachments = forwarded.map_or(&message.attachments, |message| &message.attachments);
+		let view = Message {
+			id: message.id,
+			source: Source { author: message.author.id, roles, channel: message.channel_id },
+			content,
+			embed: embeds.iter().find_map(|embed| {
+				embed.description.as_deref().or_else(|| embed.fields.first().map(|field| field.value.as_str()))
+			}),
+			attachments: attachments.len(),
+			mentions: Mentions {
+				users: count(message.mentions.iter().filter(|user| !user.bot && user.id != message.author.id)),
+				roles: count(message.mention_roles.iter()),
+				everyone: message.mention_everyone,
+			},
+			edited,
+		};
+
+		let report = self.automod.check(guild, &settings, &view, now());
+		if report.words_timed_out {
+			tracing::warn!(%guild, "the word filter took too long");
+		}
+		let mut infractions = report.infractions;
+		let invites = Automod::pending_invites(&settings, &view);
+		if self.has_blocked_invite(guild, &settings, &invites).await {
+			infractions.extend(self.automod.check_invites(guild, &settings, &view, now()));
+		}
+
+		let scene = Scene {
+			guild,
+			channel: message.channel_id,
+			message: message.id,
+			user: message.author.id,
+			username: &message.author.name,
+			content: if content.is_empty() { view.embed.unwrap_or_default() } else { content },
+			reaction: None,
+		};
+		self.punish(&settings, scene, &infractions).await;
+	}
+
+	/// Checks a reaction on another task. Called on the shard's task.
+	pub fn check_reaction(self: &Arc<Self>, reaction: &GatewayReaction) {
+		let (Some(guild), Some(member)) = (reaction.guild_id, &reaction.member) else { return };
+		let has_filter = self.settings.cached(guild).is_none_or(|settings| {
+			settings.selfmod_reactions_enabled && !settings.selfmod_reactions_blocked.is_empty()
+		});
+		if member.user.bot || !has_filter {
+			return;
+		}
+		let (bot, reaction) = (Arc::clone(self), reaction.clone());
+		self.tasks.spawn(async move { bot.filter_reaction(guild, &reaction).await });
+	}
+
+	async fn filter_reaction(self: &Arc<Self>, guild: GuildId, reaction: &GatewayReaction) {
+		let Some(member) = &reaction.member else { return };
+		let Some(settings) = self.filtering(guild, reaction.user_id, &member.roles).await else { return };
+		let (emoji, shown) = match &reaction.emoji {
+			EmojiReactionType::Custom { animated, id, name } => {
+				let name = name.as_deref().unwrap_or("emoji");
+				let (letter, prefix) = if *animated { ('a', "a") } else { ('s', "") };
+				(format!("{letter}{id}"), format!("<{prefix}:{name}:{id}>"))
+			}
+			EmojiReactionType::Unicode { name } => (utf8_percent_encode(name, EMOJI).to_string(), name.clone()),
+		};
+		let source = Source { author: reaction.user_id, roles: &member.roles, channel: reaction.channel_id };
+		let Some(infraction) = self.automod.check_reaction(guild, &settings, &source, &emoji, now()) else { return };
+		let scene = Scene {
+			guild,
+			channel: reaction.channel_id,
+			message: reaction.message_id,
+			user: reaction.user_id,
+			username: &member.user.name,
+			content: &shown,
+			reaction: Some(&reaction.emoji),
+		};
+		self.punish(&settings, scene, &[infraction]).await;
+	}
+
+	/// The settings to filter a member with, or `None` for a moderator.
+	async fn filtering(
+		&self,
+		guild: GuildId,
+		user: Id<UserMarker>,
+		roles: &[Id<RoleMarker>],
+	) -> Option<Arc<GuildSettings>> {
+		let settings = match self.settings.get(guild).await {
+			Ok(settings) => settings,
+			Err(error) => {
+				tracing::error!(%guild, %error, "could not load the settings");
+				return None;
+			}
+		};
+		let is_exempt = self.store.read(guild, |guild| is_moderator(guild, &settings, user, roles))?;
+		(!is_exempt).then_some(settings)
+	}
+
+	async fn has_blocked_invite(&self, guild: GuildId, settings: &GuildSettings, invites: &[Invite]) -> bool {
+		if invites.len() > MAXIMUM_INVITES || invites.iter().any(|invite| !invite.official) {
+			return true;
+		}
+		for invite in invites {
+			// Without an answer, the message gets the benefit of the doubt.
+			if self.resolve_invite(&invite.code).await.is_some_and(|target| !target.is_allowed(settings, guild)) {
+				return true;
+			}
+		}
+		false
+	}
+
+	async fn resolve_invite(&self, code: &str) -> Option<InviteTarget> {
+		if let Some(target) = self.invites.get(code) {
+			return Some(target);
+		}
+		let _asking = self.invites.asking.lock().await;
+		if let Some(target) = self.invites.get(code) {
+			return Some(target);
+		}
+		let target = match self.http.invite(code).await {
+			Ok(response) => match response.model().await {
+				Ok(invite) => invite.guild.map_or(InviteTarget::Other, |guild| InviteTarget::Guild(guild.id)),
+				// It exists, but of a kind that twilight does not know.
+				Err(_) => InviteTarget::Other,
+			},
+			Err(error) if error_code(&error) == Some(10_006) => InviteTarget::Invalid,
+			Err(error) => {
+				tracing::warn!(%error, "could not look up an invite");
+				return None;
+			}
+		};
+		self.invites.known.lock().insert(code.into(), (target, Instant::now()));
+		Some(target)
+	}
+
+	async fn punish(self: &Arc<Self>, settings: &GuildSettings, scene: Scene<'_>, infractions: &[Infraction]) {
+		if infractions.is_empty() {
+			return;
+		}
+		let of = |action| infractions.iter().filter(|infraction| infraction.soft.contains(action)).collect::<Vec<_>>();
+		let (deletes, alerts, logs) = (of(SoftAction::DELETE), of(SoftAction::ALERT), of(SoftAction::LOG));
+		let deleted = !deletes.is_empty() && self.remove(&scene, &deletes).await;
+		// The most severe one is enough: after a ban there is nobody to time out.
+		let hard = infractions
+			.iter()
+			.filter_map(|infraction| Some((infraction.filter, infraction.hard?)))
+			.max_by_key(|(_, hard)| severity(hard.punishment));
+
+		tokio::join!(
+			async {
+				if !alerts.is_empty() {
+					self.alert(&scene, &alerts);
+				}
+			},
+			async {
+				if !logs.is_empty() {
+					self.log_infractions(settings, &scene, &logs, deleted).await;
+				}
+			},
+			async {
+				if let Some((filter, hard)) = hard {
+					self.punish_member(&scene, filter, hard).await;
+				}
+			},
+		);
+	}
+
+	/// Deletes the message or the reaction.
+	async fn remove(&self, scene: &Scene<'_>, infractions: &[&Infraction]) -> bool {
+		if !self.can(scene, Permissions::MANAGE_MESSAGES) {
+			return false;
+		}
+		let result = match scene.reaction {
+			None => {
+				let reason = render::reason(infractions[0].filter, None);
+				self.http.delete_message(scene.channel, scene.message).reason(&reason).await.map(drop)
+			}
+			Some(emoji) => {
+				let emoji = match emoji {
+					EmojiReactionType::Custom { id, name, .. } => {
+						RequestReactionType::Custom { id: *id, name: name.as_deref() }
+					}
+					EmojiReactionType::Unicode { name } => RequestReactionType::Unicode { name },
+				};
+				self.http.delete_reaction(scene.channel, scene.message, &emoji, scene.user).await.map(drop)
+			}
+		};
+		match result {
+			Ok(()) => true,
+			// Someone else was faster.
+			Err(error) => error_code(&error) == Some(10_008),
+		}
+	}
+
+	/// Tells the member, for a moment.
+	fn alert(self: &Arc<Self>, scene: &Scene<'_>, infractions: &[&Infraction]) {
+		if !self.can(scene, Permissions::SEND_MESSAGES) {
+			return;
+		}
+		let text = render::alert(scene.user, infractions);
+		let (bot, channel, user) = (Arc::clone(self), scene.channel, scene.user);
+		let lifetime = StdDuration::from_secs(if scene.reaction.is_some() { 15 } else { 60 });
+		// A stopping process does not wait for this one.
+		tokio::spawn(async move {
+			let mentions = AllowedMentions { users: vec![user], ..AllowedMentions::default() };
+			let request = bot.http.create_message(channel).content(&text).allowed_mentions(Some(&mentions));
+			let Ok(response) = request.await else { return };
+			let Ok(message) = response.model().await else { return };
+			tokio::time::sleep(lifetime).await;
+			_ = bot.http.delete_message(channel, message.id).await;
+		});
+	}
+
+	async fn log_infractions(
+		&self,
+		settings: &GuildSettings,
+		scene: &Scene<'_>,
+		infractions: &[&Infraction],
+		deleted: bool,
+	) {
+		let Some(channel) = settings.channels_logs_moderation else { return };
+		let link = format!("https://discord.com/channels/{}/{}/{}", scene.guild, scene.channel, scene.message);
+		let offence = Offence {
+			user: scene.user,
+			username: scene.username,
+			channel: scene.channel,
+			link: &link,
+			content: scene.content,
+			deleted,
+		};
+		let components = render::log(offence, infractions);
+		let request = self.http.create_message(channel).flags(MessageFlags::IS_COMPONENTS_V2).components(&components);
+		if let Err(error) = request.await {
+			self.forget_log_channel(scene.guild, channel, &error).await;
+		}
+	}
+
+	async fn punish_member(self: &Arc<Self>, scene: &Scene<'_>, filter: Filter, hard: HardAction) {
+		let duration = hard.duration.filter(|duration| *duration > 0).map(Duration::milliseconds);
+		let (action, duration) = match hard.punishment {
+			Punishment::Warning => (Action::Warning, duration),
+			Punishment::Kick => (Action::Kick, None),
+			// It has always needed a duration.
+			Punishment::Timeout if duration.is_none() => return,
+			Punishment::Timeout => (Action::Timeout, duration),
+			// A mute without one lasted until someone lifted it.
+			Punishment::Mute => (Action::Timeout, duration.or(Some(aether_db::MAXIMUM_TIMEOUT))),
+			Punishment::Softban => (Action::Softban { delete_messages: SOFTBAN_MESSAGES }, None),
+			Punishment::Ban => (Action::Ban { delete_messages: Duration::ZERO }, duration),
+		};
+		let request = Request {
+			guild: scene.guild,
+			user: scene.user,
+			username: Some(scene.username.to_owned()),
+			moderator: None,
+			action,
+			lift: false,
+			duration,
+			reason: Some(render::reason(filter, hard.threshold)),
+			image_url: None,
+			message: DirectMessage::None,
+		};
+		match self.moderate(request).await {
+			Ok(_) | Err(ModerationError::AlreadyActive | ModerationError::NotMember) => {}
+			Err(error) => tracing::warn!(guild = %scene.guild, %error, "automod could not punish a member"),
+		}
+	}
+
+	/// Whether Skyra has a permission where it happened. Discord decides when
+	/// she does not know.
+	fn can(&self, scene: &Scene<'_>, permission: Permissions) -> bool {
+		self.store
+			.read(scene.guild, |guild| {
+				let me = guild.me.as_ref()?;
+				Some(guild.permissions_in(self.me, &me.roles, scene.channel)?.contains(permission))
+			})
+			.flatten()
+			.unwrap_or(true)
+	}
+}
+
+fn severity(punishment: Punishment) -> u8 {
+	match punishment {
+		Punishment::Warning => 0,
+		Punishment::Timeout => 1,
+		Punishment::Mute => 2,
+		Punishment::Kick => 3,
+		Punishment::Softban => 4,
+		Punishment::Ban => 5,
+	}
+}
+
+fn count<T>(items: impl Iterator<Item = T>) -> u32 {
+	items.count().try_into().unwrap_or(u32::MAX)
+}
+
+fn now() -> u64 {
+	SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64)
+}

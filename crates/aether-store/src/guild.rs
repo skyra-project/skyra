@@ -123,6 +123,12 @@ impl Guild {
 			.max_by_key(|(id, role)| role_order(*id, role))
 	}
 
+	/// Whether a member with `roles` is above one with `others`.
+	pub fn outranks(&self, roles: &[Id<RoleMarker>], others: &[Id<RoleMarker>]) -> bool {
+		let highest = |roles| self.highest_role(roles).map(|(id, role)| role_order(id, role));
+		highest(roles) > highest(others)
+	}
+
 	pub(crate) fn upsert_role(&mut self, role: &ModelRole) -> Before {
 		self.roles.insert(role.id, role.into()).map_or(Before::Unknown, Before::Role)
 	}

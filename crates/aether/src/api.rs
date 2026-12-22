@@ -201,12 +201,13 @@ async fn get_guild(
 	Extension(user): Extension<UserId>,
 	Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-	let (guild, _) = api.authorize(&id, user).await?;
-	api.bot.store.read(guild, describe).map(Json).ok_or(Error::UnknownGuild)
+	let (guild, roles) = api.authorize(&id, user).await?;
+	let editor = Editor { user, roles: &roles };
+	api.bot.store.read(guild, |guild| describe(guild, editor)).map(Json).ok_or(Error::UnknownGuild)
 }
 
 /// What the dashboard needs to show the settings.
-fn describe(guild: &Guild) -> Value {
+fn describe(guild: &Guild, editor: Editor<'_>) -> Value {
 	let channels = guild.channels.iter().filter(|(_, channel)| !channel.kind.is_thread()).map(|(id, channel)| {
 		json!({
 			"id": id,
@@ -223,6 +224,8 @@ fn describe(guild: &Guild) -> Value {
 			"color": role.color,
 			"rawPosition": role.position,
 			"managed": role.managed,
+			// Whether this user can make Skyra give it.
+			"assignable": settings::refuse_role(guild, editor, *id, role).is_none(),
 		})
 	});
 	let emojis =

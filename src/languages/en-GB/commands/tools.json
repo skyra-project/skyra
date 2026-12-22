@@ -11,8 +11,7 @@
 				"",
 				""
 			]
-		],
-		"reminder": "Use the --size flag to change the avatar's size."
+		]
 	},
 	"avatarNone": "That user has not set an avatar.",
 	"voteDescription": "",

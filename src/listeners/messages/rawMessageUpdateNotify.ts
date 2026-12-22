@@ -10,8 +10,8 @@ import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { isNsfwChannel } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
-import { isNullish, isNullishOrEmpty } from '@sapphire/utilities';
-import { diffWordsWithSpace } from 'diff';
+import { cutText, isNullish, isNullishOrEmpty } from '@sapphire/utilities';
+import { diffWordsWithSpace, type Change } from 'diff';
 import {
 	GatewayDispatchEvents,
 	bold,
@@ -21,6 +21,15 @@ import {
 	type GatewayMessageUpdateDispatchData,
 	type GuildTextBasedChannel
 } from 'discord.js';
+
+/** The library returns `undefined` after `timeout` milliseconds, which its types do not have. */
+const DiffOptions = { ignoreCase: false, timeout: 50 };
+
+/** The longest difference to show, as an embed can have 6,000 characters in total. */
+const MaximumDifferenceLength = 5500;
+
+/** The most to show of each text when there is no difference to show, so that both fit in the description. */
+const MaximumTextLength = 2000;
 
 @ApplyOptions<Listener.Options>({ event: GatewayDispatchEvents.MessageUpdate, emitter: 'ws' })
 export class UserListener extends Listener {
@@ -89,8 +98,15 @@ export class UserListener extends Listener {
 		// If it went from not empty to empty, return the old strikethrough
 		if (!oldEmpty && currentEmpty) return strikethrough(old);
 		// If both are not empty, return the difference
-		return diffWordsWithSpace(escapeMarkdown(old), escapeMarkdown(current))
-			.map((result) => (result.added ? bold(result.value) : result.removed ? strikethrough(result.value) : result.value))
+		const oldEscaped = escapeMarkdown(old);
+		const currentEscaped = escapeMarkdown(current);
+		const changes: Change[] | undefined = diffWordsWithSpace(oldEscaped, currentEscaped, DiffOptions);
+		const difference = changes
+			?.map((result) => (result.added ? bold(result.value) : result.removed ? strikethrough(result.value) : result.value))
 			.join(' ');
+		if (difference && difference.length <= MaximumDifferenceLength) return difference;
+
+		// If it took too long or does not fit in the embed, return both texts
+		return `${strikethrough(cutText(oldEscaped, MaximumTextLength))}\n${bold(cutText(currentEscaped, MaximumTextLength))}`;
 	}
 }

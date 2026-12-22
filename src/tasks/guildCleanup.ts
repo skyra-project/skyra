@@ -4,6 +4,7 @@ import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { Events } from '#lib/types';
 import { days, minutes, seconds } from '#utils/common';
 import { isMainClient } from '#utils/functions';
+import { partition } from '@sapphire/iterator-utilities';
 import { chunk, isNullishOrEmpty } from '@sapphire/utilities';
 import { envIsDefined, envParseString } from '@skyra/env-utilities';
 import { BaseUrlHelix, fetchBearer } from '@skyra/twitch-helpers';
@@ -23,6 +24,12 @@ const UnconfirmedLimit = 100;
  */
 const RunLimit = 2000;
 
+/**
+ * How many guilds can fail per run. Discord blocks the bot after 10,000 invalid requests in 10 minutes, so do not ask for
+ * every guild if it refuses all of them.
+ */
+const FailureLimit = 100;
+
 const ReturnedError = new Error('Skyra may have been invited back');
 
 /**
@@ -35,6 +42,11 @@ const ReturnedError = new Error('Skyra may have been invited back');
  * No other bot can use the same database, as this would delete the data of all the guilds that only the other bot is in.
  */
 export class UserTask extends Task {
+	/**
+	 * The guilds that failed in the previous runs, which go last so they cannot block the others.
+	 */
+	readonly #failed = new Set<Snowflake>();
+
 	public async run({ id }: { id: number }): Promise<PartialResponseValue> {
 		// This task is only for the main bot. The bots must not share a database, see `isMainClient`:
 		if (!isMainClient()) return { type: ResponseType.Ignore };
@@ -74,26 +86,35 @@ export class UserTask extends Task {
 		// Save the next run first, otherwise a restart in the middle of this one would start another:
 		await schedule.reschedule(id, Date.now() + days(1));
 
+		const [failedBefore, others] = partition(
+			due.filter((removal) => !isHeldBack || removal.removedAt < confirmedBefore).map((removal) => removal.guildId),
+			(guildId) => this.#failed.has(guildId)
+		);
+
 		let count = 0;
 		let failed = 0;
-		for (const { guildId, removedAt } of due) {
-			if (isHeldBack && removedAt >= confirmedBefore) break;
+		for (const guildId of [...others, ...failedBefore]) {
 			// Check again, as this can take a while:
-			if (count === RunLimit || !this.#isReady()) break;
+			if (count === RunLimit || failed === FailureLimit || !this.#isReady()) break;
 			if (client.guilds.cache.has(guildId)) continue;
 
 			try {
-				if (!(await this.#deleteGuild(guildId, before))) continue;
+				const deleted = await this.#deleteGuild(guildId, before);
+				this.#failed.delete(guildId);
+				if (!deleted) continue;
+
 				count++;
 				logger.info(`[GUILD CLEANUP] Deleted the data of guild ${guildId}.`);
 			} catch (error) {
 				failed++;
+				this.#failed.add(guildId);
 				logger.error(`[GUILD CLEANUP] Could not delete the data of guild ${guildId}:`, error);
 			}
 		}
 
 		if (count) logger.info(`[GUILD CLEANUP] Deleted the data of ${count} guilds.`);
-		if (failed) this.#report(id, `Could not delete the data of ${failed} guilds, see the log.`);
+		if (failed === FailureLimit) this.#report(id, `Stopped until the next run, as ${failed} guilds could not be deleted. See the log.`);
+		else if (failed) this.#report(id, `Could not delete the data of ${failed} guilds, see the log.`);
 		if (isHeldBack) {
 			const first = unconfirmed[0].removedAt;
 			const last = unconfirmed.at(-1)!.removedAt;

@@ -2,16 +2,16 @@ import { readSettings, type GuildDataKey, type ReadonlyGuildData } from '#lib/da
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { type GuildMessage } from '#lib/types';
-import { escapeMarkdown } from '#utils/External/escapeMarkdown';
 import { Colors } from '#utils/constants';
 import { addAutomaticFields, getLogger } from '#utils/functions';
+import { getTextDifference } from '#utils/text-difference';
 import { getFullEmbedAuthor } from '#utils/util';
 import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { isNsfwChannel } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
+import type { TFunction } from '@sapphire/plugin-i18next';
 import { isNullish, isNullishOrEmpty } from '@sapphire/utilities';
-import { diffWordsWithSpace } from 'diff';
 import {
 	GatewayDispatchEvents,
 	bold,
@@ -55,7 +55,7 @@ export class UserListener extends Listener {
 					addAutomaticFields(embed, currentContent) //
 						.setFooter({ text: t(LanguageKeys.Events.Messages.MessageUpdateUnknown, { channel: `#${channel.name}` }) });
 				} else {
-					addAutomaticFields(embed, this.getMessageDifference(oldContent!, currentContent)) //
+					addAutomaticFields(embed, this.getMessageDifference(oldContent!, currentContent, t)) //
 						.setFooter({ text: t(LanguageKeys.Events.Messages.MessageUpdate, { channel: `#${channel.name}` }) });
 				}
 				return embed;
@@ -78,7 +78,7 @@ export class UserListener extends Listener {
 		return true;
 	}
 
-	private getMessageDifference(old: string, current: string) {
+	private getMessageDifference(old: string, current: string, t: TFunction) {
 		const oldEmpty = isNullishOrEmpty(old);
 		const currentEmpty = isNullishOrEmpty(current);
 
@@ -89,8 +89,6 @@ export class UserListener extends Listener {
 		// If it went from not empty to empty, return the old strikethrough
 		if (!oldEmpty && currentEmpty) return strikethrough(old);
 		// If both are not empty, return the difference
-		return diffWordsWithSpace(escapeMarkdown(old), escapeMarkdown(current))
-			.map((result) => (result.added ? bold(result.value) : result.removed ? strikethrough(result.value) : result.value))
-			.join(' ');
+		return getTextDifference(old, current, t(LanguageKeys.Events.Messages.MessageUpdateTooLong));
 	}
 }

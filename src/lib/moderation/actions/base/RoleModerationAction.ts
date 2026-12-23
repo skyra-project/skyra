@@ -318,7 +318,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			[TypeVariation.RestrictedVoice, settings.rolesRestrictedVoice],
 			...taken.map((roleId) => [TypeVariation.RoleAdd, roleId] as const)
 		] as const) {
-			if (isNullish(roleId) || stickyRoles.includes(roleId)) continue;
+			if (isNullish(roleId)) continue;
 
 			const last = entries.find(
 				(entry) =>
@@ -328,7 +328,11 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			);
 			if (isNullish(last)) continue;
 
-			const endedAt = last.isUndo() ? last.createdAt : last.isCompleted() ? last.expiresTimestamp : null;
+			// It may end at the same time as this entry, such as after a restart, and then its role is still sticky:
+			const isEnding = last.expired && !last.isCompleted();
+			if (stickyRoles.includes(roleId) && !isEnding) continue;
+
+			const endedAt = last.isUndo() ? last.createdAt : last.isCompleted() || isEnding ? last.expiresTimestamp : null;
 			if (endedAt !== null && endedAt >= this.#getTakenTimestamp(entries, entry, roleId)) roles.add(roleId);
 		}
 

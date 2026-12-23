@@ -156,7 +156,11 @@ function parseInternationalizationFormatters(): I18nextFormatter[] {
 		// Add alias formatters:
 		{
 			name: LanguageFormatters.Permissions,
-			format: (value, lng, options) => t(`permissions:${value}`, { lng, ...options }) as string
+			// Accepts lists too, so they can be piped to a list formatter:
+			format: (value, lng, options) => {
+				const format = (name: string) => t(`permissions:${name}`, { lng, ...options }) as string;
+				return Array.isArray(value) ? (value.map(format) as unknown as string) : format(value);
+			}
 		},
 		{
 			name: LanguageFormatters.HumanLevels,

@@ -1,8 +1,8 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationCommand } from '#lib/moderation';
-import type { GuildMessage } from '#lib/types';
 import { TypeVariation } from '#utils/moderationConstants';
 import { ApplyOptions } from '@sapphire/decorators';
+import { applyLocalizedBuilder } from '@sapphire/plugin-i18next';
 import { PermissionFlagsBits } from 'discord.js';
 
 type Type = TypeVariation.SetNickname;
@@ -10,6 +10,7 @@ type ValueType = null;
 
 @ApplyOptions<ModerationCommand.Options<Type>>({
 	aliases: ['sn'],
+	chatInput: { key: LanguageKeys.Commands.Moderation.ChatInputNickname, defaultMemberPermissions: PermissionFlagsBits.ManageNicknames },
 	description: LanguageKeys.Commands.Moderation.SetNicknameDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.SetNicknameExtended,
 	requiredClientPermissions: [PermissionFlagsBits.ManageNicknames],
@@ -26,7 +27,15 @@ export class UserModerationCommand extends ModerationCommand<Type, ValueType> {
 		};
 	}
 
-	protected override getHandleDataContext(_message: GuildMessage, context: HandlerParameters) {
+	protected override registerExtraOptions(builder: ModerationCommand.OptionsBuilder) {
+		builder.addStringOption((option) => applyLocalizedBuilder(option, LanguageKeys.Commands.Moderation.OptionsNickname).setMaxLength(32));
+	}
+
+	protected override async resolveChatInputParameters(interaction: ModerationCommand.Interaction) {
+		return { ...(await super.resolveChatInputParameters(interaction)), nickname: interaction.options.getString('nickname') };
+	}
+
+	protected override getHandleDataContext(_source: ModerationCommand.Source, context: HandlerParameters) {
 		return context.nickname;
 	}
 

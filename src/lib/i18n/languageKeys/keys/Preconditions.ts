@@ -13,6 +13,7 @@ export const Cooldown = FT<{ remaining: number }>('preconditions:cooldown');
 export const DisabledGlobal = T('preconditions:disabledGlobal');
 export const Nsfw = T('preconditions:nsfw');
 export const UserPermissions = FT<{ missing: string[] }>('preconditions:userPermissions');
+export const UserPermissionsServer = FT<{ missing: string[] }>('preconditions:userPermissionsServer');
 export const MissingMessageHandler = T('preconditions:missingMessageHandler');
 export const MissingChatInputHandler = T('preconditions:missingChatInputHandler');
 export const MissingContextMenuHandler = T('preconditions:missingContextMenuHandler');
@@ -37,6 +38,7 @@ export const ThreadOnly = T('preconditions:threadOnly');
 
 // Skyra:
 export const Administrator = FT<{ command: Command }>('preconditions:administrator');
+export const DisabledGuild = T('preconditions:disabledGuild');
 export const Moderator = FT<{ command: Command }>('preconditions:moderator');
 export const NewsOnly = T('preconditions:newsOnly');
 export const PermissionNodes = T('preconditions:permissionNodes');

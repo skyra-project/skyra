@@ -27,6 +27,13 @@ const MarkdownStarts = new Map([
 	['>', /</]
 ]);
 
+/**
+ * Markdown, a mention or an emoji that is closed for sure: plain text on one line, between spaces. Anything else may
+ * still be open.
+ */
+const ClosedMarkdownRegExp =
+	/(?<=^|\s)(?:\([\p{L}\p{M}\p{N} .,:!'&+-]+\)|((?:\*{1,3}(?!\*)|_{1,3}(?!_)|\|\|(?!\|)|~~(?!~)|`(?!`))+)[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} .,:!'&+-]*[\p{L}\p{M}\p{N}.,:!])?([*_|~`]+)|<(?:@[!&]?|#|a?:\w+:)\d+>)(?=[\s.,:;!?]|$)/gu;
+
 /** A backslash that Markdown removes from the target of a masked link. */
 const MarkdownEscapeRegExp = /\\([^0-9A-Za-z\s])/g;
 
@@ -104,9 +111,15 @@ class LinkReader {
 	private readonly links: MessageLink[] = [];
 	private readonly parsed = new Map<string, string | null>();
 	private readonly starts = new Map<string, number>();
+	/** The content without the Markdown that is already closed, with the same length. */
+	private readonly unclosed: string;
 	private reads = 0;
 
-	public constructor(private readonly content: string) {}
+	public constructor(private readonly content: string) {
+		this.unclosed = content.replace(ClosedMarkdownRegExp, (text, open?: string, close?: string) =>
+			open === [...(close ?? '')].reverse().join('') || open === undefined ? ' '.repeat(text.length) : text
+		);
+	}
 
 	private get isFull() {
 		return this.reads > MaximumReads;
@@ -179,7 +192,7 @@ class LinkReader {
 
 			let start = this.starts.get(end);
 			if (start === undefined) {
-				start = indexOrEnd(this.content, pattern);
+				start = indexOrEnd(this.unclosed, pattern);
 				this.starts.set(end, start);
 			}
 			if (start < linkStart) return index;

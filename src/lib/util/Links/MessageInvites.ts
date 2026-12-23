@@ -1,11 +1,19 @@
 import { cleanContent, findLinks } from '#utils/Links/MessageLinks';
 
+/** What an invite cannot follow, as it would be part of another host: a letter or a number, but not one of an escape. */
+const NotBoundary = String.raw`(?<!%[\da-f])[a-z\d\u00C0-\u024F]`;
+
+/** The domains of the invites, where a hyphen also makes another host. Discord does find its own after one. */
+const Domains = String.raw`(?<!${NotBoundary})(discord\.gg|discord(?:app)?\.com|(?<!${NotBoundary}-+)(?:discord\.(?:io|me|plus|link)|invite\.(?:gg|ink)))`;
+
 /** Discord also reads invites without a protocol. */
-const InviteRegExp = /(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)(?::\d*)?(?=[/\\]([^\s<]*))/gi;
+const InviteRegExp = new RegExp(String.raw`${Domains}(?::\d*)?(?=[/\\]([^\s<]*))`, 'gi');
 
 /** An invite as it is written, where the code ends at the first character that it cannot have. */
-const WrittenInviteRegExp =
-	/(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com(?=\/invite\/[\w-]{2}))(?=(?:\/invite)?\/([\w-]{2,}))/gi;
+const WrittenInviteRegExp = new RegExp(
+	String.raw`${Domains}(?<!\.com(?!/invite/[\w-]{2}))(?=(?:/invite)?/([\w-]{2,})((?:%[\da-f]{2}|[\w-])*))`,
+	'gi'
+);
 
 const InviteHostRegExp = /(?:^|\.)(discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com)$/;
 
@@ -15,6 +23,10 @@ const DotsRegExp = /(?:\.|%2e){2}/i;
 const MaximumSegments = 10_000;
 
 const InviteDomainRegExp = /discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com/;
+
+/** What an invite has at least, for the messages that have too much to read. */
+const InviteEvidenceRegExp =
+	/(?<![a-z\d-])(?:(?:discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink))(?::\d*)?\/|discord(?:app)?\.com.*(?:\/invite|invite\/))/s;
 
 export interface MessageInvite {
 	readonly code: string;
@@ -27,13 +39,14 @@ export interface MessageInvite {
 /**
  * Finds the invites in a message, without repeats.
  * @param ignoredCodes The codes of the invites to leave out.
- * @returns The invites, or `null` if there is too much to read.
+ * @returns The invites, or `null` if there is an invite but too much to read.
  */
 export function findInvites(content: string, ignoredCodes: readonly string[]): MessageInvite[] | null {
-	if (!hasInviteDomain(content)) return [];
+	const texts = readTexts(content);
+	if (!texts.some((text) => InviteDomainRegExp.test(text))) return [];
 
 	const links = findLinks(content);
-	if (links === null) return null;
+	if (links === null && texts.some((text) => InviteEvidenceRegExp.test(text))) return null;
 
 	let segments = 0;
 	const invites = new Map<string, MessageInvite>();
@@ -60,20 +73,30 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 	};
 
 	for (const match of cleanContent(content).matchAll(InviteRegExp)) addPath(match[1].toLowerCase(), `/${match[2]}`);
-	for (const { destinations, path } of links) {
+	for (const { destinations, path } of links ?? []) {
 		for (const host of destinations) addPath(host, path);
 	}
 
-	for (const [, domain, code] of content.matchAll(WrittenInviteRegExp)) add(domain.toLowerCase(), ['invite', code]);
+	for (const [, domain, code, rest] of content.matchAll(WrittenInviteRegExp)) {
+		// The code may be the start of an ignored one.
+		const whole = rest.length === 0 ? null : readInvite(domain.toLowerCase(), ['invite', decodeText(code + rest)]);
+		if (whole?.official && ignoredCodes.includes(whole.code)) continue;
+
+		add(domain.toLowerCase(), ['invite', code]);
+	}
 
 	return segments > MaximumSegments ? null : [...invites.values()];
 }
 
-/** Whether a text has the domain of an invite, however it is written. */
-function hasInviteDomain(content: string): boolean {
+/** Gets a message as it is written and with its escapes read, to look for the domain of an invite. */
+function readTexts(content: string): string[] {
 	const text = content.replace(/[\t\n\r\f\\]/g, '');
 	const decoded = text.replace(/(?:%[\da-f]{2})+/gi, (bytes) => Buffer.from(bytes.replaceAll('%', ''), 'hex').toString());
-	return [text, decoded].some((text) => InviteDomainRegExp.test(normalizeText(text)));
+	return [normalizeText(text), normalizeText(decoded)];
+}
+
+function decodeText(text: string): string {
+	return text.replace(/%([0-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
 }
 
 function normalizeText(text: string): string {
@@ -94,7 +117,7 @@ function* readPaths(parts: readonly string[], hasDots: boolean): Generator<reado
 	for (const part of parts.slice(1)) {
 		if (!hasDots && names.length === 2) break;
 
-		const text = part.replace(/%([0-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+		const text = decodeText(part);
 		if (text === '.') continue;
 		if (text === '..') {
 			yield names;

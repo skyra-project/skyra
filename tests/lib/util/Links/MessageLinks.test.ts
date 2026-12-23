@@ -10,6 +10,7 @@ describe('MessageLinks', () => {
 		'https://file.notatld',
 		'https://allowed.com/path?a=b',
 		'https://allowed.com/web/*/https://example.com',
+		'**docs** https://allowed.com/web/*/https://example.com',
 		'https://allowed.com/~user?u=https://example.com',
 		'See https://allowed.com.',
 		'**www.allowed.com**',
@@ -35,6 +36,7 @@ describe('MessageLinks', () => {
 		'www.example.com',
 		'https://www.allowed.com',
 		'https://allowed.com https://example.com',
+		'**docs https://allowed.com/**https://example.com',
 		'https://127.0.0.1:80',
 		'http://localhost'
 	])('GIVEN %j THEN returns true', (content) => {
@@ -56,6 +58,8 @@ describe('MessageInvites', () => {
 		['discord.gg/skyra discord.me/skyra', ['discord.me/skyra']],
 		['__discord.gg/one__ __discord.gg/two__', ['discord.gg/one', 'discord.gg/two']],
 		['https://discord.me@example.com/docs', []],
+		['https://notdiscord.me:443/docs', []],
+		['discord.gg/sky%72a', []],
 		['https://discord.com/channels/1/2', []],
 		['https://discord.gg', []]
 	])('GIVEN %j THEN returns %j', (content, expected) => {
@@ -64,6 +68,11 @@ describe('MessageInvites', () => {
 
 	test('GIVEN too many links without an invite THEN returns an empty array', () => {
 		expect(findInvites('//a.b '.repeat(3000), [])).toEqual([]);
+		expect(findInvites(`https://discord.com/channels/1/2 ${'//a.b '.repeat(3000)}`, [])).toEqual([]);
+	});
+
+	test('GIVEN too many links with an invite THEN returns null', () => {
+		expect(findInvites(`discord.gg/code ${'//a.b '.repeat(3000)}`, [])).toBeNull();
 	});
 
 	test('GIVEN many invites THEN returns them all', () => {

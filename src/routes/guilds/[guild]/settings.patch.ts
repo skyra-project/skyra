@@ -12,10 +12,10 @@ import {
 } from '#lib/database';
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
-import { seconds } from '#utils/common';
+import { resolveOnErrorCodes, seconds } from '#utils/common';
 import { cast } from '#utils/util';
 import { HttpCodes, Route, type MimeType } from '@sapphire/plugin-api';
-import type { Guild, GuildMember } from 'discord.js';
+import { RESTJSONErrorCodes, type Guild, type GuildMember } from 'discord.js';
 import { isDeepStrictEqual } from 'node:util';
 
 export class UserRoute extends Route {
@@ -61,14 +61,14 @@ export class UserRoute extends Route {
 		try {
 			// If null is passed, reset to default:
 			if (value === null) {
-				if (entry.property === 'permissionsRoles') this.assertRoleHierarchy([], context);
+				if (isPermissionsKey(entry.property)) await this.assertHierarchy(entry.property, [], context);
 				return [entry.property, entry.default];
 			}
 
 			const ctx = { ...context, entry } as Serializer.UpdateContext;
 			const result = await (entry.array ? this.validateArray(value, ctx) : entry.serializer.isValid(value as any, ctx));
 			if (!result) throw 'The value is not valid.';
-			if (entry.property === 'permissionsRoles') this.assertRoleHierarchy(value as readonly PermissionsNode[], context);
+			if (isPermissionsKey(entry.property)) await this.assertHierarchy(entry.property, value as readonly PermissionsNode[], context);
 
 			return [entry.property, value] as const;
 		} catch (error) {
@@ -85,21 +85,31 @@ export class UserRoute extends Route {
 	}
 
 	/**
-	 * Like the `permissionnodes` command, only the roles below the member's highest one can be changed.
+	 * Like the `permissionnodes` command, only the roles and members below the member's highest role can be changed.
 	 */
-	private assertRoleHierarchy(nodes: readonly PermissionsNode[], { entity, guild, member, t }: PartialSerializerUpdateContext) {
+	private async assertHierarchy(
+		key: PermissionsKey,
+		nodes: readonly PermissionsNode[],
+		{ entity, guild, member, t }: PartialSerializerUpdateContext
+	) {
 		if (member.id === guild.ownerId) return;
 
-		const previous = entity.permissionsRoles;
+		const previous = entity[key];
 		for (const id of new Set([...previous, ...nodes].map((node) => node.id))) {
-			const role = guild.roles.cache.get(id);
-			if (!role || role.position < member.roles.highest.position) continue;
-
 			const isChanged = !isDeepStrictEqual(
 				previous.filter((node) => node.id === id).map(({ allow, deny }) => ({ allow, deny })),
 				nodes.filter((node) => node.id === id).map(({ allow, deny }) => ({ allow, deny }))
 			);
-			if (isChanged) throw t(LanguageKeys.Commands.Management.PermissionNodesHigher);
+			// New nodes for the owner are never valid, and removing an old one changes nothing for them:
+			if (!isChanged || id === guild.ownerId) continue;
+
+			const highest =
+				key === 'permissionsRoles'
+					? guild.roles.cache.get(id)
+					: (await resolveOnErrorCodes(guild.members.fetch(id), RESTJSONErrorCodes.UnknownMember))?.roles.highest;
+			if (id === member.id || (highest && highest.position >= member.roles.highest.position)) {
+				throw t(LanguageKeys.Commands.Management.PermissionNodesHigher);
+			}
 		}
 	}
 
@@ -126,6 +136,12 @@ export class UserRoute extends Route {
 
 		throw errors;
 	}
+}
+
+type PermissionsKey = 'permissionsRoles' | 'permissionsUsers';
+
+function isPermissionsKey(key: string): key is PermissionsKey {
+	return key === 'permissionsRoles' || key === 'permissionsUsers';
 }
 
 type PartialSerializerUpdateContext = Omit<Serializer.UpdateContext, 'entry'> & { member: GuildMember };

@@ -207,14 +207,14 @@ export class UserCommand extends SkyraSubcommand {
 
 	private async canRead(channel: GuildTextBasedChannel, member: GuildMember) {
 		const permissions = channel.permissionsFor(member);
-		if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) return false;
+		if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) return false;
 		if (channel.type !== ChannelType.PrivateThread || permissions.has(PermissionFlagsBits.ManageThreads)) return true;
 		return (await channel.members.fetch(member.id).catch(() => null)) !== null;
 	}
 
 	private canSee(channel: GuildBasedChannel, member: GuildMember) {
 		const permissions = channel.permissionsFor(member);
-		if (!permissions.has(PermissionFlagsBits.ViewChannel)) return false;
+		if (!permissions?.has(PermissionFlagsBits.ViewChannel)) return false;
 		if (channel.type !== ChannelType.PrivateThread || permissions.has(PermissionFlagsBits.ManageThreads)) return true;
 		return channel.members.cache.has(member.id);
 	}

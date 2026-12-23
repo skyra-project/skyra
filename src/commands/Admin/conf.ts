@@ -20,6 +20,7 @@ import { PermissionLevels } from '#lib/types';
 import { isValidCustomEmoji, isValidSerializedTwemoji, isValidTwemoji } from '#lib/util/functions/emojis';
 import { isAdmin, replyPrivately } from '#utils/functions';
 import { assertManageableRoles, assertMemberPermissions } from '#utils/moderation-utilities';
+import { validateChannelAccess } from '#utils/util';
 import { inlineCode } from '@discordjs/builders';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type MessageCommand } from '@sapphire/framework';
@@ -57,6 +58,9 @@ const AssignableRoleKeys = new Set<GuildDataKey>([
 
 /** The settings that decide who can configure Skyra. */
 const AccessRoleKeys = new Set<GuildDataKey>(['rolesAdmin', 'rolesModerator']);
+
+/** The settings that decide where the logs go and what they leave out. They can have messages from private channels. */
+const LogKeyRegExp = /^(?:channelsLogs|channelsIgnore|messagesIgnoreChannels)/;
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	aliases: ['settings', 'config', 'configs', 'configuration'],
@@ -173,12 +177,13 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	/**
-	 * Ensures only Skyra's administrators choose who is one, as with the message command and the dashboard. Discord only
-	 * checks the permissions of the slash command.
+	 * Ensures only Skyra's administrators choose who is one and who can read the logs, as with the message command and the
+	 * dashboard. Discord only checks the permissions of the slash command.
 	 */
 	async #assertAccess(interaction: SkyraSubcommand.Interaction, path: string) {
 		const [, schemaKey] = this.#resolveKey(path);
-		if (!AccessRoleKeys.has(schemaKey.property) || (await isAdmin(interaction.member))) return;
+		const isRestricted = AccessRoleKeys.has(schemaKey.property) || LogKeyRegExp.test(schemaKey.property);
+		if (!isRestricted || (await isAdmin(interaction.member))) return;
 		this.error(LanguageKeys.Preconditions.Administrator, { command: this });
 	}
 
@@ -252,17 +257,23 @@ export class UserCommand extends SkyraSubcommand {
 		if (isNullish(schemaKey) || !isSchemaKey(schemaKey) || schemaKey.dashboardOnly) return [];
 
 		const t = getSupportedUserLanguageT(interaction);
+		const { channels, roles } = interaction.guild;
 		if (interaction.options.getSubcommand() === 'remove' && schemaKey.array) {
 			const settings = await readSettings(interaction.guild);
 			const values = settings[schemaKey.property] as readonly unknown[];
 			return values
 				.filter((value) => typeof value === 'string')
+				.filter((value) => {
+					const channel = channels.cache.get(value);
+					return isNullish(channel) || validateChannelAccess(channel, interaction.member);
+				})
 				.map((value) => ({ name: schemaKey.stringify(settings, t, value as never), value }));
 		}
 
-		const { channels, roles } = interaction.guild;
 		const getChannels = (...types: readonly ChannelType[]) =>
-			channels.cache.filter((channel) => types.includes(channel.type)).map((channel) => ({ name: channel.name, value: channel.id }));
+			channels.cache
+				.filter((channel) => types.includes(channel.type) && validateChannelAccess(channel, interaction.member))
+				.map((channel) => ({ name: channel.name, value: channel.id }));
 		switch (schemaKey.type) {
 			case 'boolean':
 				return [

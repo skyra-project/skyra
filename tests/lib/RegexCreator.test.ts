@@ -144,6 +144,11 @@ describe('RegexCreator', () => {
 	});
 
 	describe('create', () => {
+		test.each(['[z-a]', '*[a-R]*', '[😀-😁]'])('GIVEN the reversed range %s THEN leaves only that word out', (word) => {
+			expect(create(['a', word, 'b'])).toStrictEqual(create(['a', 'b']));
+			expect(create([word])).toStrictEqual('');
+		});
+
 		test("GIVEN ['a'] THEN returns (?<=^|\\W)(?:a+)(?=$|\\W)", () => {
 			expect(create(['a'])).toStrictEqual('(?<=^|\\W)(?:a+)(?=$|\\W)');
 		});

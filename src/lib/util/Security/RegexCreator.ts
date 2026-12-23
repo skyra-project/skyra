@@ -15,13 +15,17 @@ export const enum WordBoundary {
 	Both
 }
 
+/**
+ * Creates a pattern that matches any of the words, or an empty string if there is nothing to match.
+ * @param words The words, the ones that cannot be used are left out.
+ */
 export function create(words: readonly string[]) {
 	const noBoundArray: string[] = [];
 	const startBoundArray: string[] = [];
 	const endBoundArray: string[] = [];
 	const bothBoundArray: string[] = [];
 
-	for (const word of words) {
+	for (const word of words.filter(isValidWord)) {
 		const boundaries = processWordBoundaries(word);
 		switch (boundaries) {
 			case WordBoundary.None:
@@ -46,6 +50,17 @@ export function create(words: readonly string[]) {
 	if (bothBoundArray.length !== 0) patterns.push(`(?:${bothBoundArray.join('|')})`);
 
 	return patterns.join('|');
+}
+
+// RegExp throws if a range is reversed. Do not swap its ends, as `[а-я]` is saved as `[a-R]`, and `[R-a]` would match most
+// messages in English. The ranges of emoji have the same problem.
+function isValidWord(word: string) {
+	try {
+		new RegExp(processWordPatternsWithGroups(word));
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 export function processWordBoundaries(word: string) {

@@ -1,8 +1,7 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { Events } from '#lib/types';
 import { escapeMarkdown } from '#utils/External/escapeMarkdown';
-import { floatPromise } from '#utils/common';
-import { streamNotificationDrip } from '#utils/twitch';
+import { sendStreamNotification } from '#utils/twitch';
 import { extractDetailedMentions } from '#utils/util';
 import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -55,17 +54,13 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 						continue;
 					}
 
-					if (streamNotificationDrip(twitchSubscription.streamerId, channel.id, TwitchEventSubTypes.StreamOnline)) continue;
-
 					// Construct a message embed and send it.
 					const detailedMentions = extractDetailedMentions(guildSubscription.message);
-					floatPromise(
-						channel.send({
-							content: guildSubscription.message || undefined,
-							embeds: [this.buildEmbed(this.transformTextToObject(data, streamData), t)],
-							allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
-						})
-					);
+					void sendStreamNotification(twitchSubscription.streamerId, channel, TwitchEventSubTypes.StreamOnline, {
+						content: guildSubscription.message || undefined,
+						embeds: [this.buildEmbed(this.transformTextToObject(data, streamData), t)],
+						allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
+					});
 				}
 			} catch (error) {
 				// Only log the type, as the rest of the error can have the request or the stream's details.

@@ -1,7 +1,6 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { Events } from '#lib/types';
-import { floatPromise } from '#utils/common';
-import { streamNotificationDrip } from '#utils/twitch';
+import { sendStreamNotification } from '#utils/twitch';
 import { extractDetailedMentions } from '#utils/util';
 import { TimestampStyles, time } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -46,15 +45,11 @@ export class UserListener extends Listener<Events.TwitchStreamOffline> {
 				// Construct a message embed and send it.
 				// If the message could not be retrieved then skip this notification.
 				if (!isNullishOrEmpty(guildSubscription.message)) {
-					if (streamNotificationDrip(twitchSubscription.streamerId, channel.id, TwitchEventSubTypes.StreamOffline)) continue;
-
 					const detailedMentions = extractDetailedMentions(guildSubscription.message);
-					floatPromise(
-						channel.send({
-							content: this.buildMessage(guildSubscription.message, date, t),
-							allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
-						})
-					);
+					void sendStreamNotification(twitchSubscription.streamerId, channel, TwitchEventSubTypes.StreamOffline, {
+						content: this.buildMessage(guildSubscription.message, date, t),
+						allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
+					});
 				}
 			}
 		}

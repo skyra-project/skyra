@@ -14,7 +14,7 @@ mod users;
 
 pub use application::Owner;
 pub use cases::{Case, CaseError, CaseFilter, CaseFlags, CaseKind, Completes, CreatedCase, MAXIMUM_TIMEOUT, NewCase};
-pub use lockdowns::{Lockdown, Locked, SavedLockdown};
+pub use lockdowns::{Deleted, Lockdown, Locked, SavedLockdown};
 pub use schedule::{ModerationTask, ScheduleRow};
 pub use settings::{GuildSettings, SettingsStore};
 pub use sqlx::{Error, PgPool, Result};

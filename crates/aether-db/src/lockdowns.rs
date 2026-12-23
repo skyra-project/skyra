@@ -6,7 +6,7 @@ use twilight_model::{
 	guild::Permissions,
 	id::{
 		Id,
-		marker::{ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker},
+		marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
 	},
 };
 
@@ -64,6 +64,13 @@ pub enum Locked {
 	Thread {
 		channel_id: Id<ChannelMarker>,
 	},
+}
+
+/// What was deleted, to end its lockdowns.
+#[derive(Clone, Copy, Debug)]
+pub enum Deleted {
+	Channel(Id<ChannelMarker>),
+	Role(Id<RoleMarker>),
 }
 
 #[derive(Clone, Debug)]
@@ -135,16 +142,21 @@ impl Database {
 	}
 
 	/// Makes the lockdowns of a deleted channel or role due now, as some have no
-	/// end.
-	pub async fn hasten_lockdowns(&self, guild: Id<GuildMarker>, deleted: Id<GenericMarker>) -> Result<()> {
+	/// end. A channel can have the same ID as the guild, and so as `@everyone`.
+	pub async fn hasten_lockdowns(&self, guild: Id<GuildMarker>, deleted: Deleted) -> Result<()> {
+		let (key, id) = match deleted {
+			Deleted::Channel(id) => ("channelId", id.get()),
+			Deleted::Role(id) => ("roleId", id.get()),
+		};
 		sqlx::query(
 			r#"UPDATE "schedule" SET "time" = $4 WHERE "task_id" = $1 AND "data"->>'guildId' = $2 AND "time" > $4
-			AND ("data"->>'channelId' = $3 OR "data"->>'roleId' = $3)"#,
+			AND "data"->>$5 = $3"#,
 		)
 		.bind(TASK)
 		.bind(ids::text(guild))
-		.bind(ids::text(deleted))
+		.bind(id.to_string())
 		.bind(cases::utc(OffsetDateTime::now_utc()))
+		.bind(key)
 		.execute(&self.pool)
 		.await
 		.map(drop)

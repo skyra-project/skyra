@@ -5,7 +5,7 @@ use std::{
 };
 
 use aether_automod::Automod;
-use aether_db::{Database, GuildSettings, SettingsStore};
+use aether_db::{Database, Deleted, GuildSettings, SettingsStore};
 use aether_store::{Guild, Retention, Store};
 use parking_lot::Mutex;
 use reqwest::header::HeaderValue;
@@ -19,7 +19,7 @@ use twilight_model::{
 	guild::Permissions,
 	id::{
 		Id,
-		marker::{ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker},
+		marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
 	},
 };
 
@@ -156,14 +156,18 @@ impl Bot {
 	}
 
 	/// Remembers which guilds a shard that connected will send. A resumed one
-	/// sends none.
+	/// only sends those that were still to arrive.
 	pub fn connected(&self, shard: u32, event: &Event) {
-		let guilds = match event {
-			Event::Ready(event) => event.guilds.iter().map(|guild| guild.id).collect(),
-			Event::Resumed => HashSet::new(),
-			_ => return,
-		};
-		self.arriving.lock().insert(shard, guilds);
+		let mut arriving = self.arriving.lock();
+		match event {
+			Event::Ready(event) => {
+				arriving.insert(shard, event.guilds.iter().map(|guild| guild.id).collect());
+			}
+			Event::Resumed => {
+				arriving.entry(shard).or_default();
+			}
+			_ => {}
+		}
 	}
 
 	/// Whether every shard has said which guilds it has.
@@ -241,12 +245,12 @@ impl Bot {
 			Event::ChannelDelete(event) => {
 				if let Some(guild) = event.guild_id {
 					self.automod.evict_channel(guild, event.id);
-					self.end_deleted_lockdowns(guild, event.id.cast());
+					self.end_deleted_lockdowns(guild, Deleted::Channel(event.id));
 				}
 			}
 			Event::ThreadDelete(event) => {
 				self.automod.evict_channel(event.guild_id, event.id);
-				self.end_deleted_lockdowns(event.guild_id, event.id.cast());
+				self.end_deleted_lockdowns(event.guild_id, Deleted::Channel(event.id));
 			}
 			Event::MessageCreate(event) => self.check_message(event, false),
 			Event::MessageUpdate(event) => self.check_message(event, true),
@@ -257,7 +261,7 @@ impl Bot {
 			Event::ReactionRemove(event) => self.react(event, false),
 			Event::RoleDelete(event) => {
 				self.forget_role(event.guild_id, event.role_id);
-				self.end_deleted_lockdowns(event.guild_id, event.role_id.cast());
+				self.end_deleted_lockdowns(event.guild_id, Deleted::Role(event.role_id));
 			}
 			Event::InteractionCreate(event) => self.interact(event),
 			Event::MemberAdd(event) => self.welcome(event),
@@ -281,7 +285,7 @@ impl Bot {
 
 	/// Ends the lockdowns of a deleted channel or role, which leaves the channels
 	/// of a category locked.
-	fn end_deleted_lockdowns(self: &Arc<Self>, guild: Id<GuildMarker>, deleted: Id<GenericMarker>) {
+	fn end_deleted_lockdowns(self: &Arc<Self>, guild: Id<GuildMarker>, deleted: Deleted) {
 		let bot = Arc::clone(self);
 		self.tasks.spawn(async move {
 			if let Err(error) = bot.database.hasten_lockdowns(guild, deleted).await {

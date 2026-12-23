@@ -2,7 +2,7 @@
 //! direct message, the case and the moderation log.
 
 use std::{
-	collections::{BTreeSet, HashMap, HashSet},
+	collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 	hash::Hash,
 	pin::Pin,
 	sync::Arc,
@@ -1132,7 +1132,8 @@ impl Bot {
 	async fn unmute(&self, request: &Request, context: &Context, reason: &str) -> Result<()> {
 		let Request { guild, user, .. } = *request;
 		if let Some(member) = &context.member {
-			let lifted = self.lifted_restrictions(guild, user).await?;
+			let mut lifted = self.lifted_restrictions(guild, user).await?;
+			lifted.extend(self.ended_roles(guild, user, &context.mutes).await?);
 			let taken = context.mutes.iter().filter_map(|case| case.extra_data.as_ref()?.as_array());
 			let taken = taken.flatten().filter_map(|role| role.as_str()?.parse::<RoleId>().ok());
 			let mut roles = member.roles.iter().copied().collect::<BTreeSet<_>>();
@@ -1159,6 +1160,31 @@ impl Bot {
 			}
 		}
 		Ok(lifted)
+	}
+
+	/// The temporary roles that ended after the mutes took them.
+	async fn ended_roles(&self, guild: GuildId, user: UserId, mutes: &[Case]) -> Result<Vec<RoleId>> {
+		// If there are several mutes, the first one took it.
+		let mut taken = BTreeMap::<RoleId, Option<OffsetDateTime>>::new();
+		for case in mutes {
+			let roles = case.extra_data.as_ref().and_then(Value::as_array).into_iter().flatten();
+			for role in roles.filter_map(|role| role.as_str()?.parse().ok()) {
+				let taken_at = taken.entry(role).or_insert(case.created_at);
+				*taken_at = (*taken_at).min(case.created_at);
+			}
+		}
+		let mut ended = Vec::new();
+		for (role, taken_at) in taken {
+			let latest = self.database.latest_case(guild, user, CaseKind::RoleAdd, Some(role)).await?;
+			let Some(case) = latest.filter(|case| !case.is_open()) else { continue };
+			// If it ended before, the role was given again by hand.
+			let is_undo = case.flags.contains(CaseFlags::UNDO);
+			let ended_at = if is_undo { case.created_at } else { case.expires_at() };
+			if ended_at.is_some_and(|ended_at| Some(ended_at) >= taken_at) {
+				ended.push(role);
+			}
+		}
+		Ok(ended)
 	}
 
 	/// Continues what applies to a member who left and came back.

@@ -89,37 +89,43 @@ impl Bot {
 			return self.set_role(guild, user, role, false, render::REACTION).await;
 		}
 		let mut others = others_of_sets(&settings, role);
+		let mut has_role = false;
 		if !others.is_empty() {
 			// The event may be older than another reaction's change.
 			let member = self.http.guild_member(guild, user).await?.model().await?;
 			others.retain(|other| member.roles.contains(other));
+			has_role = member.roles.contains(&role);
 		}
 		let others = others.into_iter().collect::<Vec<_>>();
-		self.swap_roles(guild, user, role, &others, render::REACTION).await.map_err(|(_, error)| match error {
-			ModerationError::RoleAbove | ModerationError::RoleManaged => ModerationError::Forbidden,
-			error => error,
-		})
+		self.swap_roles(guild, user, (role, has_role), &others, render::REACTION).await.map_err(
+			|(_, error)| match error {
+				ModerationError::RoleAbove | ModerationError::RoleManaged => ModerationError::Forbidden,
+				error => error,
+			},
+		)
 	}
 
 	/// Gives a role and takes the ones that nobody can have together with it, or
-	/// leaves the member as they were and returns the role that failed. Needs the
-	/// turn of the user.
+	/// leaves the member as they were and returns the role that failed. The role
+	/// comes with whether they already have it. Needs the turn of the user.
 	pub async fn swap_roles(
 		&self,
 		guild: GuildId,
 		user: UserId,
-		role: RoleId,
+		(role, has_role): (RoleId, bool),
 		others: &[RoleId],
 		reason: &str,
 	) -> Result<(), (RoleId, ModerationError)> {
 		for other in others {
 			self.check_role(guild, *other).map_err(|error| (*other, error))?;
 		}
-		self.set_role(guild, user, role, true, reason).await.map_err(|error| (role, error))?;
+		if !has_role {
+			self.set_role(guild, user, role, true, reason).await.map_err(|error| (role, error))?;
+		}
 		for (index, other) in others.iter().enumerate() {
 			let Err(error) = self.set_role(guild, user, *other, false, reason).await else { continue };
 			let given_back = others[..index].iter().map(|taken| (*taken, true));
-			for (role, give) in given_back.chain([(role, false)]) {
+			for (role, give) in given_back.chain((!has_role).then_some((role, false))) {
 				if let Err(error) = self.set_role(guild, user, role, give, reason).await {
 					tracing::warn!(%guild, %error, "could not undo a change of roles");
 				}
@@ -145,7 +151,8 @@ impl Bot {
 	}
 }
 
-/// The role that the reaction is for.
+/// The role that the reaction is for. The ones for the message go before the
+/// ones for its whole channel.
 fn role_of(settings: &GuildSettings, reaction: &GatewayReaction) -> Option<RoleId> {
 	if settings.reaction_roles.is_empty() {
 		return None;
@@ -154,12 +161,12 @@ fn role_of(settings: &GuildSettings, reaction: &GatewayReaction) -> Option<RoleI
 		EmojiReactionType::Custom { id, .. } => format!("s{id}"),
 		EmojiReactionType::Unicode { name } => encode_emoji(name),
 	};
-	let entry = settings.reaction_roles.iter().find(|entry| {
+	let entries = settings.reaction_roles.iter().filter(|entry| {
 		entry.channel == reaction.channel_id
 			&& entry.message.is_none_or(|message| message == reaction.message_id)
 			&& is_same_emoji(&entry.emoji, &emoji)
 	});
-	entry.map(|entry| entry.role)
+	entries.min_by_key(|entry| entry.message.is_none()).map(|entry| entry.role)
 }
 
 /// The roles that nobody can have together with this one.

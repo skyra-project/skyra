@@ -77,7 +77,7 @@ async fn toggle(invocation: &Invocation, role: Id<RoleMarker>) -> Result<String>
 	}
 	let mut taken = others_of_sets(&settings, role).into_iter().collect::<Vec<_>>();
 	taken.retain(|other| member.roles.contains(other));
-	let swap = bot.swap_roles(guild, user, role, &taken, render::PUBLIC_ROLE).await;
+	let swap = bot.swap_roles(guild, user, (role, false), &taken, render::PUBLIC_ROLE).await;
 	swap.map_err(|(role, error)| refused(role, error))?;
 
 	let first = settings.roles_remove_initial.then(|| first_role(&settings, member.user.bot)).flatten();

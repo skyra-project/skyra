@@ -9,6 +9,7 @@ import { resolveGuild } from '#utils/common';
 import { container } from '@sapphire/framework';
 import type { TFunction } from '@sapphire/plugin-i18next';
 import { isNullish } from '@sapphire/utilities';
+import type { GuildMember } from 'discord.js';
 
 export class SchemaKey<K extends GuildDataKey = GuildDataKey> implements ISchemaValue {
 	/**
@@ -110,9 +111,9 @@ export class SchemaKey<K extends GuildDataKey = GuildDataKey> implements ISchema
 		return serializer.stringify(value, context);
 	}
 
-	public display(settings: ReadonlyGuildData, t: TFunction): string {
+	public display(settings: ReadonlyGuildData, t: TFunction, viewer?: GuildMember): string {
 		const { serializer } = this;
-		const context = this.getContext(settings, t);
+		const context = { ...this.getContext(settings, t), viewer };
 
 		if (this.array) {
 			const values = settings[this.property] as readonly any[];

@@ -6,6 +6,6 @@ import type { ThreadChannel } from 'discord.js';
 @ApplyOptions<Listener.Options>({ event: Events.ThreadDelete })
 export class UserListener extends Listener<typeof Events.ThreadDelete> {
 	public run(channel: ThreadChannel) {
-		return endDeletedLockdowns(channel.id);
+		return endDeletedLockdowns('channelId', channel.id);
 	}
 }

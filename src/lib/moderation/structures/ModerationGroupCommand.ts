@@ -2,7 +2,7 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import type { ModerationCommand } from '#lib/moderation/structures/ModerationCommand';
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
-import type { GuildMessage } from '#lib/types';
+import { T, type GuildMessage } from '#lib/types';
 import { seconds } from '#utils/common';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type ChatInputCommand } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
@@ -20,7 +20,7 @@ export abstract class ModerationGroupCommand extends SkyraCommand {
 	protected constructor(context: ModerationGroupCommand.LoaderContext, options: ModerationGroupCommand.Options) {
 		super(context, {
 			cooldownDelay: seconds(5),
-			description: LanguageKeys.Commands.Shared.SlashOnlyErrorMessage,
+			description: T(`${options.key}Description`),
 			detailedDescription: LanguageKeys.Commands.Shared.SlashOnlyDetailedDescription,
 			hidden: true,
 			runIn: [CommandOptionsRunTypeEnum.GuildAny],

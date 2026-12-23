@@ -3,7 +3,7 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { getAction } from '#lib/moderation';
 import { SkyraCommand } from '#lib/structures';
-import { PermissionLevels, type GuildMessage } from '#lib/types';
+import { T, PermissionLevels, type GuildMessage } from '#lib/types';
 import { assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
 import { TypeVariation } from '#utils/moderationConstants';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -23,7 +23,7 @@ type RestrictionType =
 	| TypeVariation.RestrictedVoice;
 
 @ApplyOptions<SkyraCommand.Options>({
-	description: LanguageKeys.Commands.Shared.SlashOnlyErrorMessage,
+	description: T(`${Root.ChatInputSetup}Description`),
 	detailedDescription: LanguageKeys.Commands.Shared.SlashOnlyDetailedDescription,
 	hidden: true,
 	permissionLevel: PermissionLevels.Administrator,

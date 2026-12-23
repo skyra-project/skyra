@@ -3,10 +3,9 @@ import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { GuildMessage } from '#lib/types';
 import { Colors } from '#utils/constants';
-import { makeRow } from '#utils/deprecate';
 import { getLogger } from '#utils/functions';
 import { getContent, getFullEmbedAuthor, getImages, setMultipleEmbedImages } from '#utils/util';
-import { ButtonBuilder, EmbedBuilder } from '@discordjs/builders';
+import { ActionRowBuilder, ButtonBuilder, EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { isNsfwChannel } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
@@ -72,7 +71,7 @@ export class UserListener extends Listener {
 	}
 
 	private getJumpButton(t: TFunction, channelId: string, messageId: string) {
-		return makeRow(
+		return new ActionRowBuilder<ButtonBuilder>().addComponents(
 			new ButtonBuilder()
 				.setStyle(ButtonStyle.Link)
 				.setURL(messageLink(channelId, messageId))

@@ -38,6 +38,10 @@ export class ScheduleEntry<Type extends ScheduleEntry.TaskId = ScheduleEntry.Tas
 		return this.#running;
 	}
 
+	public get paused(): boolean {
+		return this.#paused;
+	}
+
 	public resume() {
 		this.#paused = false;
 		return this;

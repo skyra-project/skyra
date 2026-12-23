@@ -18,7 +18,7 @@ export class UserModerationTask extends ModerationTask {
 			metadata: TypeMetadata.Undo,
 			reason
 		});
-		await moderation.insert(entry);
+		await moderation.insert(entry, data.caseID);
 		return null;
 	}
 }

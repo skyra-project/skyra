@@ -182,9 +182,11 @@ export abstract class ModerationAction<ContextType = never, Type extends TypeVar
 			await this.handleUndoPreOnError(error as Error, guild, entry, data);
 			throw error;
 		}
+		// Save it before the message, so trying again after an error does not send the message twice:
+		const inserted = await moderation.insert(entry, data.completedCaseId);
 		await this.sendDirectMessage(guild, entry, data);
 		await this.handleUndoPost(guild, entry, data);
-		return moderation.insert(entry);
+		return inserted;
 	}
 
 	/**
@@ -425,6 +427,10 @@ export namespace ModerationAction {
 		context?: ContextType;
 		sendDirectMessage?: boolean;
 		moderator?: User | null;
+		/**
+		 * The case that ends with this action, which is completed together with saving the new one.
+		 */
+		completedCaseId?: number;
 	}
 
 	export interface ModerationEntryFetchOptions<Type extends TypeVariation = TypeVariation> {

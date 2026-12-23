@@ -9,7 +9,7 @@ const DiffOptions = { ignoreCase: false, timeout: 15 };
 const MaximumLength = 4096;
 
 /** How much of the unchanged text to show next to each change, from the most to the least, when all of it does not fit. */
-const ContextLengths = [200, 50, 10];
+const ContextLengths = [200, 50, 10, 0];
 
 /** The most to show of both texts together when they do not fit whole, which leaves room for the notice. */
 const MaximumExcerptsLength = 3900;

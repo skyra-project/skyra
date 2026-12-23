@@ -1,9 +1,19 @@
 import { getTextDifference as getDifference } from '#utils/text-difference';
+import * as diff from 'diff';
+
+vi.mock('diff', async (importOriginal) => {
+	const original = await importOriginal<typeof diff>();
+	return { ...original, diffWordsWithSpace: vi.fn(original.diffWordsWithSpace) };
+});
 
 const notice = 'There may be more.';
 const getTextDifference = (old: string, current: string) => getDifference(old, current, notice);
 
 describe('getTextDifference', () => {
+	// The comparison stops after some time, which a busy machine could reach
+	beforeEach(() => void vi.useFakeTimers());
+	afterEach(() => void vi.useRealTimers());
+
 	test('GIVEN a changed word THEN marks the old and the new one', () => {
 		expect(getTextDifference('one two', 'one *three*')).toBe('one  ~~two~~ **\\*three\\***');
 	});
@@ -32,6 +42,18 @@ describe('getTextDifference', () => {
 		const result = getTextDifference(`one ${text}two`, `three ${text}four`);
 		expect(result.length).toBeLessThan(4096);
 		expect(result).toMatch(/^~~one~~ \*\*three\*\* .+….+ ~~two~~ \*\*four\*\*$/);
+	});
+
+	test('GIVEN changes that only fit without the text between them THEN shows every change', () => {
+		const text = ' shared text shared text ';
+		const result = getTextDifference(`${'a'.repeat(2028)}${text}x`, `${'b'.repeat(2028)}${text}y`);
+		expect(result.length).toBeLessThan(4096);
+		expect(result).toMatch(/^~~a+~~ \*\*b+\*\* … ~~x~~ \*\*y\*\*$/);
+	});
+
+	test('GIVEN texts that take too long to compare THEN shows both', () => {
+		vi.mocked(diff.diffWordsWithSpace).mockReturnValueOnce(undefined!);
+		expect(getTextDifference('one two', 'one three')).toBe('~~one two~~\n**one three**');
 	});
 
 	test('GIVEN a long text replaced by a short one THEN shows both whole', () => {

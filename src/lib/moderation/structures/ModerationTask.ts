@@ -34,7 +34,7 @@ export abstract class ModerationTask<T = unknown> extends Task {
 
 	public async run(data: ModerationData<T>): Promise<PartialResponseValue> {
 		const guild = this.container.client.guilds.cache.get(data.guildID);
-		// If the guild is not available, cancel the task.
+		// If Skyra is not in the guild, wait until she is invited back or `guildCleanup` deletes the task.
 		if (isNullish(guild)) return { type: ResponseType.Ignore };
 
 		// If the guild is not available, run the task again in 20 seconds.

@@ -56,6 +56,7 @@ export const enum PermissionLevels {
 }
 
 export const enum Schedules {
+	GuildCleanup = 'guildCleanup',
 	Poststats = 'poststats',
 	SyncResourceAnalytics = 'syncResourceAnalytics',
 	Reminder = 'reminder'

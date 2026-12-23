@@ -128,6 +128,7 @@ export namespace ScheduleEntry {
 	export type TaskId = keyof TaskData;
 
 	export interface TaskData {
+		guildCleanup: null;
 		poststats: null;
 		syncResourceAnalytics: null;
 		moderationEndAddRole: SharedModerationTaskData<TypeVariation.RoleAdd>;

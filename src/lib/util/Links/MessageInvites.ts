@@ -1,10 +1,10 @@
 import { cleanContent, findLinks } from '#utils/Links/MessageLinks';
 
 /** What an invite cannot follow, as it would be part of another host: a letter or a number, but not one of an escape. */
-const NotBoundary = String.raw`(?<!%[\da-f])[a-z\d\u00C0-\u024F]`;
+const HostCharacter = String.raw`(?<!%[\da-f])[a-z\d]`;
 
-/** The domains of the invites, where a hyphen also makes another host. Discord does find its own after one. */
-const Domains = String.raw`(?<!${NotBoundary})(discord\.gg|discord(?:app)?\.com|(?<!${NotBoundary}-+)(?:discord\.(?:io|me|plus|link)|invite\.(?:gg|ink)))`;
+/** The domains of the invites. Discord finds its own after a hyphen or an accent, where the others are another host. */
+const Domains = String.raw`(?<!${HostCharacter})(discord\.gg|discord(?:app)?\.com|(?<!(?:${HostCharacter}|[\u00C0-\u024F])-*)(?:discord\.(?:io|me|plus|link)|invite\.(?:gg|ink)))`;
 
 /** Discord also reads invites without a protocol. */
 const InviteRegExp = new RegExp(String.raw`${Domains}(?::\d*)?(?=[/\\]([^\s<]*))`, 'gi');
@@ -24,9 +24,9 @@ const MaximumSegments = 10_000;
 
 const InviteDomainRegExp = /discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink)|discord(?:app)?\.com/;
 
-/** What an invite has at least, for the messages that have too much to read. */
+/** What an invite has at least, for the messages that have too much to read. A backslash can be an escape or a slash. */
 const InviteEvidenceRegExp =
-	/(?<![a-z\d-])(?:(?:discord\.(?:gg|io|me|plus|link)|invite\.(?:gg|ink))(?::\d*)?\/|discord(?:app)?\.com.*(?:\/invite|invite\/))/s;
+	/(?<![a-z\d-])(?:(?:discord\\*\.(?:gg|io|me|plus|link)|invite\\*\.(?:gg|ink))[.\\]*(?::\d*)?[/\\]|discord(?:app)?\\*\.com.*(?:[/\\]invite|invite[/\\]))/s;
 
 export interface MessageInvite {
 	readonly code: string;
@@ -42,11 +42,10 @@ export interface MessageInvite {
  * @returns The invites, or `null` if there is an invite but too much to read.
  */
 export function findInvites(content: string, ignoredCodes: readonly string[]): MessageInvite[] | null {
-	const texts = readTexts(content);
-	if (!texts.some((text) => InviteDomainRegExp.test(text))) return [];
+	if (!readTexts(content.replaceAll('\\', '')).some((text) => InviteDomainRegExp.test(text))) return [];
 
 	const links = findLinks(content);
-	if (links === null && texts.some((text) => InviteEvidenceRegExp.test(text))) return null;
+	if (links === null && readTexts(content).some((text) => InviteEvidenceRegExp.test(text))) return null;
 
 	let segments = 0;
 	const invites = new Map<string, MessageInvite>();
@@ -90,7 +89,7 @@ export function findInvites(content: string, ignoredCodes: readonly string[]): M
 
 /** Gets a message as it is written and with its escapes read, to look for the domain of an invite. */
 function readTexts(content: string): string[] {
-	const text = content.replace(/[\t\n\r\f\\]/g, '');
+	const text = content.replace(/[\t\n\r\f]/g, '');
 	const decoded = text.replace(/(?:%[\da-f]{2})+/gi, (bytes) => Buffer.from(bytes.replaceAll('%', ''), 'hex').toString());
 	return [normalizeText(text), normalizeText(decoded)];
 }

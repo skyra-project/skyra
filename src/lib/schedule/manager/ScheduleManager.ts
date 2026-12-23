@@ -7,6 +7,11 @@ export class ScheduleManager {
 	public queue: ScheduleEntry[] = [];
 	private interval: NodeJS.Timeout | null = null;
 
+	/**
+	 * The responses that could not be saved, to try again without running their entries again.
+	 */
+	private readonly responses = new WeakMap<ScheduleEntry, ResponseValue>();
+
 	public destroy() {
 		this._clearInterval();
 	}
@@ -48,6 +53,7 @@ export class ScheduleManager {
 			entityOrId.pause();
 
 			await entityOrId.update({ time: new Date(time) });
+			this.responses.delete(entityOrId);
 			this._remove(entityOrId);
 			this._insert(entityOrId);
 		} finally {
@@ -124,15 +130,22 @@ export class ScheduleManager {
 	}
 
 	private async _run(entry: ScheduleEntry) {
+		// Skip the entry if its last response is still being saved, or if something else is changing it:
+		if (entry.paused) return;
+
+		// Handle the response without waiting for the other entries, otherwise this one would run again if any of them
+		// takes longer than the interval:
+		let response = this.responses.get(entry);
 		try {
-			// Handle the response without waiting for the other entries, otherwise this one would run again if any of them
-			// takes longer than the interval:
-			await this._handleResponse(await entry.run());
+			response ??= await entry.run();
+			await this._handleResponse(response);
+			this.responses.delete(entry);
 		} catch (error) {
 			container.logger.error(error);
 
-			// The response could not be saved, so run the entry again in a minute, without saving that:
+			// The response could not be saved, so try only that again in a minute:
 			if (!this.queue.includes(entry)) return;
+			if (response) this.responses.set(entry, response);
 			this._remove(entry);
 			entry.time = new Date(Date.now() + Time.Minute);
 			this._insert(entry);

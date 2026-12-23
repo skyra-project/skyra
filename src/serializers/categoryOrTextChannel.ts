@@ -1,5 +1,6 @@
 import { Serializer } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { validateChannelAccess } from '#utils/util';
 import { isCategoryChannel, isTextChannel } from '@sapphire/discord.js-utilities';
 import type { Awaitable } from '@sapphire/utilities';
 
@@ -22,7 +23,8 @@ export class UserSerializer extends Serializer<string> {
 		return context.guild.channels.cache.has(value);
 	}
 
-	public override stringify(value: string, context: Serializer.UpdateContext): string {
-		return context.guild.channels.cache.get(value)?.name ?? value;
+	public override stringify(value: string, { guild, viewer }: Serializer.UpdateContext): string {
+		const channel = guild.channels.cache.get(value);
+		return channel && (!viewer || validateChannelAccess(channel, viewer)) ? channel.name : value;
 	}
 }

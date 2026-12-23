@@ -6,6 +6,6 @@ import type { Role } from 'discord.js';
 @ApplyOptions<Listener.Options>({ event: Events.GuildRoleDelete })
 export class UserListener extends Listener<typeof Events.GuildRoleDelete> {
 	public run(role: Role) {
-		return endDeletedLockdowns(role.id);
+		return endDeletedLockdowns('roleId', role.id);
 	}
 }

@@ -24,7 +24,7 @@ import { assertManageableRoles, assertMemberPermissions } from '#utils/moderatio
 import { validateChannelAccess } from '#utils/util';
 import { inlineCode } from '@discordjs/builders';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
-import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type MessageCommand } from '@sapphire/framework';
+import { CommandOptionsRunTypeEnum, Resolvers, type ApplicationCommandRegistry, type MessageCommand } from '@sapphire/framework';
 import { filter, map, toArray } from '@sapphire/iterator-utilities';
 import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
@@ -36,6 +36,7 @@ import {
 	type ApplicationCommandOptionChoiceData,
 	type AutocompleteInteraction,
 	type Guild,
+	type GuildMember,
 	type SlashCommandStringOption
 } from 'discord.js';
 
@@ -82,7 +83,10 @@ const PrefixKeys = new Set<GuildDataKey>(['disableNaturalPrefix', 'prefix']);
 const AccessRoleKeys = new Set<GuildDataKey>(['rolesAdmin', 'rolesModerator']);
 
 /** The settings that decide where the logs go and what they leave out. They can have messages from private channels. */
-const LogKeyRegExp = /^(?:channelsLogs|channelsIgnore|messagesIgnoreChannels)/;
+const LogKeyRegExp = /^(?:channelsLogs|channelsIgnore|messagesIgnoreChannels|events(?!UnknownMessages))/;
+
+/** The types of the settings that hold channels. */
+const ChannelTypes = new Set<string>(['categoryOrTextChannel', 'guildCategoryChannel', 'guildTextChannel', 'guildVoiceChannel']);
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	aliases: ['settings', 'config', 'configs', 'configuration'],
@@ -163,7 +167,11 @@ export class UserCommand extends SkyraSubcommand {
 
 	public async chatInputShow(interaction: SkyraSubcommand.Interaction) {
 		const key = interaction.options.getString('key') ?? '';
-		return replyPrivately(interaction, await this.#show(interaction.guild, getSupportedUserLanguageT(interaction), key), 'settings');
+		return replyPrivately(
+			interaction,
+			await this.#show(interaction.guild, getSupportedUserLanguageT(interaction), key, interaction.member),
+			'settings'
+		);
 	}
 
 	public chatInputSet(interaction: SkyraSubcommand.Interaction) {
@@ -186,16 +194,21 @@ export class UserCommand extends SkyraSubcommand {
 	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
 		const key = interaction.options.getString('key', true);
 		await this.#assertAccess(interaction, key);
-		return replyPrivately(interaction, await this.#reset(interaction.guild, getSupportedUserLanguageT(interaction), key), 'settings');
+		return replyPrivately(
+			interaction,
+			await this.#reset(interaction.guild, getSupportedUserLanguageT(interaction), key, interaction.member),
+			'settings'
+		);
 	}
 
 	async #chatInputUpdate(interaction: SkyraSubcommand.Interaction, update: Update) {
 		const key = interaction.options.getString('key', true);
-		await this.#assertAccess(interaction, key);
-
 		const value = interaction.options.getString('value', true);
+		await this.#assertAccess(interaction, key);
+		this.#assertVisibleChannel(interaction, key, value);
+
 		const args = SkyraArgs.fromOption(this as MessageCommand, interaction, value, getSupportedUserLanguageT(interaction));
-		return replyPrivately(interaction, await this.#update(interaction.guild, args, key, update), 'settings');
+		return replyPrivately(interaction, await this.#update(interaction.guild, args, key, update, interaction.member), 'settings');
 	}
 
 	/**
@@ -210,6 +223,18 @@ export class UserCommand extends SkyraSubcommand {
 	}
 
 	/**
+	 * Ensures the member can see the channel they wrote, with the same error as for one that doesn't exist.
+	 */
+	#assertVisibleChannel(interaction: SkyraSubcommand.Interaction, path: string, parameter: string) {
+		const [, schemaKey] = this.#resolveKey(path);
+		if (!ChannelTypes.has(schemaKey.type)) return;
+
+		const channel = Resolvers.resolveGuildChannel(parameter, interaction.guild).unwrapOr(null);
+		if (isNullish(channel) || validateChannelAccess(channel, interaction.member)) return;
+		this.error(LanguageKeys.Arguments.GuildChannelError, { parameter });
+	}
+
+	/**
 	 * Ensures the member could give the added roles, as they would otherwise get Skyra to do it for them.
 	 */
 	async #assertRoles(interaction: SkyraSubcommand.Interaction, previous: unknown, next: unknown) {
@@ -221,12 +246,12 @@ export class UserCommand extends SkyraSubcommand {
 		await assertManageableRoles(interaction, roles);
 	}
 
-	async #show(guild: Guild, t: TFunction, key: string) {
+	async #show(guild: Guild, t: TFunction, key: string, viewer?: GuildMember) {
 		const schemaValue = getConfigurableGroups().getPathString(key.toLowerCase());
 		if (schemaValue === null || (isSchemaKey(schemaValue) && PrefixKeys.has(schemaValue.property))) this.error(Root.ConfGetNoExt, { key });
 
 		const settings = await readSettings(guild);
-		const output = schemaValue.display(settings, t);
+		const output = schemaValue.display(settings, t, viewer);
 		if (isSchemaKey(schemaValue)) return t(Root.ConfGet, { key: schemaValue.name, value: output });
 
 		const title = key
@@ -238,23 +263,23 @@ export class UserCommand extends SkyraSubcommand {
 		return t(Root.Conf, { key: title, list: output });
 	}
 
-	async #update(guild: Guild, args: SkyraSubcommand.Args, path: string, update: Update) {
+	async #update(guild: Guild, args: SkyraSubcommand.Args, path: string, update: Update, viewer?: GuildMember) {
 		const [key, schemaKey] = this.#resolveKey(path);
 
 		using trx = await writeSettingsTransaction(guild);
 		await trx.write(await update(trx.settings, schemaKey, args)).submit();
 
-		const response = schemaKey.display(trx.settings, args.t);
+		const response = schemaKey.display(trx.settings, args.t, viewer);
 		return args.t(Root.ConfUpdated, { key, response: this.#getTextResponse(response) });
 	}
 
-	async #reset(guild: Guild, t: TFunction, path: string) {
+	async #reset(guild: Guild, t: TFunction, path: string, viewer?: GuildMember) {
 		const [key, schemaKey] = this.#resolveKey(path);
 
 		using trx = await writeSettingsTransaction(guild);
 		await trx.write(reset(schemaKey)).submit();
 
-		return t(Root.ConfReset, { key, value: schemaKey.display(trx.settings, t) });
+		return t(Root.ConfReset, { key, value: schemaKey.display(trx.settings, t, viewer) });
 	}
 
 	#registerKey(option: SlashCommandStringOption) {

@@ -1,6 +1,6 @@
 import type { ScheduleEntry } from '#lib/schedule';
 import { PermissionsBits } from '#utils/bits';
-import { seconds } from '#utils/common';
+import { resolveOnErrorCodes, seconds } from '#utils/common';
 import { AsyncQueue } from '@sapphire/async-queue';
 import { Prisma } from '@prisma/client';
 import { container } from '@sapphire/framework';
@@ -9,6 +9,7 @@ import {
 	ChannelType,
 	DiscordAPIError,
 	PermissionFlagsBits,
+	RESTJSONErrorCodes,
 	Role,
 	type AnyThreadChannel,
 	type Guild,
@@ -85,11 +86,11 @@ const queues = new Map<Snowflake, AsyncQueue>();
 /**
  * Runs one lockdown operation at a time in each server, with the target's current permissions. The cache can't be relied
  * on for that, as it only changes once Discord sends an event about the previous operation.
- * @param target The channel to refresh, or the role if the entire server is locked or unlocked.
+ * @param target The channel to refresh, or the role if the entire server is locked or unlocked. `null` if it was deleted.
  */
 export async function runLockdownOperation<T>(
 	guild: Guild,
-	target: LockdownChannel | LockdownThreadChannel | Role,
+	target: LockdownChannel | LockdownThreadChannel | Role | null,
 	cb: () => Promise<T>
 ): Promise<T> {
 	let queue = queues.get(guild.id);
@@ -99,7 +100,7 @@ export async function runLockdownOperation<T>(
 	try {
 		if (target instanceof Role) {
 			await guild.roles.fetch(target.id, { force: true });
-		} else {
+		} else if (target) {
 			await guild.members.fetchMe();
 			if (target.viewable) await refreshChannel(target);
 		}
@@ -149,19 +150,32 @@ export async function findInheritedLockdown(channel: LockdownChannel, role: Role
 }
 
 /** Whether a channel was locked by a lockdown of its category, even if it is no longer synced with it. */
-function isInherited(channel: LockdownChannel, { channelId, roleId, syncedChannelIds }: LockdownChannelData) {
+function isInherited(channel: LockdownChannel, { channelId, syncedChannelIds }: LockdownChannelData) {
 	if (syncedChannelIds?.includes(channel.id)) return true;
 
-	// It may have been created or synced after the category was locked:
-	if (channel.parentId !== channelId) return false;
-	const own = channel.permissionOverwrites.cache.get(roleId);
-	const inherited = channel.parent?.permissionOverwrites.cache.get(roleId);
-	return (
-		own !== undefined &&
-		inherited !== undefined &&
-		own.allow.bitfield === inherited.allow.bitfield &&
-		own.deny.bitfield === inherited.deny.bitfield
-	);
+	// It may have been created or synced after the category was locked. Having the same permissions for the role is not
+	// enough, as the channel may be read-only on purpose:
+	return channel.parentId === channelId && channel.permissionsLocked === true;
+}
+
+/**
+ * Stores that the lockdowns of a channel's category lock the channel too, before a change to the channel ends the sync.
+ */
+async function recordInheritedLockdowns(channel: LockdownChannel) {
+	const entries = container.schedule.queue.filter((entry) => {
+		if (entry.taskId !== 'moderationEndLockdown') return false;
+		const data = entry.data as LockdownData;
+		return (
+			data.type === LockdownType.Channel &&
+			data.channelId === channel.parentId &&
+			!data.syncedChannelIds?.includes(channel.id) &&
+			isInherited(channel, data)
+		);
+	}) as LockdownEntry<LockdownChannelData>[];
+
+	for (const entry of entries) {
+		await entry.update({ data: { ...entry.data, syncedChannelIds: [...(entry.data.syncedChannelIds ?? []), channel.id] } });
+	}
 }
 
 /**
@@ -275,6 +289,8 @@ export async function lockChannel(
 	// If somebody undid part of an earlier lockdown by hand, keep what is known about the rest:
 	const ours = previous ? deny & BigInt(previous.data.permissionsApplied) & ~BigInt(previous.data.permissionsOriginalDeny) : 0n;
 
+	await recordInheritedLockdowns(channel);
+
 	const grantAccess = losesAccess(channel, role, me, applied);
 	const synced = channel.type === ChannelType.GuildCategory ? await fetchSyncedChannelIds(channel) : null;
 	const data: LockdownChannelData = {
@@ -373,6 +389,7 @@ export async function unlockInheritedChannel(
 	entry: LockdownEntry<LockdownChannelData>,
 	reason: string
 ) {
+	await recordInheritedLockdowns(channel);
 	const unlocked = await unlockChannel(channel, role, me, entry.data, reason);
 
 	// Whatever it denies from now on is not part of the lockdown:
@@ -390,33 +407,63 @@ export async function unlockInheritedChannel(
  * - The ones with a lockdown of their own, which must stay locked.
  * @param role The locked role, or `null` if it was deleted. That leaves nothing to give back, but Skyra may still have the
  * access it gave itself.
- * @returns Whether there was anything to give back, and the channels Discord did not let Skyra unlock.
+ * @returns Whether there was anything to give back, the channels Discord did not let Skyra unlock, and the ones that were
+ * unlocked with the category but should have stayed locked.
  */
 export async function endChannelLockdown(channel: LockdownChannel, role: Role | null, me: GuildMember, data: LockdownChannelData, reason: string) {
 	// Once the category is unlocked, there is no telling which ones were synced:
-	const children = channel.type === ChannelType.GuildCategory ? await fetchChildrenToUnlock(channel, role, data) : [];
+	const children = channel.type === ChannelType.GuildCategory ? await fetchChildrenToUnlock(channel.guild, role, data) : [];
 
 	let unlocked = false;
 	if (role) unlocked = await unlockChannel(channel, role, me, data, reason);
 	else await releaseAccess(channel, me, data, reason);
 
+	const result = await endChildLockdowns(children, role, me, data, reason);
+	return { ...result, unlocked: unlocked || result.unlocked };
+}
+
+async function endChildLockdowns(children: readonly LockdownChild[], role: Role | null, me: GuildMember, data: LockdownChannelData, reason: string) {
+	let unlocked = false;
 	const failed: LockdownChannel[] = [];
+	const opened: LockdownChannel[] = [];
 	for (const child of children) {
 		try {
 			if (!role) await releaseAccess(child.channel, me, data, reason);
 			else if (await unlockChild(child, role, me, data, reason)) unlocked = true;
 		} catch (error) {
 			if (!(error instanceof DiscordAPIError)) throw error;
-			container.logger.error(error);
-			// The synced ones were unlocked with the category, only locking them again failed:
-			if (child.synced) continue;
+			if (error.code === RESTJSONErrorCodes.UnknownChannel) continue;
 
-			failed.push(child.channel);
-			if (role) await keepLockdown(child.channel, role, data);
+			container.logger.error(error);
+			if (role && child.synced) {
+				// It was unlocked with the category, only locking it again failed:
+				opened.push(child.channel);
+				await dropLockdown(child.channel, role, me, reason);
+			} else {
+				failed.push(child.channel);
+				if (role) await keepLockdown(child.channel, role, data);
+			}
 		}
 	}
 
-	return { unlocked, failed };
+	return { unlocked, failed, opened };
+}
+
+/**
+ * Deletes the lockdown of a channel that is no longer locked.
+ */
+async function dropLockdown(channel: LockdownChannel, role: Role, me: GuildMember, reason: string) {
+	const entry = findChannelLockdown(channel, role);
+	if (!entry) return;
+
+	try {
+		await refreshChannel(channel);
+		await releaseAccess(channel, me, entry.data, reason);
+	} catch (error) {
+		if (!(error instanceof DiscordAPIError)) throw error;
+		container.logger.error(error);
+	}
+	await deleteLockdown(entry);
 }
 
 /**
@@ -487,15 +534,15 @@ async function fetchSyncedChannelIds(category: LockdownChannel) {
 	return [...channels.values()].filter((channel) => channel?.parentId === category.id && channel.permissionsLocked).map((channel) => channel!.id);
 }
 
-async function fetchChildrenToUnlock(category: LockdownChannel, role: Role | null, { syncedChannelIds }: LockdownChannelData) {
-	const channels = await category.guild.channels.fetch();
+async function fetchChildrenToUnlock(guild: Guild, role: Role | null, { channelId, syncedChannelIds }: LockdownChannelData) {
+	const channels = await guild.channels.fetch();
 	const children: LockdownChild[] = [];
 	for (const channel of channels.values()) {
 		if (!channel) continue;
 
 		const inherited = syncedChannelIds?.includes(channel.id) ?? false;
 		const synced = channel.permissionsLocked ?? false;
-		const isLocked = role !== null && synced && channel.parentId === category.id && findChannelLockdown(channel, role) !== null;
+		const isLocked = role !== null && synced && channel.parentId === channelId && findChannelLockdown(channel, role) !== null;
 		if (isLocked || (inherited && !synced)) children.push({ channel, inherited, synced });
 	}
 
@@ -536,9 +583,10 @@ export async function endLockdown(guild: Guild, id: number, { type, ...ids }: Lo
 
 	const role = 'roleId' in ids ? (guild.roles.cache.get(ids.roleId) ?? null) : null;
 	// Archived threads are not cached, so this may need a request:
-	const channel = 'channelId' in ids ? await guild.channels.fetch(ids.channelId) : null;
+	const channel = 'channelId' in ids ? await resolveOnErrorCodes(guild.channels.fetch(ids.channelId), RESTJSONErrorCodes.UnknownChannel) : null;
 	const target = type === LockdownType.Guild ? role : channel;
-	if (isNullish(target)) return deleteLockdown(find());
+	// Discord keeps the channels of a deleted category, with the permissions they got from it:
+	if (isNullish(target) && !('syncedChannelIds' in ids)) return deleteLockdown(find());
 
 	await runLockdownOperation(guild, target, async () => {
 		// A moderator may have unlocked it while this was waiting, or another lockdown may have changed its data:
@@ -550,7 +598,8 @@ export async function endLockdown(guild: Guild, id: number, { type, ...ids }: Lo
 			await unlockGuild(role!, data, reason);
 		} else if (data.type === LockdownType.Channel) {
 			const me = await guild.members.fetchMe();
-			await endChannelLockdown(channel as LockdownChannel, role, me, data, reason);
+			if (channel) await endChannelLockdown(channel as LockdownChannel, role, me, data, reason);
+			else await endChildLockdowns(await fetchChildrenToUnlock(guild, role, data), role, me, data, reason);
 		} else if ((channel as LockdownThreadChannel).locked) {
 			await setThreadLocked(channel as LockdownThreadChannel, false, reason);
 		}

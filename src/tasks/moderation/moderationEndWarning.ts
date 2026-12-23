@@ -7,7 +7,7 @@ export class UserModerationTask extends ModerationTask {
 	protected async handle(guild: Guild, data: ModerationData) {
 		const t = await fetchT(guild);
 		const reason = `[MODERATION] Warning released after ${t(LanguageKeys.Globals.DurationValue, { value: data.duration })}`;
-		const actionData = await this.getActionData(guild, data.userID, data.caseID);
+		const actionData = await this.getActionData(guild, data, data.caseID);
 		await ModerationActions.warning.undo(guild, { user: data.userID, reason }, actionData);
 		return null;
 	}

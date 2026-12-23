@@ -10,7 +10,7 @@ import { getLogPrefix, getModeration } from '#utils/functions';
 import { TypeVariation, type SchemaKeys } from '#utils/moderationConstants';
 import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
-import { DiscordAPIError, RESTJSONErrorCodes, type Guild, type Snowflake } from 'discord.js';
+import { DiscordAPIError, RESTJSONErrorCodes, type Guild } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
 
@@ -31,11 +31,6 @@ const FinalErrors: unknown[] = [
 
 export abstract class ModerationTask<T = unknown> extends Task {
 	/**
-	 * The tasks that were handled, but whose entry could not be completed yet.
-	 */
-	readonly #handled = new Set<number>();
-
-	/**
 	 * The tasks that are being retried, with the time they failed first.
 	 */
 	readonly #failing = new Map<number, number>();
@@ -53,19 +48,17 @@ export abstract class ModerationTask<T = unknown> extends Task {
 			const entry = await getModeration(guild).fetch(data.caseID);
 			if (isNullish(entry) || entry.isArchived() || entry.isCompleted()) return this.#finish(data);
 
-			if (!this.#handled.has(data.id)) {
-				// The same can happen when a moderator changes the duration, so check that the entry has expired:
-				if (entry.duration === null) return this.#finish(data);
-				const expiresTimestamp = entry.expiresTimestamp ?? 0;
-				if (expiresTimestamp > Date.now()) return { type: ResponseType.Update, value: new Date(expiresTimestamp) };
+			// The same can happen when a moderator changes the duration, so check that the entry has expired:
+			if (entry.duration === null) return this.#finish(data);
+			const expiresTimestamp = entry.expiresTimestamp ?? 0;
+			if (expiresTimestamp > Date.now()) return { type: ResponseType.Update, value: new Date(expiresTimestamp) };
 
-				// The failures from before the entry was extended do not count for the retry limit:
-				if ((this.#failing.get(data.id) ?? 0) < expiresTimestamp) this.#failing.delete(data.id);
+			// The failures from before the entry was extended do not count for the retry limit:
+			if ((this.#failing.get(data.id) ?? 0) < expiresTimestamp) this.#failing.delete(data.id);
 
-				if (!(await this.#isReplaced(guild, entry))) await this.#handle(guild, data);
-			}
+			if (!(await this.#isReplaced(guild, entry))) await this.#handle(guild, data);
 
-			// Mark the moderation entry as complete.
+			// Mark the moderation entry as complete, unless that was done together with saving the one that undoes it.
 			await getModeration(guild).complete(data.caseID);
 		} catch (error) {
 			return this.#handleError(data, error);
@@ -76,13 +69,14 @@ export abstract class ModerationTask<T = unknown> extends Task {
 
 	protected async getActionData<ContextType = never>(
 		guild: Guild,
-		targetId: Snowflake,
+		data: ModerationData<T>,
 		context?: ContextType
 	): Promise<ModerationAction.Data<ContextType>> {
 		const settings = await readSettings(guild);
 		return {
 			moderator: null,
-			sendDirectMessage: settings.messagesModerationDm && (await this.container.prisma.user.fetchModerationDirectMessageEnabled(targetId)),
+			sendDirectMessage: settings.messagesModerationDm && (await this.container.prisma.user.fetchModerationDirectMessageEnabled(data.userID)),
+			completedCaseId: data.caseID,
 			context
 		};
 	}
@@ -112,7 +106,6 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	}
 
 	#finish(data: ModerationData<T>): PartialResponseValue {
-		this.#handled.delete(data.id);
 		this.#failing.delete(data.id);
 		return { type: ResponseType.Finished };
 	}
@@ -124,8 +117,6 @@ export abstract class ModerationTask<T = unknown> extends Task {
 			// If there is nothing left to undo, complete the entry. Otherwise leave it pending, so moderators can see it.
 			if (!this.isTargetGone(error)) throw error;
 		}
-
-		this.#handled.add(data.id);
 	}
 
 	#handleError(data: ModerationData<T>, error: unknown): PartialResponseValue {
@@ -155,7 +146,7 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	 * would leave the user punished forever.
 	 */
 	#isFinal(error: unknown) {
-		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code) || FinalErrors.includes(error.code);
+		if (error instanceof DiscordAPIError) return FinalErrors.includes(error.code);
 		// Skyra's own errors, for example when she cannot manage the role:
 		return error instanceof UserError;
 	}

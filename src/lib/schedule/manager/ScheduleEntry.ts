@@ -1,4 +1,4 @@
-import type { ModerationManagerEntry } from '#lib/moderation';
+import type { LockdownData, ModerationManagerEntry } from '#lib/moderation';
 import { Events } from '#lib/types/Enums';
 import type { TypeVariation } from '#utils/moderationConstants';
 import type { Schedule } from '@prisma/client';
@@ -128,6 +128,7 @@ export namespace ScheduleEntry {
 		syncResourceAnalytics: null;
 		moderationEndAddRole: SharedModerationTaskData<TypeVariation.RoleAdd>;
 		moderationEndBan: SharedModerationTaskData<TypeVariation.Ban>;
+		moderationEndLockdown: LockdownData;
 		moderationEndMute: SharedModerationTaskData<TypeVariation.Mute>;
 		moderationEndRemoveRole: SharedModerationTaskData<TypeVariation.RoleRemove>;
 		moderationEndRestrictionAttachment: SharedModerationTaskData<TypeVariation.RestrictedAttachment>;

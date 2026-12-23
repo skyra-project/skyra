@@ -321,15 +321,19 @@ async function applyToCommand(
 	changes: readonly CommandPermissionChange[],
 	absent: Set<Snowflake>
 ): Promise<CommandPermissionsResult['status']> {
+	// Getting the members can take a while, so it goes before reading what is about to be changed:
+	const previous = await guild.commands.permissions.fetch({});
+	const denied = withoutChannels(previous.get(guild.client.application.id) ?? []);
+	const members = await fetchMembers(guild, await readSettings(guild), denied, absent);
+
 	// Discord only takes the whole list, so it has to be read right before each write to not undo somebody else's changes:
 	const existing = await guild.commands.permissions.fetch({});
+	const settings = await readSettings(guild);
 	const current = existing.get(command) ?? [];
 
 	// Somebody changed the permissions, Skyra's settings, or the roles of the members they're about after the preview, so what
 	// the user agreed to may no longer be right:
 	const application = existing.get(guild.client.application.id) ?? [];
-	const members = await fetchMembers(guild, await readSettings(guild), withoutChannels(application), absent);
-	const settings = await readSettings(guild);
 	const skyra = new SkyraPermissions(guild, settings);
 	const version = getVersion(current, application, getSettingsVersion(settings, skyra), getMembersVersion(members, existing, skyra));
 	if (changes.some((change) => change.version !== version)) return 'outdated';

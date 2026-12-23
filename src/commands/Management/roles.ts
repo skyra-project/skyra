@@ -94,7 +94,8 @@ export class UserPaginatedMessageCommand extends SkyraCommand {
 	private resolvePublicRole(guild: Guild, publicRoles: readonly string[], query: string) {
 		// The value is an ID when an autocomplete choice was picked, and a name when it was typed:
 		const name = query.toLowerCase();
-		return publicRoles.map((id) => guild.roles.cache.get(id)).find((role) => role && (role.id === query || role.name.toLowerCase() === name));
+		const roles = publicRoles.map((id) => guild.roles.cache.get(id));
+		return roles.find((role) => role?.id === query) ?? roles.find((role) => role?.name.toLowerCase() === name);
 	}
 
 	private async toggle(member: GuildMember, roles: readonly Role[], settings: ReadonlyGuildData, t: TFunction) {

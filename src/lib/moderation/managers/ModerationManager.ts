@@ -158,22 +158,23 @@ export class ModerationManager {
 	/**
 	 * Replaces roles in the ones that the active mutes took from their members, which they get back when unmuted.
 	 *
-	 * @param previousIds - The IDs of the roles to replace.
+	 * @param users - The IDs of the roles to replace, by the ID of the user who had them.
 	 * @param roleId - The ID of the new role.
 	 */
-	public async replaceMuteRoles(previousIds: ReadonlySet<Snowflake>, roleId: Snowflake) {
+	public async replaceMuteRoles(users: ReadonlyMap<Snowflake, readonly Snowflake[]>, roleId: Snowflake) {
 		const inactive = TypeMetadata.Undo | TypeMetadata.Archived | TypeMetadata.Completed;
 		const mutes = await this.db.moderation.findMany({
-			where: { guildId: this.guild.id, type: TypeVariation.Mute },
-			select: { caseId: true, extraData: true, metadata: true }
+			where: { guildId: this.guild.id, type: TypeVariation.Mute, userId: { in: [...users.keys()] } },
+			select: { caseId: true, extraData: true, metadata: true, userId: true }
 		});
-		for (const { caseId, extraData, metadata } of mutes) {
+		for (const { caseId, extraData, metadata, userId } of mutes) {
 			if ((metadata & inactive) !== 0 || !Array.isArray(extraData)) continue;
 
 			const roles = extraData as Snowflake[];
-			if (!roles.some((id) => previousIds.has(id))) continue;
+			const previousIds = users.get(userId!)!;
+			if (!roles.some((id) => previousIds.includes(id))) continue;
 
-			const replaced = [...new Set(roles.map((id) => (previousIds.has(id) ? roleId : id)))];
+			const replaced = [...new Set(roles.map((id) => (previousIds.includes(id) ? roleId : id)))];
 			await this.db.moderation.updateMany({ where: { caseId, guildId: this.guild.id }, data: { extraData: replaced } });
 
 			const entry = this.#getSingle(caseId);

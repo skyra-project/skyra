@@ -4,6 +4,7 @@ import { AliasedCollection } from '#lib/database/settings/structures/collections
 import type { ReadonlyGuildData } from '#lib/database/settings/types';
 import type { TFunction } from '@sapphire/plugin-i18next';
 import { codeBlock, isNullish, toTitleCase } from '@sapphire/utilities';
+import type { GuildMember } from 'discord.js';
 
 export type NonEmptyArray<T> = [T, ...T[]];
 
@@ -78,7 +79,7 @@ export class SchemaGroup extends AliasedCollection<string, SchemaGroup | SchemaK
 		return this.getPathArray(key.split('.') as NonEmptyArray<string>);
 	}
 
-	public display(settings: ReadonlyGuildData, language: TFunction) {
+	public display(settings: ReadonlyGuildData, language: TFunction, viewer?: GuildMember) {
 		const folders: string[] = [];
 		const sections = new Map<string, string[]>();
 		let longest = 0;
@@ -104,7 +105,7 @@ export class SchemaGroup extends AliasedCollection<string, SchemaGroup | SchemaK
 					...sections
 						.get(keyType)!
 						.sort()
-						.map((key) => `${key.padEnd(longest)} :: ${this.get(key)!.display(settings, language)}`),
+						.map((key) => `${key.padEnd(longest)} :: ${this.get(key)!.display(settings, language, viewer)}`),
 					''
 				);
 			}

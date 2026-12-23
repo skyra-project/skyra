@@ -180,12 +180,13 @@ async function recordInheritedLockdowns(channel: LockdownChannel) {
 
 /**
  * Ends the lockdowns of a deleted channel, thread, or role on the next check, as some have no end to be deleted at.
+ *
+ * @param key What was deleted. A channel can have the same ID as the server, and so as `@everyone`.
  */
-export async function endDeletedLockdowns(id: Snowflake) {
+export async function endDeletedLockdowns(key: 'channelId' | 'roleId', id: Snowflake) {
 	const entries = container.schedule.queue.filter((entry) => {
 		if (entry.taskId !== 'moderationEndLockdown') return false;
-		const data = entry.data as LockdownData;
-		return ('channelId' in data && data.channelId === id) || ('roleId' in data && data.roleId === id);
+		return (entry.data as Partial<Record<typeof key, Snowflake>>)[key] === id;
 	});
 	for (const entry of entries) await entry.reschedule(Date.now());
 }

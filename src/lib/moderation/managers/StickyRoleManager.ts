@@ -118,7 +118,12 @@ export class StickyRoleManager {
 		return entry.roles;
 	}
 
-	public async clear(userId: string): Promise<readonly string[]> {
+	/**
+	 * Removes all the sticky roles from a user.
+	 * @param userId The ID of the user to remove the roles from.
+	 * @param assert Called with the roles that are about to be removed, it may throw to keep them.
+	 */
+	public async clear(userId: string, assert?: (roles: readonly string[]) => void): Promise<readonly string[]> {
 		using trx = await writeSettingsTransaction(this.#guild);
 
 		// 1.0. Get the index for the entry:
@@ -130,6 +135,7 @@ export class StickyRoleManager {
 
 		// 2.0. Read the previous entry:
 		const entry = entries[index];
+		assert?.(entry.roles);
 
 		// 3.0. Remove the entry from the settings:
 		await trx.write({ stickyRoles: entries.toSpliced(index, 1) }).submit();

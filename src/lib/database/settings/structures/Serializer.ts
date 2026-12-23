@@ -7,7 +7,7 @@ import { AliasPiece, ArgumentError, UserError } from '@sapphire/framework';
 import type { TFunction } from '@sapphire/plugin-i18next';
 import { Result } from '@sapphire/result';
 import type { Awaitable } from '@sapphire/utilities';
-import type { Guild } from 'discord.js';
+import type { Guild, GuildMember } from 'discord.js';
 
 export type SerializerResult<T> = Result<T, Error>;
 export type AsyncSerializerResult<T> = Promise<Result<T, Error>>;
@@ -184,4 +184,6 @@ export interface SerializerUpdateContext {
 	entity: ReadonlyGuildData;
 	guild: Guild;
 	t: TFunction;
+	/** The member who will read the value, if the names of the channels they can't see must be left out. */
+	viewer?: GuildMember;
 }

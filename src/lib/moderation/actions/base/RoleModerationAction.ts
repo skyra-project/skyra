@@ -538,13 +538,11 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	}
 
 	async #replaceRole(guild: Guild, role: Role, author: User, skipped: readonly NonThreadGuildBasedChannel[]): Promise<number> {
-		const { previousId, pending } = await this.#replaceRoleSettings(guild, role, skipped);
-
-		// The mutes took the previous role from their members, so they must give back the new one:
-		const replacedIds = new Set([...pending.values()].flat());
-		if (!isNullish(previousId) && previousId !== role.id) replacedIds.add(previousId);
-		if (replacedIds.size > 0) await getModeration(guild).replaceMuteRoles(replacedIds, role.id);
+		const pending = await this.#replaceRoleSettings(guild, role, skipped);
 		if (pending.size === 0) return 0;
+
+		// The mutes took the previous role from the restricted members, so they must give back the new one:
+		await getModeration(guild).replaceMuteRoles(pending, role.id);
 
 		const moved = new Set<Snowflake>();
 		const reason = `[Role Setup] Authorized by ${author.username} (${author.id}).`;
@@ -578,7 +576,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	/**
 	 * Replaces the configured role, and the sticky roles of the members it was applied to, in a single write.
 	 *
-	 * @returns The role configured before, and the users that may still have a previous role, with those roles.
+	 * @returns The users that may still have a previous role, with those roles.
 	 */
 	async #replaceRoleSettings(guild: Guild, role: Role, skipped: readonly NonThreadGuildBasedChannel[]) {
 		using trx = await writeSettingsTransaction(guild);
@@ -602,7 +600,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			if (roleIds.length > 0) pending.set(entry.user, roleIds);
 		}
 
-		return { previousId, pending };
+		return pending;
 	}
 
 	async #forgetReplacedRoles(guild: Guild, role: Role, userIds: ReadonlySet<Snowflake>) {

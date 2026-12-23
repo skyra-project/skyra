@@ -73,10 +73,10 @@ export class UserCommand extends SkyraCommand {
 
 		const configured = guild.roles.cache.get(settings[action.roleKey] ?? '');
 		const role = selected ?? configured ?? (await action.createRole(guild, interaction.user));
-		await action.updateChannelsOverrides(guild, role);
+		const skipped = await action.updateChannelsOverrides(guild, role);
 
 		// The channels must be ready before the restricted members are moved to the new role:
-		const failed = selected ? await action.replaceRole(guild, selected, interaction.user) : 0;
+		const failed = selected ? await action.replaceRole(guild, selected, interaction.user, skipped) : 0;
 
 		const t = getSupportedUserLanguageT(interaction);
 		const content = [t(Root.SetupRestrictionRoleSuccess, { role: roleMention(role.id) })];

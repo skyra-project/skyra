@@ -7,7 +7,7 @@ import { getLogPrefix } from '#utils/functions';
 import { isNullish } from '@sapphire/utilities';
 import { DiscordAPIError, HTTPError, RESTJSONErrorCodes } from 'discord.js';
 
-const UnknownErrors: unknown[] = [RESTJSONErrorCodes.UnknownGuild, RESTJSONErrorCodes.UnknownChannel, RESTJSONErrorCodes.UnknownRole];
+const DeletedErrors: unknown[] = [RESTJSONErrorCodes.UnknownChannel, RESTJSONErrorCodes.UnknownRole];
 
 export class UserTask extends Task {
 	public override async run(data: LockdownData & { id: number }): Promise<PartialResponseValue> {
@@ -22,7 +22,11 @@ export class UserTask extends Task {
 			return { type: ResponseType.Ignore };
 		} catch (error) {
 			if (error instanceof HTTPError || (error as Error).name === 'AbortError') return this.#retry();
-			if (error instanceof DiscordAPIError && UnknownErrors.includes(error.code)) return { type: ResponseType.Finished };
+			if (error instanceof DiscordAPIError) {
+				if (error.code === RESTJSONErrorCodes.UnknownGuild) return { type: ResponseType.Finished };
+				// Something was deleted meanwhile, but the channels of a deleted category still have to be unlocked:
+				if (DeletedErrors.includes(error.code)) return this.#retry();
+			}
 
 			this.container.logger.error(getLogPrefix(this), error);
 			// Run it again on the next check. Rescheduling writes to the database, which may be what failed:

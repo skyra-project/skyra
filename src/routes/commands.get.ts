@@ -18,7 +18,7 @@ import type { APIApplicationCommandOption, ApplicationCommandOptionType, Locale,
 const MessageOnlyHelp = new Set(['manage-reaction-roles', 'mute']);
 
 /** The commands whose reminder explains the arguments of the message command. */
-const MessageOnlyReminder = new Set(['roles', 'slowmode']);
+const MessageOnlyReminder = new Set(['roles', 'roleset', 'slowmode']);
 
 export class UserRoute extends Route {
 	@ratelimit(seconds(2), 2)

@@ -104,13 +104,21 @@ export class ModerationManager {
 		});
 	}
 
-	public async insert(data: ModerationManager.Entry): Promise<ModerationManager.Entry> {
+	/**
+	 * Inserts a moderation entry.
+	 *
+	 * @param data - The entry to insert.
+	 * @param completed - The entry or ID of the moderation entry that the new one ends. Either both are saved or neither.
+	 * @returns The inserted moderation entry.
+	 */
+	public async insert(data: ModerationManager.Entry, completed?: ModerationManager.EntryResolvable): Promise<ModerationManager.Entry> {
+		const previous = isNullish(completed) ? null : await this.#resolveEntry(completed);
 		await this.#saveQueue.wait();
 
 		try {
 			const id = (await this.getCurrentId()) + 1;
 			const entry = new ModerationManagerEntry({ ...data.toData(), id, createdAt: Date.now() });
-			await this.#performInsert(entry);
+			await this.#performInsert(entry, previous?.isCompleted() ? null : previous);
 			return this.#addToCache(entry, CacheActions.Insert);
 		} finally {
 			this.#saveQueue.shift();
@@ -363,8 +371,8 @@ export class ModerationManager {
 		return entities.map((entity) => ModerationManagerEntry.from(this.guild, entity));
 	}
 
-	async #performInsert(entry: ModerationManager.Entry) {
-		await this.db.moderation.create({
+	async #performInsert(entry: ModerationManager.Entry, completed: ModerationManager.Entry | null) {
+		const create = this.db.moderation.create({
 			data: {
 				caseId: entry.id,
 				createdAt: new Date(entry.createdAt),
@@ -380,14 +388,29 @@ export class ModerationManager {
 			}
 		});
 
+		if (isNullish(completed)) {
+			await create;
+			container.client.emit(Events.ModerationEntryAdd, entry);
+			return entry;
+		}
+
+		const data = { metadata: completed.metadata | TypeMetadata.Completed };
+		const [, result] = await this.db.$transaction([create, this.#createUpdate(completed, data)]);
 		container.client.emit(Events.ModerationEntryAdd, entry);
+		if (result.count !== 0) this.#handleUpdate(completed, data);
 		return entry;
 	}
 
 	async #performUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
-		const result = await this.db.moderation.updateMany({ where: { caseId: entry.id, guildId: entry.guild.id }, data });
-		if (result.count === 0) return entry;
+		const result = await this.#createUpdate(entry, data);
+		return result.count === 0 ? entry : this.#handleUpdate(entry, data);
+	}
 
+	#createUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
+		return this.db.moderation.updateMany({ where: { caseId: entry.id, guildId: entry.guild.id }, data });
+	}
+
+	#handleUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
 		const clone = entry.clone();
 		entry.patch(data);
 		container.client.emit(Events.ModerationEntryEdit, clone, entry);

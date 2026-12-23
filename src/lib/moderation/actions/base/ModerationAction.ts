@@ -14,6 +14,12 @@ import { DiscordAPIError, HTTPError, RESTJSONErrorCodes, type Guild, type Snowfl
 
 const Root = LanguageKeys.Commands.Moderation;
 
+const CannotSendMessagesCodes: unknown[] = [
+	RESTJSONErrorCodes.CannotSendMessagesToThisUser,
+	// There are no servers in common with the user, which is usual after a ban:
+	50278
+];
+
 export abstract class ModerationAction<ContextType = never, Type extends TypeVariation = TypeVariation> {
 	/**
 	 * Represents the type of moderation action.
@@ -176,9 +182,11 @@ export abstract class ModerationAction<ContextType = never, Type extends TypeVar
 			await this.handleUndoPreOnError(error as Error, guild, entry, data);
 			throw error;
 		}
+		// Save it before the message, so trying again after an error does not send the message twice:
+		const inserted = await moderation.insert(entry, data.completedCaseId);
 		await this.sendDirectMessage(guild, entry, data);
 		await this.handleUndoPost(guild, entry, data);
-		return moderation.insert(entry);
+		return inserted;
 	}
 
 	/**
@@ -379,22 +387,23 @@ export abstract class ModerationAction<ContextType = never, Type extends TypeVar
 		return embed;
 	}
 
+	/**
+	 * Logs the error without throwing it. The action has already been done, so its entry must be created regardless.
+	 */
 	#handleDirectMessageError(error: Error) {
-		if (error instanceof DiscordAPIError) return this.#handleDirectMessageDiscordError(error);
-		if (error instanceof HTTPError) return this.#handleDirectMessageHTTPError(error);
-		throw error;
+		if (error instanceof DiscordAPIError) this.#handleDirectMessageDiscordError(error);
+		else if (error instanceof HTTPError) this.#handleDirectMessageHTTPError(error);
+		else container.logger.error(this.logPrefix, error);
 	}
 
 	#handleDirectMessageDiscordError(error: DiscordAPIError) {
-		if (error.code === RESTJSONErrorCodes.CannotSendMessagesToThisUser) return;
+		if (CannotSendMessagesCodes.includes(error.code)) return;
 
 		container.logger.error(this.logPrefix, getCodeStyle(error.code), error.url);
-		throw error;
 	}
 
 	#handleDirectMessageHTTPError(error: HTTPError) {
 		container.logger.error(this.logPrefix, getCodeStyle(error.status), error.url);
-		throw error;
 	}
 }
 
@@ -418,6 +427,10 @@ export namespace ModerationAction {
 		context?: ContextType;
 		sendDirectMessage?: boolean;
 		moderator?: User | null;
+		/**
+		 * The case that ends with this action, which is completed together with saving the new one.
+		 */
+		completedCaseId?: number;
 	}
 
 	export interface ModerationEntryFetchOptions<Type extends TypeVariation = TypeVariation> {

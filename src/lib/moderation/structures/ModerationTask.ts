@@ -1,51 +1,145 @@
 import { readSettings } from '#lib/database';
+import { LanguageKeys } from '#lib/i18n/languageKeys';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
-import { getModeration } from '#utils/functions';
+import { hours, minutes, seconds } from '#utils/common';
+import { getLogPrefix, getModeration } from '#utils/functions';
 import type { SchemaKeys } from '#utils/moderationConstants';
+import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
-import type { Guild, Snowflake } from 'discord.js';
+import { DiscordAPIError, RESTJSONErrorCodes, type Guild } from 'discord.js';
+
+const Root = LanguageKeys.Commands.Moderation;
+
+const UnknownErrors: unknown[] = [
+	RESTJSONErrorCodes.UnknownMember,
+	RESTJSONErrorCodes.UnknownRole,
+	RESTJSONErrorCodes.UnknownUser,
+	RESTJSONErrorCodes.UnknownBan
+];
+
+const FinalErrors: unknown[] = [
+	RESTJSONErrorCodes.UnknownGuild,
+	RESTJSONErrorCodes.MissingAccess,
+	RESTJSONErrorCodes.MissingPermissions,
+	RESTJSONErrorCodes.InvalidFormBodyOrContentType,
+	RESTJSONErrorCodes.TwoFactorAuthenticationIsRequired
+];
 
 export abstract class ModerationTask<T = unknown> extends Task {
+	/**
+	 * The tasks that are being retried, with the time they failed first.
+	 */
+	readonly #failing = new Map<number, number>();
+
 	public async run(data: ModerationData<T>): Promise<PartialResponseValue> {
 		const guild = this.container.client.guilds.cache.get(data.guildID);
 		// If the guild is not available, cancel the task.
 		if (isNullish(guild)) return { type: ResponseType.Ignore };
 
-		// If the guild is not available, re-schedule the task by creating
-		// another with the same data but happening 20 seconds later.
-		if (!guild.available) return { type: ResponseType.Delay, value: 20000 };
+		// If the guild is not available, run the task again in 20 seconds.
+		if (!guild.available) return { type: ResponseType.Update, value: new Date(Date.now() + seconds(20)) };
 
-		// Run the abstract handle function.
 		try {
-			await this.handle(guild, data);
-		} catch {
-			/* noop */
+			// If the entry is not pending anymore, the task could not be removed at the time.
+			const entry = await getModeration(guild).fetch(data.caseID);
+			if (isNullish(entry) || entry.isArchived() || entry.isCompleted()) return this.#finish(data);
+
+			// The same can happen when a moderator changes the duration, so check that the entry has expired:
+			if (entry.duration === null) return this.#finish(data);
+			const expiresTimestamp = entry.expiresTimestamp ?? 0;
+			if (expiresTimestamp > Date.now()) return { type: ResponseType.Update, value: new Date(expiresTimestamp) };
+
+			// The failures from before the entry was extended do not count for the retry limit:
+			if ((this.#failing.get(data.id) ?? 0) < expiresTimestamp) this.#failing.delete(data.id);
+
+			await this.#handle(guild, data);
+
+			// Mark the moderation entry as complete, unless that was done together with saving the one that undoes it.
+			await getModeration(guild).complete(data.caseID);
+		} catch (error) {
+			return this.#handleError(data, error);
 		}
 
-		// Mark the moderation entry as complete.
-		await getModeration(guild).complete(data.caseID);
-
-		return { type: ResponseType.Finished };
+		return this.#finish(data);
 	}
 
 	protected async getActionData<ContextType = never>(
 		guild: Guild,
-		targetId: Snowflake,
+		data: ModerationData<T>,
 		context?: ContextType
 	): Promise<ModerationAction.Data<ContextType>> {
 		const settings = await readSettings(guild);
 		return {
 			moderator: null,
-			sendDirectMessage: settings.messagesModerationDm && (await this.container.prisma.user.fetchModerationDirectMessageEnabled(targetId)),
+			sendDirectMessage: settings.messagesModerationDm && (await this.container.prisma.user.fetchModerationDirectMessageEnabled(data.userID)),
+			completedCaseId: data.caseID,
 			context
 		};
+	}
+
+	/**
+	 * Whether the error means that there is nothing left to undo.
+	 */
+	protected isTargetGone(error: unknown) {
+		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code);
+		return error instanceof UserError && (error.identifier === Root.ActionRequiredMember || error.identifier === Root.ActionRoleNotConfigured);
+	}
+
+	#finish(data: ModerationData<T>): PartialResponseValue {
+		this.#failing.delete(data.id);
+		return { type: ResponseType.Finished };
+	}
+
+	async #handle(guild: Guild, data: ModerationData<T>) {
+		try {
+			await this.handle(guild, data);
+		} catch (error) {
+			// If there is nothing left to undo, complete the entry. Otherwise leave it pending, so moderators can see it.
+			if (!this.isTargetGone(error)) throw error;
+		}
+	}
+
+	#handleError(data: ModerationData<T>, error: unknown): PartialResponseValue {
+		if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.TargetUserIsNotConnectedToVoice) {
+			this.container.logger.warn(`${getLogPrefix(this)} Case ${data.caseID} from ${data.guildID} did not end: user is not in a voice channel`);
+			return this.#finish(data);
+		}
+
+		// Retry for 24 hours since the first failure, or since Skyra started if that was later:
+		const failedAt = this.#failing.get(data.id) ?? Date.now();
+		if (!this.#isFinal(error) && Date.now() < failedAt + hours(24)) {
+			if (!this.#failing.has(data.id)) {
+				this.container.logger.error(`${getLogPrefix(this)} Case ${data.caseID} from ${data.guildID} did not end yet, trying again:`, error);
+			}
+
+			this.#failing.set(data.id, failedAt);
+			return { type: ResponseType.Update, value: new Date(Date.now() + minutes(5)) };
+		}
+
+		// Let the schedule report the error:
+		this.#finish(data);
+		throw error;
+	}
+
+	/**
+	 * Whether trying again would fail the same way. Any error that is not known to be final is retried, as removing the task
+	 * would leave the user punished forever.
+	 */
+	#isFinal(error: unknown) {
+		if (error instanceof DiscordAPIError) return FinalErrors.includes(error.code);
+		// Skyra's own errors, for example when she cannot manage the role:
+		return error instanceof UserError;
 	}
 
 	protected abstract handle(guild: Guild, data: ModerationData<T>): unknown;
 }
 
 export interface ModerationData<T = unknown> {
+	/**
+	 * The ID of the task.
+	 */
+	id: number;
 	[SchemaKeys.Case]: number;
 	[SchemaKeys.Guild]: string;
 	[SchemaKeys.User]: string;

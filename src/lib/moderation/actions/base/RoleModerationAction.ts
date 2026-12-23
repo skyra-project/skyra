@@ -5,11 +5,11 @@ import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction'
 import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { resolveOnErrorCodes } from '#utils/common';
-import { getCodeStyle, getStickyRoles, promptConfirmation } from '#utils/functions';
+import { getCodeStyle, getModeration, getStickyRoles, promptConfirmation } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
 import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
-import { isNullish } from '@sapphire/utilities';
+import { isNullish, isNullishOrZero } from '@sapphire/utilities';
 import {
 	DiscordAPIError,
 	Guild,
@@ -260,7 +260,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 */
 	async #handleUndoPreRolesReplace(member: GuildMember, role: Role, reason: string, position: number) {
 		const { guild } = member;
-		const entry = await this.completeLastModerationEntryFromUser({ guild, userId: member.id });
+		const entry = await this.retrieveLastModerationEntryFromUser({ guild, userId: member.id });
 		if (isNullish(entry)) {
 			await member.roles.remove(role, reason);
 			return;
@@ -279,6 +279,10 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		roles.delete(role.id);
 
 		await member.edit({ roles: [...roles], reason });
+
+		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails. Do not look it up
+		// again, as the member may have a newer entry by now:
+		if (!isNullishOrZero(entry.duration)) await getModeration(guild).complete(entry);
 	}
 
 	/**

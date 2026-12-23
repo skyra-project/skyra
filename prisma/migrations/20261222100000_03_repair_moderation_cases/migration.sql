@@ -1,5 +1,8 @@
 -- Repairs moderation cases that older versions stored wrongly. Take a backup and stop the bot first:
 -- it caches cases for 15 minutes and could write the old metadata back.
+-- The time below, 2024-04-06 15:00, is when Skyra's own database got the types of today. Any other database, such as Skyra
+-- Beta's, may have got them at another time: check it first, as every correct case from before the time below would get a
+-- wrong type.
 -- The original values are kept in "moderation_repair"."backup", see rollback.sql.
 -- Never run this file by hand on a repaired database. The existing schema makes a second run fail, but if the schema
 -- was dropped, every old type would move down again.

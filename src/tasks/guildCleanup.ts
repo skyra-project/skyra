@@ -43,7 +43,8 @@ const ReturnedError = new Error('Skyra may have been invited back');
  */
 export class UserTask extends Task {
 	/**
-	 * The guilds that failed in the previous runs, which go last so they cannot block the others.
+	 * The guilds that failed in the previous runs, from the first to the last attempt. They go last in that order, so they
+	 * cannot block the others, nor each other.
 	 */
 	readonly #failed = new Set<Snowflake>();
 
@@ -88,10 +89,9 @@ export class UserTask extends Task {
 
 		// The unconfirmed ones go first, otherwise they would pile up while there are many confirmed ones:
 		const queue = isHeldBack ? confirmed : [...unconfirmed, ...confirmed];
-		const [failedBefore, others] = partition(
-			queue.map((removal) => removal.guildId),
-			(guildId) => this.#failed.has(guildId)
-		);
+		const queuedIds = new Set(queue.map((removal) => removal.guildId));
+		const failedBefore = [...this.#failed].filter((guildId) => queuedIds.has(guildId));
+		const others = [...queuedIds].filter((guildId) => !this.#failed.has(guildId));
 
 		let count = 0;
 		let failed = 0;
@@ -109,6 +109,8 @@ export class UserTask extends Task {
 				logger.info(`[GUILD CLEANUP] Deleted the data of guild ${guildId}.`);
 			} catch (error) {
 				failed++;
+				// Move it to the end:
+				this.#failed.delete(guildId);
 				this.#failed.add(guildId);
 				logger.error(`[GUILD CLEANUP] Could not delete the data of guild ${guildId}:`, error);
 			}
@@ -164,9 +166,10 @@ export class UserTask extends Task {
 		// More than these may mean that the list is incomplete:
 		if (missing.size > UnconfirmedLimit) return;
 
-		for (const guildId of missing.keys()) {
+		for (const [guildId, guild] of missing) {
 			try {
-				if (await this.#isRemoved(guildId)) client.guilds.cache.delete(guildId);
+				// Skyra may have been invited back while waiting, which adds the guild to the cache again:
+				if ((await this.#isRemoved(guildId)) && client.guilds.cache.get(guildId) === guild) client.guilds.cache.delete(guildId);
 			} catch (error) {
 				logger.error(`[GUILD CLEANUP] Could not check guild ${guildId}:`, error);
 			}
@@ -218,6 +221,7 @@ export class UserTask extends Task {
 
 	async #deleteGuild(guildId: Snowflake, before: Date) {
 		const { client, prisma, schedule } = this.container;
+		let removed = true;
 		const promise = prisma.$transaction(
 			async (trx) => {
 				// If Skyra was invited back in the meantime, the removal no longer exists:
@@ -234,7 +238,7 @@ export class UserTask extends Task {
 
 				// The removal is locked until this ends, so `guildCreate` cannot stop it. Undo everything instead. The event
 				// can also be late, so ask Discord as well:
-				const removed = await this.#isRemoved(guildId);
+				removed = await this.#isRemoved(guildId);
 				if (!removed || !this.#isReady() || client.guilds.cache.has(guildId)) throw ReturnedError;
 				return true;
 			},
@@ -245,7 +249,12 @@ export class UserTask extends Task {
 			if (error === ReturnedError) return false;
 			throw error;
 		});
-		if (!deleted) return false;
+		if (!deleted) {
+			// The old removal is back as well. If Skyra leaves again and that is missed, the 30 days have to start over, so
+			// forget it, unless there is a newer one by now:
+			if (!removed) await prisma.guildRemoval.deleteMany({ where: { guildId, removedAt: { lt: before } } });
+			return false;
+		}
 
 		deleteSettingsCached(guildId);
 		schedule.forgetGuild(guildId);

@@ -1,6 +1,5 @@
 import { readSettings } from '#lib/database';
 import { ModerationActions } from '#lib/moderation';
-import { minutes } from '#utils/common';
 import { getModeration } from '#utils/functions';
 import { TypeMetadata, TypeVariation } from '#utils/moderationConstants';
 import { Listener } from '@sapphire/framework';
@@ -21,9 +20,8 @@ export class UserListener extends Listener {
 		const entry = await ModerationActions.ban.retrieveLastModerationEntryFromUser({ guild, userId: user.id, filter });
 		if (isNullish(entry)) return;
 
-		// If the entry is recent and the user is banned, it is from a new ban that was faster than this event:
-		const isRecent = (entry.createdAt ?? 0) > Date.now() - minutes(1);
-		if (isRecent && (await ModerationActions.ban.isActive(guild, user.id))) return;
+		// If the user is banned, it is from a new ban that was faster than this event:
+		if (await ModerationActions.ban.isActive(guild, user.id)) return;
 
 		await getModeration(guild).complete(entry);
 	}

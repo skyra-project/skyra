@@ -282,14 +282,14 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			return;
 		}
 
-		const endedRoles = await this.#fetchEndedRestrictionRoles(member, entry);
+		const endedRoles = await this.#fetchEndedRoles(member, entry);
 		const roles = new Set(member.roles.cache.keys());
 		for (const roleId of Array.isArray(entry.extraData) ? entry.extraData : []) {
 			const role = member.guild.roles.cache.get(roleId);
 			// Add the ids that are:
 			// - In the cache.
 			// - Lower than Skyra's hierarchy position.
-			// - Not from a restriction that ended in the meantime, as nothing would remove it again.
+			// - Not from a restriction or a temporary role that ended in the meantime, as nothing would remove it again.
 			if (!isNullish(role) && !role.managed && role.position < position && !endedRoles.has(roleId)) roles.add(roleId);
 		}
 
@@ -300,25 +300,32 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	}
 
 	/**
-	 * Fetches the roles of the restrictions that ended after the entry took them. The active ones are sticky roles, and if
-	 * the restriction ended before, the role was given again by hand.
+	 * Fetches the roles of the restrictions and the temporary roles that ended after the entry took them. The active
+	 * restrictions are sticky roles, and if any of them ended before, the role was given again by hand.
 	 */
-	async #fetchEndedRestrictionRoles(member: GuildMember, entry: ModerationAction.Entry<Type>) {
+	async #fetchEndedRoles(member: GuildMember, entry: ModerationAction.Entry<Type>) {
 		const settings = await readSettings(member);
 		const stickyRoles = await getStickyRoles(member).get(member.id);
 		const entries = [...(await getModeration(member).fetch({ userId: member.id })).values()];
 
+		const taken: readonly Snowflake[] = Array.isArray(entry.extraData) ? entry.extraData : [];
 		const roles = new Set<Snowflake>();
 		for (const [type, roleId] of [
 			[TypeVariation.RestrictedAttachment, settings.rolesRestrictedAttachment],
 			[TypeVariation.RestrictedEmbed, settings.rolesRestrictedEmbed],
 			[TypeVariation.RestrictedEmoji, settings.rolesRestrictedEmoji],
 			[TypeVariation.RestrictedReaction, settings.rolesRestrictedReaction],
-			[TypeVariation.RestrictedVoice, settings.rolesRestrictedVoice]
+			[TypeVariation.RestrictedVoice, settings.rolesRestrictedVoice],
+			...taken.map((roleId) => [TypeVariation.RoleAdd, roleId] as const)
 		] as const) {
 			if (isNullish(roleId) || stickyRoles.includes(roleId)) continue;
 
-			const last = entries.find((entry) => entry.type === type && !entry.isArchived());
+			const last = entries.find(
+				(entry) =>
+					entry.type === type &&
+					!entry.isArchived() &&
+					(type !== TypeVariation.RoleAdd || (entry as ModerationAction.Entry<typeof type>).extraData?.role === roleId)
+			);
 			if (isNullish(last)) continue;
 
 			const endedAt = last.isUndo() ? last.createdAt : last.isCompleted() ? last.expiresTimestamp : null;

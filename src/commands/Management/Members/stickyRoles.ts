@@ -2,7 +2,7 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
-import { getStickyRoles } from '#utils/functions';
+import { getStickyRoles, replyPrivately } from '#utils/functions';
 import { assertMemberManageableRoles, assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
@@ -10,7 +10,6 @@ import { send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
 import {
 	InteractionContextType,
-	MessageFlags,
 	PermissionFlagsBits,
 	type Guild,
 	type SlashCommandRoleOption,
@@ -86,10 +85,10 @@ export class UserCommand extends SkyraSubcommand {
 		return this.#reply(interaction, (t, user) => this.#remove(interaction.guild, t, user, role.id));
 	}
 
-	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
-		const { id } = interaction.options.getUser('user', true);
-		assertMemberManageableRoles(interaction, await getStickyRoles(interaction.guild).fetch(id));
-		return this.#reply(interaction, (t, user) => this.#reset(interaction.guild, t, user));
+	public chatInputReset(interaction: SkyraSubcommand.Interaction) {
+		return this.#reply(interaction, (t, user) =>
+			this.#reset(interaction.guild, t, user, (roles) => assertMemberManageableRoles(interaction, roles))
+		);
 	}
 
 	public chatInputShow(interaction: SkyraSubcommand.Interaction) {
@@ -98,7 +97,7 @@ export class UserCommand extends SkyraSubcommand {
 
 	async #reply(interaction: SkyraSubcommand.Interaction, run: (t: TFunction, user: User) => Promise<string>) {
 		const content = await run(getSupportedUserLanguageT(interaction), interaction.options.getUser('user', true));
-		return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+		return replyPrivately(interaction, content, 'sticky-roles');
 	}
 
 	async #add(guild: Guild, t: TFunction, user: User, roleId: string) {
@@ -115,12 +114,10 @@ export class UserCommand extends SkyraSubcommand {
 		return t(Root.StickyRolesRemove, { user: user.username });
 	}
 
-	async #reset(guild: Guild, t: TFunction, user: User) {
-		const stickyRoles = getStickyRoles(guild);
-		const roles = await stickyRoles.fetch(user.id);
+	async #reset(guild: Guild, t: TFunction, user: User, assert?: (roles: readonly string[]) => void) {
+		const roles = await getStickyRoles(guild).clear(user.id, assert);
 		if (!roles.length) this.error(Root.StickyRolesNotExists, { user: user.username });
 
-		await stickyRoles.clear(user.id);
 		return t(Root.StickyRolesReset, { user: user.username });
 	}
 

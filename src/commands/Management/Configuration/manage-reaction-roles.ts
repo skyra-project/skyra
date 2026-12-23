@@ -24,7 +24,10 @@ import {
 	MessageFlags,
 	PermissionFlagsBits,
 	type AutocompleteInteraction,
-	type Guild
+	type Guild,
+	type GuildBasedChannel,
+	type GuildMember,
+	type GuildTextBasedChannel
 } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Management;
@@ -72,7 +75,7 @@ export class UserCommand extends SkyraSubcommand {
 		const query = interaction.options.getFocused().trim().toLowerCase();
 		const { reactionRoles } = await readSettings(interaction.guild);
 		const choices = reactionRoles
-			.map((entry) => ({ name: this.formatChoice(entry, interaction.guild).slice(0, 100), value: this.getEntryId(entry) }))
+			.map((entry) => ({ name: this.formatChoice(entry, interaction.member).slice(0, 100), value: this.getEntryId(entry) }))
 			.filter(({ name, value }) => value.length <= 100 && name.toLowerCase().includes(query));
 		return interaction.respond(choices.slice(0, 25));
 	}
@@ -194,13 +197,26 @@ export class UserCommand extends SkyraSubcommand {
 		if (!reference) throw t(Root.ReactionRolesInvalidMessage);
 
 		const channel = interaction.guild.channels.cache.get(reference.channelId ?? selected?.id ?? interaction.channelId);
-		// The member must be able to see the message too:
-		const visible = channel?.permissionsFor(interaction.member).has(PermissionFlagsBits.ViewChannel);
-		if (!visible || !channel?.isTextBased()) throw t(Root.ReactionRolesInvalidMessage);
+		// The member must be able to read the message too:
+		if (!channel?.isTextBased() || !(await this.canRead(channel, interaction.member))) throw t(Root.ReactionRolesInvalidMessage);
 
 		const message = await channel.messages.fetch(reference.messageId).catch(() => null);
 		if (!message) throw t(Root.ReactionRolesInvalidMessage);
 		return { channel: channel.id, message: message.id };
+	}
+
+	private async canRead(channel: GuildTextBasedChannel, member: GuildMember) {
+		const permissions = channel.permissionsFor(member);
+		if (!permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) return false;
+		if (channel.type !== ChannelType.PrivateThread || permissions.has(PermissionFlagsBits.ManageThreads)) return true;
+		return (await channel.members.fetch(member.id).catch(() => null)) !== null;
+	}
+
+	private canSee(channel: GuildBasedChannel, member: GuildMember) {
+		const permissions = channel.permissionsFor(member);
+		if (!permissions.has(PermissionFlagsBits.ViewChannel)) return false;
+		if (channel.type !== ChannelType.PrivateThread || permissions.has(PermissionFlagsBits.ManageThreads)) return true;
+		return channel.members.cache.has(member.id);
 	}
 
 	private async addEntry(guild: Guild, t: TFunction, entry: ReactionRole) {
@@ -256,12 +272,14 @@ export class UserCommand extends SkyraSubcommand {
 		return `${entry.message ?? entry.channel}.${entry.role}.${getEmojiTextFormat(entry.emoji)}`;
 	}
 
-	private formatChoice(entry: ReactionRole, guild: Guild) {
+	private formatChoice(entry: ReactionRole, member: GuildMember) {
+		const { guild } = member;
 		const custom = guild.client.emojis.cache.get(getEmojiId(entry.emoji));
 		const emoji = custom ? `:${custom.name}:` : getEmojiTextFormat(entry.emoji);
 		const role = guild.roles.cache.get(entry.role)?.name ?? entry.role;
-		const channel = guild.channels.cache.get(entry.channel)?.name ?? entry.channel;
-		return `${emoji} ${role} | #${channel}${entry.message ? ` | ${entry.message}` : ''}`;
+		const channel = guild.channels.cache.get(entry.channel);
+		const name = channel && this.canSee(channel, member) ? channel.name : entry.channel;
+		return `${emoji} ${role} | #${name}${entry.message ? ` | ${entry.message}` : ''}`;
 	}
 
 	private format(entry: ReactionRole, guild: Guild): string {

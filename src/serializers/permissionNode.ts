@@ -43,13 +43,26 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 
 		// Check all commands
 		const commands = this.container.stores.get('commands');
-		const checked = new Set<string>();
+		// The matches, and whether all the names for each of them were already saved in the same list:
+		const checked = new Map<string, boolean>();
 
 		// The saved commands may have been removed or never matched, they must not prevent others from being changed:
 		const saved = (entity[entry.property] as readonly PermissionsNode[]).find((node) => node.id === value.id);
 		const conf = commands.get('conf') as SkyraCommand;
 
-		for (const command of [...value.allow, ...value.deny]) {
+		// Nodes with several names for the same command were accepted before, so only the new ones are rejected:
+		const kept = { allow: saved?.allow.slice() ?? [], deny: saved?.deny.slice() ?? [] };
+		const isKept = (type: 'allow' | 'deny', command: string) => {
+			const index = kept[type].indexOf(command);
+			return index !== -1 && kept[type].splice(index, 1).length === 1;
+		};
+
+		const entries = [
+			...value.allow.map((command) => ({ command, unchanged: isKept('allow', command) })),
+			...value.deny.map((command) => ({ command, unchanged: isKept('deny', command) }))
+		];
+
+		for (const { command, unchanged } of entries) {
 			const isSaved = Boolean(saved?.allow.includes(command) || saved?.deny.includes(command));
 			const match = CommandMatcher.resolve(command) ?? (isSaved ? command : null);
 			// They are matched as they are saved, so names with a different case would do nothing:
@@ -58,8 +71,11 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 				throw t(LanguageKeys.Serializers.PermissionNodeInvalidCommand, { command });
 			}
 
-			if (checked.has(match)) throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command });
-			checked.add(match);
+			if (checked.has(match) && !(unchanged && checked.get(match))) {
+				throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command });
+			}
+
+			checked.set(match, unchanged);
 		}
 
 		// Denying `conf` to everyone would leave only the owner with access to the dashboard:

@@ -163,15 +163,12 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 	const allApplication = existing.get(guild.client.application.id) ?? [];
 	const application = withoutChannels(allApplication);
 
-	// The users who can't use any of Skyra's commands matter too, as allowing one to a role of theirs would let them in:
-	const deniedUsers = application.filter((entry) => entry.type === ApplicationCommandPermissionType.User && !entry.permission);
-	const userIds = [...new Set([...settings.permissionsUsers, ...deniedUsers].map((entry) => entry.id))];
-	const fetched = await Promise.all(userIds.map((id) => resolveOnErrorCodes(guild.members.fetch(id), RESTJSONErrorCodes.UnknownMember)));
-	const members = fetched.filter((member) => !isNullish(member));
+	const members = await fetchMembers(guild, settings, application);
 	const absentUsers = await Promise.all(
 		settings.permissionsUsers.filter((node) => !members.some((member) => member.id === node.id)).map((node) => fetchUserName(guild, node.id))
 	);
 
+	const membersVersion = getMembersVersion(members, existing, skyra);
 	const membersById = new Map(members.map((member) => [member.id, member]));
 	const targets: Target[] = [
 		...skyra.roles.map((id) => ({ id, type: ApplicationCommandPermissionType.Role as const, roles: [] })),
@@ -191,7 +188,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
 
 		const allPermissions = existing.get(command.id) ?? [];
 		const permissions = withoutChannels(allPermissions);
-		const version = getVersion(allPermissions, allApplication, settingsVersion);
+		const version = getVersion(allPermissions, allApplication, settingsVersion, membersVersion);
 		const replaced = container.stores.get('commands').get(ReplacedCommands.get(command.command.name) ?? '') as SkyraCommand | undefined;
 		const verdicts = new Map<Snowflake, (Verdict | null)[]>();
 		const replacements = new Set<Snowflake>();
@@ -275,6 +272,7 @@ export async function previewCommandPermissions(guild: Guild, settings: Readonly
  */
 export async function applyCommandPermissions(guild: Guild, token: string, changes: readonly CommandPermissionChange[]) {
 	const results: CommandPermissionsResult[] = [];
+	const absent = new Set<Snowflake>();
 	let failed = false;
 	for (const [command, entries] of Map.groupBy(changes, (change) => change.command)) {
 		// If Discord can't be reached, the rest would only fail too, and the user needs to know what was already changed:
@@ -284,7 +282,10 @@ export async function applyCommandPermissions(guild: Guild, token: string, chang
 		}
 
 		try {
-			results.push({ command, status: await runInQueue(`${guild.id}.${command}`, () => applyToCommand(guild, token, command, entries)) });
+			results.push({
+				command,
+				status: await runInQueue(`${guild.id}.${command}`, () => applyToCommand(guild, token, command, entries, absent))
+			});
 		} catch (error) {
 			container.logger.error(`[COMMAND-PERMISSIONS] Failed to change ${command} in ${guild.id}:`, error);
 			results.push({ command, status: 'failed' });
@@ -317,19 +318,20 @@ async function applyToCommand(
 	guild: Guild,
 	token: string,
 	command: Snowflake,
-	changes: readonly CommandPermissionChange[]
+	changes: readonly CommandPermissionChange[],
+	absent: Set<Snowflake>
 ): Promise<CommandPermissionsResult['status']> {
 	// Discord only takes the whole list, so it has to be read right before each write to not undo somebody else's changes:
 	const existing = await guild.commands.permissions.fetch({});
 	const current = existing.get(command) ?? [];
 
-	// Somebody changed the permissions or Skyra's settings after the preview, so what the user agreed to may no longer be right:
+	// Somebody changed the permissions, Skyra's settings, or the roles of the members they're about after the preview, so what
+	// the user agreed to may no longer be right:
+	const application = existing.get(guild.client.application.id) ?? [];
+	const members = await fetchMembers(guild, await readSettings(guild), withoutChannels(application), absent);
 	const settings = await readSettings(guild);
-	const version = getVersion(
-		current,
-		existing.get(guild.client.application.id) ?? [],
-		getSettingsVersion(settings, new SkyraPermissions(guild, settings))
-	);
+	const skyra = new SkyraPermissions(guild, settings);
+	const version = getVersion(current, application, getSettingsVersion(settings, skyra), getMembersVersion(members, existing, skyra));
 	if (changes.some((change) => change.version !== version)) return 'outdated';
 
 	// A channel can have the same ID as everyone's role, see `withoutChannels`:
@@ -349,6 +351,31 @@ async function applyToCommand(
 }
 
 /**
+ * Gets the members that have permission nodes of their own, and the ones who can't use any of Skyra's commands, as allowing
+ * one to a role of theirs would let them in.
+ * @param absent The users who are known to not be in the server, to not ask Discord for them again.
+ */
+async function fetchMembers(
+	guild: Guild,
+	settings: ReadonlyGuildData,
+	application: readonly ApplicationCommandPermissions[],
+	absent = new Set<Snowflake>()
+): Promise<GuildMember[]> {
+	const denied = application.filter((entry) => entry.type === ApplicationCommandPermissionType.User && !entry.permission);
+	const ids = new Set([...settings.permissionsUsers, ...denied].map((entry) => entry.id));
+	const members = await Promise.all(
+		[...ids].map(async (id) => {
+			if (absent.has(id)) return guild.members.cache.get(id);
+
+			const member = await resolveOnErrorCodes(guild.members.fetch(id), RESTJSONErrorCodes.UnknownMember);
+			if (isNullish(member)) absent.add(id);
+			return member;
+		})
+	);
+	return members.filter((member) => !isNullish(member));
+}
+
+/**
  * Leaves out the permissions for channels, which aren't about who can use a command. In servers from before August 2017,
  * the first channel has the same ID as the server, and so as everyone's role.
  */
@@ -357,17 +384,37 @@ function withoutChannels(permissions: readonly ApplicationCommandPermissions[]) 
 }
 
 /**
- * Identifies everything that decides who can use a command: its own permissions in Discord, the ones for all of Skyra, and
- * the settings the proposals are made from, from {@link getSettingsVersion}.
+ * Identifies everything that decides who can use a command: its own permissions in Discord, the ones for all of Skyra, the
+ * settings the proposals are made from, from {@link getSettingsVersion}, and the members they are about, from
+ * {@link getMembersVersion}.
  */
-function getVersion(command: readonly ApplicationCommandPermissions[], application: readonly ApplicationCommandPermissions[], settings: string) {
+function getVersion(
+	command: readonly ApplicationCommandPermissions[],
+	application: readonly ApplicationCommandPermissions[],
+	settings: string,
+	members: string
+) {
 	const serialize = (permissions: readonly ApplicationCommandPermissions[]) =>
 		permissions.map(({ id, type, permission }) => `${type}:${id}:${permission}`).sort();
-	return hash([serialize(command), serialize(application), settings]);
+	return hash([serialize(command), serialize(application), settings, members]);
 }
 
-function getSettingsVersion({ rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers }: ReadonlyGuildData, skyra: SkyraPermissions) {
-	return hash([rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers, skyra.roles]);
+function getSettingsVersion(
+	{ disabledCommands, rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers }: ReadonlyGuildData,
+	skyra: SkyraPermissions
+) {
+	return hash([disabledCommands, rolesAdmin, rolesModerator, permissionsRoles, permissionsUsers, skyra.roles]);
+}
+
+function getMembersVersion(
+	members: readonly GuildMember[],
+	existing: ReadonlyMap<Snowflake, readonly ApplicationCommandPermissions[]>,
+	skyra: SkyraPermissions
+) {
+	// Members get and lose roles all the time, so only the ones that have a say in this count:
+	const roles = new Set([...skyra.roles, ...[...existing.values()].flat().map((entry) => entry.id)]);
+	const getRoles = (member: GuildMember) => [...member.roles.cache.keys()].filter((id) => roles.has(id)).sort();
+	return hash(members.map((member) => [member.id, skyra.isExempt(member), getRoles(member)]).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 function hash(value: unknown) {
@@ -433,8 +480,13 @@ class SkyraPermissions {
 		return null;
 	}
 
+	/** Whether nodes don't apply to a member. */
+	public isExempt(member: GuildMember) {
+		return member.id === member.guild.ownerId || this.#isAdministrator(member);
+	}
+
 	public runUser(member: GuildMember, command: SkyraCommand): Verdict | null {
-		if (member.id === member.guild.ownerId || this.#isAdministrator(member)) return null;
+		if (this.isExempt(member)) return null;
 
 		const node = this.#runNode(member.id, command);
 		return node === null ? null : { permission: node, source: Source.Node };

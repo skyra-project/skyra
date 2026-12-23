@@ -1,7 +1,9 @@
-import type { ErrorEvent, EventHint } from '@sentry/node';
+import type { ErrorEvent, EventHint, Exception } from '@sentry/node';
 import { DiscordAPIError, HTTPError } from 'discord.js';
 
-const UrlRegExp = /\bhttps?:\/\/[^\s'"`<>]+/g;
+/** A URL can have the quotes that may also be around it, so {@link replaceUrls} leaves out the ones at its end. */
+const UrlRegExp = /\bhttps?:\/\/[^\s"<>]+/gi;
+const UrlEndCharacters = "'`.,:;!?()[]{}";
 const DiscordApiUrl = 'https://discord.com/api/';
 const TokenRegExp = /\/(webhooks|interactions)\/(\d+)\/[^\s'"`<>/?]+/g;
 
@@ -48,9 +50,19 @@ function cleanValues(text: string): string {
 }
 
 function cleanLinks(text: string): string {
-	return text
-		.replaceAll(UrlRegExp, (url) => (url.startsWith(DiscordApiUrl) ? url.split('?', 1)[0] : '<url>'))
-		.replaceAll(TokenRegExp, '/$1/$2/<token>');
+	return replaceUrls(text, (url) => (url.startsWith(DiscordApiUrl) ? url.split('?', 1)[0] : '<url>')).replaceAll(TokenRegExp, '/$1/$2/<token>');
+}
+
+function replaceUrls(text: string, replacer: (url: string) => string): string {
+	return text.replaceAll(UrlRegExp, (match) => {
+		let end = match.length;
+		while (UrlEndCharacters.includes(match[end - 1])) end--;
+
+		// Without a quote, the rest is part of the URL or of the sentence, and it has no value in either case:
+		const quote = match.slice(end).search(/['`]/);
+		const length = quote === -1 ? match.length : end + quote;
+		return replacer(match.slice(0, length)) + match.slice(length);
+	});
 }
 
 function cleanMessage(text: string): string {
@@ -109,7 +121,7 @@ function countQuotes(text: string): number {
  * @param text The text to clean.
  */
 export function cleanErrorText(text: string): string {
-	return cleanValues(cutText(text).replaceAll(UrlRegExp, '<url>')).replaceAll(/\d{17,20}/g, '<id>');
+	return cleanValues(replaceUrls(cutText(text), () => '<url>')).replaceAll(/\d{17,20}/g, '<id>');
 }
 
 /**
@@ -165,7 +177,7 @@ function isObject(value: unknown): value is object {
 }
 
 /**
- * Leaves only the error, its stack trace and its tags in a report, without anything that could identify somebody.
+ * Makes a report with only the error, its stack trace and its tags, without anything that could identify somebody.
  * @param event The report about to be sent to Sentry.
  * @param hint Holds what was thrown, which can be something other than an error.
  * @returns The clean report, or `null` to not send it. This must never throw, as Sentry would then report that error
@@ -173,30 +185,59 @@ function isObject(value: unknown): value is object {
  */
 export function cleanErrorReport(event: ErrorEvent, hint?: EventHint): ErrorEvent | null {
 	try {
-		delete event.breadcrumbs;
-		delete event.extra;
-		delete event.request;
-		delete event.server_name;
-		delete event.transaction;
-		delete event.user;
-
 		// Sentry writes the contents of an array and the property names of other objects:
 		const thrown = hint?.originalException;
 		const thrownText = isObject(thrown) && !(thrown instanceof Error) ? getLogText(thrown) : null;
 
-		if (event.message) event.message = cleanErrorText(event.message);
-		for (const exception of event.exception?.values ?? []) {
-			// Some errors have an object as their message:
-			if (exception.value) exception.value = thrownText ?? (typeof exception.value === 'string' ? cleanErrorText(exception.value) : '<value>');
-			if (exception.stacktrace?.frames) {
-				exception.stacktrace.frames = exception.stacktrace.frames.filter(
-					(frame) => frame.lineno && FileNameRegExp.test(frame.filename ?? '')
-				);
-			}
-		}
-
-		return event;
+		return {
+			type: event.type,
+			event_id: event.event_id,
+			timestamp: event.timestamp,
+			platform: event.platform,
+			level: event.level,
+			release: event.release,
+			dist: event.dist,
+			environment: event.environment,
+			sdk: event.sdk,
+			modules: event.modules,
+			debug_meta: event.debug_meta,
+			// Only Sentry's client reads this one, and removes it before sending the report:
+			sdkProcessingMetadata: event.sdkProcessingMetadata,
+			contexts: cleanContexts(event.contexts),
+			tags: event.tags,
+			message: event.message && cleanErrorText(event.message),
+			exception: event.exception && { values: event.exception.values?.map((exception) => cleanException(exception, thrownText)) }
+		};
 	} catch {
 		return null;
 	}
+}
+
+function cleanContexts(contexts: ErrorEvent['contexts']): ErrorEvent['contexts'] {
+	return {
+		trace: contexts?.trace && {
+			trace_id: contexts.trace.trace_id,
+			span_id: contexts.trace.span_id,
+			parent_span_id: contexts.trace.parent_span_id
+		},
+		runtime: contexts?.runtime && { name: contexts.runtime.name, version: contexts.runtime.version }
+	};
+}
+
+function cleanException({ type, value, mechanism, stacktrace }: Exception, thrownText: string | null): Exception {
+	return {
+		type,
+		// Some errors have an object as their message:
+		value: value && (thrownText ?? (typeof value === 'string' ? cleanErrorText(value) : '<value>')),
+		mechanism: mechanism && {
+			type: mechanism.type,
+			handled: mechanism.handled,
+			exception_id: mechanism.exception_id,
+			parent_id: mechanism.parent_id,
+			is_exception_group: mechanism.is_exception_group
+		},
+		stacktrace: stacktrace && {
+			frames: stacktrace.frames?.filter((frame) => frame.lineno && FileNameRegExp.test(frame.filename ?? '')).map(({ vars, ...frame }) => frame)
+		}
+	};
 }

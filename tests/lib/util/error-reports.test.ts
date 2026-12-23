@@ -33,6 +33,7 @@ describe('error-reports', () => {
 				"Failed to request 'https://discord.com/api/webhooks/266624760782258186/token?wait=true' with code 404.",
 				"Failed to request '<url>' with code 404."
 			],
+			["Failed to request 'https://cdn.example/O'Brien.png?signature=secret'.", "Failed to request '<url>'."],
 			['Key (case_id, guild_id)=(1, 266624760782258186) already exists.', 'Key (case_id, guild_id)=(<value>) already exists.'],
 			[
 				'ConnectorError(ConnectorError { user_facing_error: None, kind: QueryError(PostgresError { code: "22P02", message: "invalid value: \\"typed\\"", severity: "ERROR", detail: None })',
@@ -164,6 +165,12 @@ describe('error-reports', () => {
 			request: { url: 'https://api.skyra.pw' },
 			extra: { thrown: 'text' },
 			breadcrumbs: [{ message: 'text' }],
+			fingerprint: ['266624760782258186'],
+			contexts: {
+				guild: { id: '266624760782258186' },
+				trace: { trace_id: 'a', span_id: 'b', data: { name: 'typed' } },
+				runtime: { name: 'node', version: 'v22.0.0' }
+			},
 			exception: {
 				values: [
 					{
@@ -186,6 +193,7 @@ describe('error-reports', () => {
 		expect(report).toEqual({
 			type: undefined,
 			tags: { command: 'ban' },
+			contexts: { trace: { trace_id: 'a', span_id: 'b' }, runtime: { name: 'node', version: 'v22.0.0' } },
 			exception: {
 				values: [
 					{

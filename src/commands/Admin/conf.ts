@@ -5,6 +5,7 @@ import {
 	readSettings,
 	remove,
 	reset,
+	SchemaGroup,
 	SchemaKey,
 	set,
 	writeSettingsTransaction,
@@ -56,6 +57,27 @@ const AssignableRoleKeys = new Set<GuildDataKey>([
 	'rolesRestrictedReaction',
 	'rolesRestrictedVoice'
 ]);
+
+/** The settings that the dashboard doesn't have either. They have their own commands, or no longer do anything. */
+const UnavailableKeys = new Set<GuildDataKey>([
+	'commandAutoDelete',
+	'disabledCommandsChannels',
+	'disableNaturalPrefix',
+	'permissionsRoles',
+	'permissionsUsers',
+	'prefix',
+	'reactionRoles',
+	'rolesUniqueRoleSets',
+	'selfmodAttachmentsHardAction',
+	'selfmodAttachmentsHardActionDuration',
+	'selfmodAttachmentsSoftAction',
+	'selfmodAttachmentsThresholdDuration',
+	'selfmodAttachmentsThresholdMaximum',
+	'stickyRoles'
+]);
+
+/** The settings that no longer do anything. */
+const PrefixKeys = new Set<GuildDataKey>(['disableNaturalPrefix', 'prefix']);
 
 /** The settings that decide who can configure Skyra. */
 const AccessRoleKeys = new Set<GuildDataKey>(['rolesAdmin', 'rolesModerator']);
@@ -226,7 +248,7 @@ export class UserCommand extends SkyraSubcommand {
 
 	async #show(guild: Guild, t: TFunction, key: string, viewer?: GuildMember) {
 		const schemaValue = getConfigurableGroups().getPathString(key.toLowerCase());
-		if (schemaValue === null) this.error(Root.ConfGetNoExt, { key });
+		if (schemaValue === null || (isSchemaKey(schemaValue) && PrefixKeys.has(schemaValue.property))) this.error(Root.ConfGetNoExt, { key });
 
 		const settings = await readSettings(guild);
 		const output = schemaValue.display(settings, t, viewer);
@@ -326,11 +348,14 @@ export class UserCommand extends SkyraSubcommand {
 		return isValidCustomEmoji(response) || isValidSerializedTwemoji(response) || isValidTwemoji(response) ? response : inlineCode(response);
 	}
 
+	#assertKey(value: SchemaGroup | SchemaKey | null, key: string): asserts value is SchemaGroup | SchemaKey {
+		if (value === null || (isSchemaKey(value) && UnavailableKeys.has(value.property))) this.error(Root.ConfGetNoExt, { key });
+		if (value.dashboardOnly) this.error(LanguageKeys.Settings.DashboardOnlyKey);
+	}
+
 	#resolveKey(key: string) {
 		const value = getConfigurableGroups().getPathString(key.toLowerCase());
-		if (isNullish(value) || value.dashboardOnly) {
-			this.error(Root.ConfGetNoExt, { key });
-		}
+		this.#assertKey(value, key);
 
 		if (isSchemaKey(value)) {
 			return [value.name, value as SchemaKey] as const;

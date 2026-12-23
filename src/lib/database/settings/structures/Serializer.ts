@@ -3,6 +3,7 @@ import type { ReadonlyGuildData } from '#lib/database/settings/types';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { translate } from '#lib/i18n/translate';
 import type { SkyraArgs } from '#lib/structures';
+import { getDisplayPrefix } from '#utils/slash-commands';
 import { AliasPiece, ArgumentError, UserError } from '@sapphire/framework';
 import type { TFunction } from '@sapphire/plugin-i18next';
 import { Result } from '@sapphire/result';
@@ -80,7 +81,10 @@ export abstract class Serializer<T> extends AliasPiece {
 	protected errorFromArgument<E>(args: Serializer.Args, error: UserError | ArgumentError<E>): SerializerResult<T> {
 		const argument = error instanceof ArgumentError ? error.argument.name : 'Unknown';
 		const identifier = translate(error.identifier);
-		return this.error(args.t(identifier, { ...error, ...(error.context as object), argument }));
+		// Slash commands use `/`, message commands use a mention, which code blocks show as an ID:
+		const commandPrefix = args.commandContext.commandPrefix === '/' ? '/' : getDisplayPrefix();
+		const commandContext = { ...args.commandContext, commandPrefix };
+		return this.error(args.t(identifier, { ...error, ...(error.context as object), argument, commandContext }));
 	}
 
 	/**

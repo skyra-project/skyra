@@ -20,7 +20,6 @@ const MAXIMUM_DURATION = hours(6);
 	description: LanguageKeys.Commands.Moderation.SlowmodeDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.SlowmodeExtended,
 	permissionLevel: PermissionLevels.Moderator,
-	requiredClientPermissions: [PermissionFlagsBits.ManageChannels],
 	runIn: [CommandOptionsRunTypeEnum.GuildText]
 })
 export class UserCommand extends SkyraCommand {
@@ -42,6 +41,8 @@ export class UserCommand extends SkyraCommand {
 		const cooldown = this.#roundCooldown(duration);
 
 		const channel = message.channel as TextChannel;
+		if (!channel.manageable) this.error(Root.SlowmodeNotManageable, { channel: channelMention(channel.id) });
+
 		await channel.setRateLimitPerUser(seconds.fromMilliseconds(cooldown));
 
 		const content =
@@ -66,11 +67,14 @@ export class UserCommand extends SkyraCommand {
 		if (!channel.manageable) throw t(Root.SlowmodeNotManageable, { channel: channelMention(channel.id) });
 
 		const cooldown = this.#resolveCooldown(t, interaction.options.getString('duration', true));
+
+		// Discord can make the request wait for longer than the interaction lasts:
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 		await channel.setRateLimitPerUser(seconds.fromMilliseconds(cooldown), t(Root.SlowmodeAuditLog, { user: getTag(interaction.user) }));
 
 		const context = { channel: channelMention(channel.id), cooldown };
 		const content = cooldown === 0 ? t(Root.SlowmodeChannelReset, context) : t(Root.SlowmodeChannelSet, context);
-		return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+		return interaction.editReply({ content });
 	}
 
 	#resolveCooldown(t: TFunction, parameter: string) {

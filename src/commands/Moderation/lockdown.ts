@@ -356,11 +356,12 @@ export class UserCommand extends SkyraCommand {
 			return t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context);
 		}
 
-		const { unlocked, failed } = await endChannelLockdown(channel, role, me, own.data, reason);
+		const { unlocked, failed, opened } = await endChannelLockdown(channel, role, me, own.data, reason);
 		await deleteLockdown(own);
 
 		const lines = [t(unlocked ? Root.ChannelUnlocked : Root.ChannelNotLocked, context)];
 		if (failed.length > 0) lines.push(t(Root.CategoryFailed, { channels: failed.map((channel) => channelMention(channel.id)) }));
+		if (opened.length > 0) lines.push(t(Root.CategoryOpened, { channels: opened.map((channel) => channelMention(channel.id)) }));
 		return lines.join('\n');
 	}
 

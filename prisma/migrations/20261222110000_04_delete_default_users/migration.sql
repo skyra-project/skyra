@@ -12,8 +12,8 @@ DECLARE
 	deleted bigint;
 	remaining bigint;
 BEGIN
-	LOCK TABLE public."user" IN SHARE ROW EXCLUSIVE MODE;
-	SELECT count(*) FILTER (WHERE NOT moderation_dm), count(*) FILTER (WHERE moderation_dm) INTO needed, unneeded FROM public."user";
+	LOCK TABLE "user" IN SHARE ROW EXCLUSIVE MODE;
+	SELECT count(*) FILTER (WHERE NOT moderation_dm), count(*) FILTER (WHERE moderation_dm) INTO needed, unneeded FROM "user";
 	RAISE NOTICE 'Users: % to keep, % to delete', needed, unneeded;
 
 	-- A database without them needs no setting. The margin allows for changes since they were counted.
@@ -21,9 +21,9 @@ BEGIN
 		RAISE EXCEPTION 'Found % default users to delete, but skyra.expected_default_users is %', unneeded, coalesce(expected::text, 'not set');
 	END IF;
 
-	DELETE FROM public."user" WHERE moderation_dm;
+	DELETE FROM "user" WHERE moderation_dm;
 	GET DIAGNOSTICS deleted = ROW_COUNT;
-	SELECT count(*) INTO remaining FROM public."user" WHERE NOT moderation_dm;
+	SELECT count(*) INTO remaining FROM "user" WHERE NOT moderation_dm;
 
 	IF deleted <> unneeded OR remaining <> needed THEN
 		RAISE EXCEPTION 'Expected to delete % and keep %, but deleted % and kept %', unneeded, needed, deleted, remaining;

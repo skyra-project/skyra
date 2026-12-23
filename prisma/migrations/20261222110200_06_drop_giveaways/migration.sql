@@ -12,13 +12,13 @@ DECLARE
 	expected bigint := nullif(current_setting('skyra.expected_giveaways', true), '')::bigint;
 	unneeded bigint;
 BEGIN
-	IF to_regclass('public.giveaway') IS NULL THEN
+	IF to_regclass('giveaway') IS NULL THEN
 		RAISE NOTICE 'There is no giveaways table';
 		RETURN;
 	END IF;
 
-	LOCK TABLE public.giveaway IN ACCESS EXCLUSIVE MODE;
-	SELECT count(*) INTO unneeded FROM public.giveaway;
+	LOCK TABLE giveaway IN ACCESS EXCLUSIVE MODE;
+	SELECT count(*) INTO unneeded FROM giveaway;
 	RAISE NOTICE 'Giveaways: % to delete', unneeded;
 
 	-- A database without them needs no setting. The margin allows for changes since they were counted.
@@ -27,5 +27,5 @@ BEGIN
 	END IF;
 
 	-- Fails instead of deleting anything else if something depends on the table:
-	DROP TABLE public.giveaway RESTRICT;
+	DROP TABLE giveaway RESTRICT;
 END $$;

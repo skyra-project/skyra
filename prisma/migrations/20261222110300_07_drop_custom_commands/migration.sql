@@ -16,14 +16,14 @@ DECLARE
 	remaining bigint;
 BEGIN
 	IF NOT EXISTS (
-		SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'guilds' AND column_name = 'custom-commands'
+		SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'guilds' AND column_name = 'custom-commands'
 	) THEN
 		RAISE NOTICE 'There is no custom commands column';
 		RETURN;
 	END IF;
 
-	LOCK TABLE public.guilds IN ACCESS EXCLUSIVE MODE;
-	SELECT count(*), count(*) FILTER (WHERE "custom-commands" <> '[]') INTO guilds, unneeded FROM public.guilds;
+	LOCK TABLE guilds IN ACCESS EXCLUSIVE MODE;
+	SELECT count(*), count(*) FILTER (WHERE "custom-commands" <> '[]') INTO guilds, unneeded FROM guilds;
 	RAISE NOTICE 'Servers: % to keep, % of them with custom commands to delete', guilds, unneeded;
 
 	-- A database without them needs no setting. The margin allows for changes since they were counted.
@@ -31,8 +31,8 @@ BEGIN
 		RAISE EXCEPTION 'Found % servers with custom commands to delete, but skyra.expected_custom_commands is %', unneeded, coalesce(expected::text, 'not set');
 	END IF;
 
-	ALTER TABLE public.guilds DROP COLUMN "custom-commands" RESTRICT;
-	SELECT count(*) INTO remaining FROM public.guilds;
+	ALTER TABLE guilds DROP COLUMN "custom-commands" RESTRICT;
+	SELECT count(*) INTO remaining FROM guilds;
 
 	IF remaining <> guilds THEN
 		RAISE EXCEPTION 'Expected to keep % servers, but kept %', guilds, remaining;

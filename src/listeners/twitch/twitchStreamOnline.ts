@@ -1,8 +1,7 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { Events } from '#lib/types';
 import { escapeMarkdown } from '#utils/External/escapeMarkdown';
-import { floatPromise } from '#utils/common';
-import { streamNotificationDrip } from '#utils/twitch';
+import { sendStreamNotification } from '#utils/twitch';
 import { extractDetailedMentions } from '#utils/util';
 import { EmbedBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -42,12 +41,6 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 
 				// Iterate over all the guilds that are subscribed to this streamer and subscription type
 				for (const guildSubscription of twitchSubscription.guildSubscription) {
-					if (
-						streamNotificationDrip(`${twitchSubscription.streamerId}-${guildSubscription.channelId}-${TwitchEventSubTypes.StreamOnline}`)
-					) {
-						continue;
-					}
-
 					// Retrieve the guild, if not found, skip to the next loop cycle.
 					const guild = this.container.client.guilds.cache.get(guildSubscription.guildId);
 					if (typeof guild === 'undefined') continue;
@@ -63,16 +56,15 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 
 					// Construct a message embed and send it.
 					const detailedMentions = extractDetailedMentions(guildSubscription.message);
-					floatPromise(
-						channel.send({
-							content: guildSubscription.message || undefined,
-							embeds: [this.buildEmbed(this.transformTextToObject(data, streamData), t)],
-							allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
-						})
-					);
+					void sendStreamNotification(twitchSubscription.streamerId, channel, TwitchEventSubTypes.StreamOnline, {
+						content: guildSubscription.message || undefined,
+						embeds: [this.buildEmbed(this.transformTextToObject(data, streamData), t)],
+						allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
+					});
 				}
-			} catch {
-				// noop, this try/catch is only here so we don't get a runtime error.
+			} catch (error) {
+				// Only log the type, as the rest of the error can have the request or the stream's details.
+				this.container.logger.error(`[TWITCH] Failed to announce a stream: ${(error as Error).constructor.name}`);
 			}
 		}
 	}
@@ -83,7 +75,7 @@ export class UserListener extends Listener<Events.TwitchStreamOnline> {
 			gameName: streamData?.game_name,
 			language: streamData?.language,
 			startedAt: new Date(notification.started_at),
-			title: this.escapeText(streamData?.title),
+			title: this.escapeText(streamData?.title) || this.escapeText(notification.broadcaster_user_name),
 			userName: notification.broadcaster_user_name,
 			viewerCount: streamData?.viewer_count,
 			embedImageUrl: streamData?.thumbnail_url.replace(this.kTwitchImageReplacerRegex, '128')

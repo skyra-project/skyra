@@ -144,8 +144,23 @@ struct Saved {
 struct Undone {
 	/// Whether anything was still locked.
 	was_locked: bool,
-	/// The channels of a category that Discord did not let Skyra unlock.
-	failed: Vec<ChannelId>,
+	channels: Failures,
+}
+
+/// The channels of a category that are not as they should be once it is
+/// unlocked, because of Discord.
+#[derive(Default)]
+pub struct Failures {
+	/// They are still locked.
+	pub locked: Vec<ChannelId>,
+	/// They had a lockdown of their own, but they are open.
+	pub opened: Vec<ChannelId>,
+}
+
+impl Failures {
+	fn is_empty(&self) -> bool {
+		self.locked.is_empty() && self.opened.is_empty()
+	}
 }
 
 /// A channel that needs more than unlocking its category.
@@ -189,8 +204,7 @@ impl Bot {
 		Ok(Done { ends_at, kept, is_category })
 	}
 
-	/// Returns the channels of a category that Discord did not let her unlock.
-	pub async fn unlock(&self, place: Place, order: Order<'_>, unknown: Unknown) -> Result<Vec<ChannelId>> {
+	pub async fn unlock(&self, place: Place, order: Order<'_>, unknown: Unknown) -> Result<Failures> {
 		let _lock = self.lockdowns.lock(place.guild).await;
 		let target = self.target(place).await?;
 		let mut saved = self.saved(place).await?;
@@ -238,7 +252,11 @@ impl Bot {
 		for row in saved.rows {
 			self.database.delete_task(row).await?;
 		}
-		if undone.was_locked || !undone.failed.is_empty() { Ok(undone.failed) } else { Err(LockdownError::NotLocked) }
+		if undone.was_locked || !undone.channels.is_empty() {
+			Ok(undone.channels)
+		} else {
+			Err(LockdownError::NotLocked)
+		}
 	}
 
 	/// Unlocks a channel that the lockdown of its category locked, while the
@@ -251,8 +269,9 @@ impl Bot {
 		index: usize,
 		others: &mut [SavedLockdown],
 		order: Order<'_>,
-	) -> Result<Vec<ChannelId>> {
+	) -> Result<Failures> {
 		self.credit(place, order.by);
+		self.record_inherited(channel, category, others).await?;
 		let locked = others[index].lockdown.locked;
 		let was_locked = self.undo_channel(place.guild, channel, category, locked, others, order.reason).await?;
 		// What it denies from now on is not part of the lockdown.
@@ -263,7 +282,25 @@ impl Bot {
 			synced.retain(|id| *id != channel.id);
 			self.database.update_lockdown(*id, lockdown).await?;
 		}
-		if was_locked { Ok(Vec::new()) } else { Err(LockdownError::NotLocked) }
+		if was_locked { Ok(Failures::default()) } else { Err(LockdownError::NotLocked) }
+	}
+
+	/// Saves that the lockdowns of a channel's category lock the channel too,
+	/// before a change to the channel ends the sync.
+	async fn record_inherited(
+		&self,
+		channel: &Channel,
+		category: Option<&Channel>,
+		others: &mut [SavedLockdown],
+	) -> Result<(), aether_db::Error> {
+		for SavedLockdown { id, lockdown, .. } in others {
+			let is_saved = lockdown.synced_channel_ids.as_ref().is_some_and(|synced| synced.contains(&channel.id));
+			if !is_saved && is_inherited(channel, category, lockdown) {
+				lockdown.synced_channel_ids.get_or_insert_default().push(channel.id);
+				self.database.update_lockdown(*id, lockdown).await?;
+			}
+		}
+		Ok(())
 	}
 
 	/// The lockdown of a category that locked this channel too, by its place in
@@ -319,13 +356,22 @@ impl Bot {
 			return self.database.delete_task(due.id).await;
 		};
 		let undone = async {
-			let target = self.target(place).await?;
-			self.undo(guild, &target, &current.lockdown, &mut saved.others, reason).await
+			match self.target(place).await {
+				Ok(target) => self.undo(guild, &target, &current.lockdown, &mut saved.others, reason).await,
+				// Discord keeps the channels of a deleted category, and what it denied them.
+				Err(LockdownError::Gone) if current.lockdown.synced_channel_ids.is_some() => {
+					self.undo_category(guild, None, &current.lockdown, &mut saved.others, reason).await
+				}
+				Err(error) => Err(error),
+			}
 		};
 		match undone.await {
-			Ok(Undone { failed, .. }) => {
-				if !failed.is_empty() {
-					tracing::warn!(%guild, channels = ?failed, "could not unlock some channels of a category");
+			Ok(Undone { channels: Failures { locked, opened }, .. }) => {
+				if !locked.is_empty() {
+					tracing::warn!(%guild, channels = ?locked, "could not unlock some channels of a category");
+				}
+				if !opened.is_empty() {
+					tracing::warn!(%guild, channels = ?opened, "could not leave some channels of a category locked");
 				}
 				self.database.delete_task(due.id).await
 			}
@@ -550,6 +596,18 @@ impl Bot {
 			};
 		}
 
+		if let Some(parent) = channel.parent_id
+			&& saved.others.iter().any(
+				|other| matches!(other.lockdown.locked, Locked::Channel { channel_id, .. } if channel_id == parent),
+			) {
+			let category = match self.channel(parent).await {
+				Ok(category) => Some(category),
+				Err(LockdownError::Gone | LockdownError::Forbidden) => None,
+				Err(error) => return Err(error),
+			};
+			self.record_inherited(channel, category.as_ref(), &mut saved.others.clone()).await?;
+		}
+
 		self.credit(place, order.by);
 		let apply = async {
 			if grants {
@@ -674,27 +732,28 @@ impl Bot {
 			}
 			(Target::Channel(channel), locked @ Locked::Channel { .. }) => {
 				if channel.kind == ChannelType::GuildCategory {
-					return self.undo_category(guild, channel, lockdown, others, reason).await;
+					return self.undo_category(guild, Some(channel), lockdown, others, reason).await;
 				}
 				self.undo_channel(guild, channel, None, locked, others, reason).await?
 			}
 			_ => false,
 		};
-		Ok(Undone { was_locked, failed: Vec::new() })
+		Ok(Undone { was_locked, ..Undone::default() })
 	}
 
 	/// Discord also unlocks the channels that are synced with the category. That
 	/// leaves out those that no longer are, and includes those with a lockdown of
-	/// their own, which have to stay locked.
+	/// their own, which have to stay locked. `category` is `None` if it was
+	/// deleted.
 	async fn undo_category(
 		&self,
 		guild: GuildId,
-		category: &Channel,
+		category: Option<&Channel>,
 		lockdown: &Lockdown,
 		others: &mut [SavedLockdown],
 		reason: &str,
 	) -> Result<Undone> {
-		let Locked::Channel { role_id: role, .. } = lockdown.locked else { return Ok(Undone::default()) };
+		let Locked::Channel { channel_id, role_id: role, .. } = lockdown.locked else { return Ok(Undone::default()) };
 		let has_role = self.has_role(guild, role);
 		// Once the category is unlocked, nothing tells which ones were synced.
 		let channels = self.http.guild_channels(guild).await?.model().await?;
@@ -704,7 +763,7 @@ impl Bot {
 			let is_synced = parent.is_some_and(|parent| is_synced(channel, parent));
 			let stays_locked = has_role
 				&& is_synced
-				&& channel.parent_id == Some(category.id)
+				&& channel.parent_id == Some(channel_id)
 				&& lockdown_of(others, channel.id, role).is_some();
 			(stays_locked || is_inherited && !is_synced).then(|| Child {
 				channel: channel.clone(),
@@ -714,36 +773,70 @@ impl Bot {
 		});
 		let children = children.collect::<Vec<_>>();
 
-		let was_locked = self.undo_channel(guild, category, None, lockdown.locked, others, reason).await?;
-		let mut undone = Undone { was_locked, failed: Vec::new() };
+		let mut undone = Undone::default();
+		if let Some(category) = category {
+			match self.undo_channel(guild, category, None, lockdown.locked, others, reason).await {
+				Ok(was_locked) => undone.was_locked = was_locked,
+				// It was deleted meanwhile, which leaves its channels.
+				Err(LockdownError::Gone) => {}
+				Err(error) => return Err(error),
+			}
+		}
 		for child in children {
 			let own = lockdown_of(others, child.channel.id, role).filter(|_| has_role);
 			let result = match own {
 				Some(own) => {
 					self.undo_locked_child(guild, &child, category, lockdown.locked, own, others, reason).await
 				}
-				None => self.undo_channel(guild, &child.channel, Some(category), lockdown.locked, others, reason).await,
+				None => self.undo_channel(guild, &child.channel, category, lockdown.locked, others, reason).await,
 			};
 			match result {
 				Ok(was_locked) => undone.was_locked |= was_locked,
 				Err(LockdownError::Gone) => {}
 				Err(error @ (LockdownError::Forbidden | LockdownError::Discord(_))) if !error.is_unclear() => {
 					tracing::debug!(%guild, channel = %child.channel.id, %error, "could not unlock a channel of a category");
-					// Discord unlocked the others with the category, so only locking them
-					// again failed.
-					if !child.is_synced {
-						undone.failed.push(child.channel.id);
+					match own.filter(|_| child.is_synced) {
+						// Discord unlocked it with the category, so only locking it again
+						// failed.
+						Some(own) => {
+							self.drop_lockdown(guild, child.channel.id, own, others, reason).await?;
+							undone.channels.opened.push(child.channel.id);
+						}
+						None => undone.channels.locked.push(child.channel.id),
 					}
 				}
 				Err(error) => return Err(error),
 			}
 		}
 		if has_role {
-			for channel in &undone.failed {
+			for channel in &undone.channels.locked {
 				self.keep_locked(*channel, lockdown, others).await?;
 			}
 		}
 		Ok(undone)
+	}
+
+	/// Deletes the lockdown of a channel that is open, which is `others[own]`.
+	async fn drop_lockdown(
+		&self,
+		guild: GuildId,
+		channel: ChannelId,
+		own: usize,
+		others: &mut [SavedLockdown],
+		reason: &str,
+	) -> Result<(), aether_db::Error> {
+		let SavedLockdown { id, lockdown: Lockdown { locked, .. }, .. } = others[own];
+		// Skyra may still have the access she gave herself for it.
+		let undone = async {
+			let channel = self.channel(channel).await?;
+			self.undo_channel(guild, &channel, None, locked, others, reason).await
+		};
+		match undone.await {
+			Err(LockdownError::Database(error)) => return Err(error),
+			Err(error) => tracing::warn!(%guild, %channel, %error, "could not take back the access to a channel"),
+			Ok(_) => {}
+		}
+		self.database.delete_task(id).await
 	}
 
 	/// Leaves what is left of a category's lockdown to one of the channel, for a
@@ -796,7 +889,7 @@ impl Bot {
 		&self,
 		guild: GuildId,
 		child: &Child,
-		category: &Channel,
+		category: Option<&Channel>,
 		locked: Locked,
 		own: usize,
 		others: &mut [SavedLockdown],
@@ -841,7 +934,7 @@ impl Bot {
 				permissions_original_deny: original_deny,
 				granted_access,
 			};
-			return self.undo_channel(guild, &child.channel, Some(category), locked, others, reason).await;
+			return self.undo_channel(guild, &child.channel, category, locked, others, reason).await;
 		}
 
 		let channel = self.channel(child.channel.id).await?;
@@ -1023,13 +1116,10 @@ fn is_inherited(channel: &Channel, category: Option<&Channel>, lockdown: &Lockdo
 	if lockdown.synced_channel_ids.as_ref().is_some_and(|synced| synced.contains(&channel.id)) {
 		return true;
 	}
-	// It may have been created or synced after the category was locked.
-	let Locked::Channel { channel_id, role_id, .. } = lockdown.locked else { return false };
-	let has_overwrite = overwrites(channel).iter().any(|entry| entry.id == role_id.cast());
-	has_overwrite
-		&& category.is_some_and(|category| {
-			category.id == channel_id && overwrite(channel, role_id.cast()) == overwrite(category, role_id.cast())
-		})
+	// It may have been created or synced after the category was locked. Having
+	// the same permissions for the role is not enough, as it may be on purpose.
+	let Locked::Channel { channel_id, .. } = lockdown.locked else { return false };
+	category.is_some_and(|category| category.id == channel_id && is_synced(channel, category))
 }
 
 fn is_voice(channel: &Channel) -> bool {

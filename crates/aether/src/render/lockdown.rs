@@ -15,7 +15,7 @@ use super::{
 	permissions::names,
 	text,
 };
-use crate::lockdown::{Done, LockdownError, Place};
+use crate::lockdown::{Done, Failures, LockdownError, Place};
 
 /// The reason in the audit log when the time is over.
 pub const ENDED: &str = "The lockdown has ended";
@@ -52,18 +52,26 @@ pub fn locked(place: Place, done: Done) -> String {
 	lines.join("\n")
 }
 
-/// `failed` are the channels of a category that Discord did not let her unlock.
-pub fn unlocked(place: Place, failed: &[Id<ChannelMarker>]) -> String {
-	let unlocked = format!("{TICK} Unlocked {} for {}.", what(place), role(place));
-	if failed.is_empty() {
-		return unlocked;
+pub fn unlocked(place: Place, failures: &Failures) -> String {
+	let list = |channels: &[Id<ChannelMarker>]| {
+		let more = if channels.len() > MOST_CHANNELS { ", …" } else { "" };
+		let channels = channels.iter().take(MOST_CHANNELS).map(|channel| format!("<#{channel}>"));
+		channels.collect::<Vec<_>>().join(", ") + more
+	};
+	let mut text = format!("{TICK} Unlocked {} for {}.", what(place), role(place));
+	if !failures.locked.is_empty() {
+		text += &format!(
+			"\n{CROSS} Discord didn't let me unlock these channels, so they're still locked: {}\n-# Check my permissions there, then unlock each of them.",
+			list(&failures.locked)
+		);
 	}
-	let channels =
-		failed.iter().take(MOST_CHANNELS).map(|channel| format!("<#{channel}>")).collect::<Vec<_>>().join(", ");
-	let more = if failed.len() > MOST_CHANNELS { ", …" } else { "" };
-	format!(
-		"{unlocked}\n{CROSS} Discord didn't let me unlock these channels, so they're still locked: {channels}{more}\n-# Check my permissions there, then unlock each of them."
-	)
+	if !failures.opened.is_empty() {
+		text += &format!(
+			"\n{CROSS} These channels had their own lockdown, but Discord didn't let me lock them again, so they're open: {}\n-# Check my permissions there, then lock each of them.",
+			list(&failures.opened)
+		);
+	}
+	text
 }
 
 pub fn role_not_below_yours() -> String {

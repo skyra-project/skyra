@@ -93,14 +93,38 @@ impl Bot {
 			// The event may be older than another reaction's change.
 			let member = self.http.guild_member(guild, user).await?.model().await?;
 			others.retain(|other| member.roles.contains(other));
-			// They would have two of them.
-			if others.iter().any(|other| self.check_role(guild, *other).is_err()) {
-				return Err(ModerationError::Forbidden);
-			}
 		}
-		self.set_role(guild, user, role, true, render::REACTION).await?;
+		let others = others.into_iter().collect::<Vec<_>>();
+		self.swap_roles(guild, user, role, &others, render::REACTION).await.map_err(|(_, error)| match error {
+			ModerationError::RoleAbove | ModerationError::RoleManaged => ModerationError::Forbidden,
+			error => error,
+		})
+	}
+
+	/// Gives a role and takes the ones that nobody can have together with it, or
+	/// leaves the member as they were and returns the role that failed. Needs the
+	/// turn of the user.
+	pub async fn swap_roles(
+		&self,
+		guild: GuildId,
+		user: UserId,
+		role: RoleId,
+		others: &[RoleId],
+		reason: &str,
+	) -> Result<(), (RoleId, ModerationError)> {
 		for other in others {
-			self.set_role(guild, user, other, false, render::REACTION).await?;
+			self.check_role(guild, *other).map_err(|error| (*other, error))?;
+		}
+		self.set_role(guild, user, role, true, reason).await.map_err(|error| (role, error))?;
+		for (index, other) in others.iter().enumerate() {
+			let Err(error) = self.set_role(guild, user, *other, false, reason).await else { continue };
+			let given_back = others[..index].iter().map(|taken| (*taken, true));
+			for (role, give) in given_back.chain([(role, false)]) {
+				if let Err(error) = self.set_role(guild, user, role, give, reason).await {
+					tracing::warn!(%guild, %error, "could not undo a change of roles");
+				}
+			}
+			return Err((*other, error));
 		}
 		Ok(())
 	}
@@ -149,6 +173,9 @@ pub enum SetupError {
 	/// Nobody knows which of the actions gave it to the members who have it.
 	#[error("the current role belongs to another action too")]
 	Shared,
+	/// A member with either of the actions would get both.
+	#[error("the role belongs to another action")]
+	InUse(RoleId),
 	#[error("the guild cannot have more roles")]
 	TooManyRoles,
 	#[error(transparent)]
@@ -303,11 +330,20 @@ impl Bot {
 
 /// Nobody can tell which restriction a member has if they share the role.
 fn check_not_shared(settings: &GuildSettings, restriction: Restriction, role: RoleId) -> Result<(), SetupError> {
-	let Some(current) = restriction.role(settings).filter(|current| *current != role) else { return Ok(()) };
-	let mut others = Restriction::ALL.into_iter().filter(|other| *other != restriction);
-	let is_shared = settings.roles_muted == Some(current) || others.any(|other| other.role(settings) == Some(current));
+	let is_shared = |role| {
+		let mut others = Restriction::ALL.into_iter().filter(|other| *other != restriction);
+		settings.roles_muted == Some(role) || others.any(|other| other.role(settings) == Some(role))
+	};
+	let current = restriction.role(settings);
+	if current == Some(role) {
+		return Ok(());
+	}
+	if is_shared(role) {
+		return Err(SetupError::InUse(role));
+	}
+	let Some(current) = current else { return Ok(()) };
 	let is_used = settings.sticky_roles.iter().any(|sticky| sticky.roles.contains(&current));
-	if is_shared && is_used { Err(SetupError::Shared) } else { Ok(()) }
+	if is_shared(current) && is_used { Err(SetupError::Shared) } else { Ok(()) }
 }
 
 /// What the role needs in each channel that does not have it yet, or `None`

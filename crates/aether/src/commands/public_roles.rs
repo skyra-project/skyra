@@ -59,32 +59,33 @@ async fn toggle(invocation: &Invocation, role: Id<RoleMarker>) -> Result<String>
 	if !bot.has_permission(guild, Permissions::MANAGE_ROLES) {
 		return Err(Failure::Told(render::skyra_needs_manage_roles()));
 	}
-	let refused = |error| match error {
+	let refused = |role, error| match error {
 		ModerationError::RoleAbove => Failure::Told(render::refused(role, RoleRefusal::AboveSkyra)),
 		ModerationError::RoleManaged => Failure::Told(render::refused(role, RoleRefusal::NotAssignable)),
 		ModerationError::RoleNotConfigured => Failure::Told(render::not_public()),
 		ModerationError::Forbidden => Failure::Told(render::skyra_needs_manage_roles()),
 		error => error.into(),
 	};
-	bot.check_role(guild, role).map_err(refused)?;
+	bot.check_role(guild, role).map_err(|error| refused(role, error))?;
 
 	let settings = bot.settings.get(guild).await?;
 	let _lock = bot.targets.lock(guild, user).await;
 	let member = bot.member(guild, user).await?.context("a member who used a command is not one")?;
 	if member.roles.contains(&role) {
-		bot.set_role(guild, user, role, false, render::PUBLIC_ROLE).await.map_err(refused)?;
+		bot.set_role(guild, user, role, false, render::PUBLIC_ROLE).await.map_err(|error| refused(role, error))?;
 		return Ok(render::public_role_dropped(role));
 	}
-	let mut others = others_of_sets(&settings, role);
-	if settings.roles_remove_initial {
-		others.extend(first_role(&settings, member.user.bot).filter(|first| *first != role));
-	}
-	others.retain(|other| member.roles.contains(other));
-	bot.set_role(guild, user, role, true, render::PUBLIC_ROLE).await.map_err(refused)?;
-	let mut taken = Vec::new();
-	for other in others {
-		match bot.set_role(guild, user, other, false, render::PUBLIC_ROLE).await {
-			Ok(()) => taken.push(other),
+	let mut taken = others_of_sets(&settings, role).into_iter().collect::<Vec<_>>();
+	taken.retain(|other| member.roles.contains(other));
+	let swap = bot.swap_roles(guild, user, role, &taken, render::PUBLIC_ROLE).await;
+	swap.map_err(|(role, error)| refused(role, error))?;
+
+	let first = settings.roles_remove_initial.then(|| first_role(&settings, member.user.bot)).flatten();
+	if let Some(first) = first.filter(|first| *first != role && !taken.contains(first) && member.roles.contains(first))
+	{
+		// They can have both, so this one may stay.
+		match bot.set_role(guild, user, first, false, render::PUBLIC_ROLE).await {
+			Ok(()) => taken.push(first),
 			Err(error) => tracing::warn!(%guild, %error, "could not take a role for a public one"),
 		}
 	}

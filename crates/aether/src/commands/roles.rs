@@ -26,7 +26,7 @@ use crate::{
 	moderation::{Action, Restriction, error_code},
 	render::{commands as render_commands, moderation as render_moderation, roles as render},
 	roles::SetupError,
-	settings::{Editor, is_emoji, refuse_role},
+	settings::{Editor, is_emoji, is_same_emoji, refuse_role},
 };
 
 /// How many reaction roles a page has.
@@ -288,7 +288,12 @@ pub async fn reaction_roles(invocation: &mut Invocation, options: &Options) -> R
 			let (channel, message) = target(invocation, options).await?;
 			let entry = ReactionRole { channel, emoji: emoji.into(), message, role };
 			let mut settings = bot.settings.edit(guild).await?;
-			if !settings.reaction_roles.add(entry.clone()) {
+			// Only the first one for a reaction would work, whatever its role is.
+			let is_taken = settings.reaction_roles.iter().any(|other| {
+				(other.channel, other.message) == (entry.channel, entry.message)
+					&& is_same_emoji(&other.emoji, &entry.emoji)
+			});
+			if is_taken || !settings.reaction_roles.add(entry.clone()) {
 				return Err(Failure::Told(render::reaction_exists()));
 			}
 			settings.save().await?;
@@ -396,6 +401,7 @@ pub async fn setup(invocation: &mut Invocation, options: &Options) -> Result {
 	invocation.defer(false).await?;
 	let reason = render::setup_reason(&invocation.user);
 	let setup = bot.set_up_restriction(guild, restriction, selected, &reason).await.map_err(|error| match error {
+		SetupError::InUse(role) => Failure::Told(render::refused(role, RoleRefusal::InUse)),
 		SetupError::Shared => Failure::Told(render::shared_role()),
 		SetupError::TooManyRoles => Failure::Told(render::too_many_roles()),
 		SetupError::Other(error) => error.into(),

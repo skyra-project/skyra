@@ -6,7 +6,7 @@ use twilight_model::{
 	guild::Permissions,
 	id::{
 		Id,
-		marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
+		marker::{ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker},
 	},
 };
 
@@ -129,6 +129,22 @@ impl Database {
 		)
 		.bind(id)
 		.bind(cases::utc(time))
+		.execute(&self.pool)
+		.await
+		.map(drop)
+	}
+
+	/// Makes the lockdowns of a deleted channel or role due now, as some have no
+	/// end.
+	pub async fn hasten_lockdowns(&self, guild: Id<GuildMarker>, deleted: Id<GenericMarker>) -> Result<()> {
+		sqlx::query(
+			r#"UPDATE "schedule" SET "time" = $4 WHERE "task_id" = $1 AND "data"->>'guildId' = $2 AND "time" > $4
+			AND ("data"->>'channelId' = $3 OR "data"->>'roleId' = $3)"#,
+		)
+		.bind(TASK)
+		.bind(ids::text(guild))
+		.bind(ids::text(deleted))
+		.bind(cases::utc(OffsetDateTime::now_utc()))
 		.execute(&self.pool)
 		.await
 		.map(drop)

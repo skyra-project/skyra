@@ -19,7 +19,7 @@ use twilight_model::{
 	guild::Permissions,
 	id::{
 		Id,
-		marker::{ChannelMarker, GuildMarker, RoleMarker, UserMarker},
+		marker::{ChannelMarker, GenericMarker, GuildMarker, RoleMarker, UserMarker},
 	},
 };
 
@@ -171,12 +171,17 @@ impl Bot {
 		self.shards.get().is_some_and(|shards| shards.len() == self.arriving.lock().len())
 	}
 
-	/// Whether Skyra is certainly not in a guild.
-	pub fn is_missing(&self, guild: Id<GuildMarker>) -> bool {
+	/// Whether what is known about a guild comes from Discord, and not from
+	/// before a restart: its shard resumed, or received the guild again.
+	pub fn is_current(&self, guild: Id<GuildMarker>) -> bool {
 		let Some(shards) = self.shards.get() else { return false };
 		let shard = shard_of(guild, shards.len());
-		let is_arriving = self.arriving.lock().get(&(shard as u32)).is_none_or(|guilds| guilds.contains(&guild));
-		!is_arriving && self.store.read(guild, |_| ()).is_none()
+		self.arriving.lock().get(&(shard as u32)).is_some_and(|guilds| !guilds.contains(&guild))
+	}
+
+	/// Whether Skyra is certainly not in a guild.
+	pub fn is_missing(&self, guild: Id<GuildMarker>) -> bool {
+		self.is_current(guild) && self.store.read(guild, |_| ()).is_none()
 	}
 
 	/// Whether Skyra has a permission, or may have it.
@@ -197,7 +202,8 @@ impl Bot {
 		let is_timed_out =
 			|until: Option<i64>| until.is_some_and(|until| until > OffsetDateTime::now_utc().unix_timestamp());
 		let kept = self.store.read(guild, |guild| {
-			let member = guild.members.as_ref()?.get(user)?;
+			// Those from before the guild connected again may have changed since.
+			let member = guild.members.as_ref().filter(|members| members.is_complete())?.get(user)?;
 			Some((member.roles.to_vec(), is_timed_out(member.timeout_until.map(i64::from))))
 		});
 		if let Some(member) = kept.flatten() {
@@ -235,9 +241,13 @@ impl Bot {
 			Event::ChannelDelete(event) => {
 				if let Some(guild) = event.guild_id {
 					self.automod.evict_channel(guild, event.id);
+					self.end_deleted_lockdowns(guild, event.id.cast());
 				}
 			}
-			Event::ThreadDelete(event) => self.automod.evict_channel(event.guild_id, event.id),
+			Event::ThreadDelete(event) => {
+				self.automod.evict_channel(event.guild_id, event.id);
+				self.end_deleted_lockdowns(event.guild_id, event.id.cast());
+			}
 			Event::MessageCreate(event) => self.check_message(event, false),
 			Event::MessageUpdate(event) => self.check_message(event, true),
 			Event::ReactionAdd(event) => {
@@ -245,7 +255,10 @@ impl Bot {
 				self.react(event, true);
 			}
 			Event::ReactionRemove(event) => self.react(event, false),
-			Event::RoleDelete(event) => self.forget_role(event.guild_id, event.role_id),
+			Event::RoleDelete(event) => {
+				self.forget_role(event.guild_id, event.role_id);
+				self.end_deleted_lockdowns(event.guild_id, event.role_id.cast());
+			}
 			Event::InteractionCreate(event) => self.interact(event),
 			Event::MemberAdd(event) => self.welcome(event),
 			Event::GuildAuditLogEntryCreate(event) => {
@@ -264,6 +277,17 @@ impl Bot {
 			_ => {}
 		}
 		self.log(event, before);
+	}
+
+	/// Ends the lockdowns of a deleted channel or role, which leaves the channels
+	/// of a category locked.
+	fn end_deleted_lockdowns(self: &Arc<Self>, guild: Id<GuildMarker>, deleted: Id<GenericMarker>) {
+		let bot = Arc::clone(self);
+		self.tasks.spawn(async move {
+			if let Err(error) = bot.database.hasten_lockdowns(guild, deleted).await {
+				tracing::error!(%guild, %error, "could not end the lockdowns of a deleted channel or role");
+			}
+		});
 	}
 
 	/// Returns whether its shard was waiting for it. Otherwise, Skyra was just

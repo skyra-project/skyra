@@ -89,6 +89,8 @@ enum Error {
 	Forbidden,
 	/// Skyra is not in the guild.
 	UnknownGuild,
+	/// Somebody changed the settings that the new ones were made from.
+	Outdated,
 	Limited,
 	/// The body is too long, or did not arrive.
 	Body(BytesRejection),
@@ -112,6 +114,7 @@ impl IntoResponse for Error {
 			Self::Unauthorized => (StatusCode::UNAUTHORIZED, "the secret is wrong"),
 			Self::Forbidden => (StatusCode::FORBIDDEN, "the user cannot manage the server"),
 			Self::UnknownGuild => (StatusCode::NOT_FOUND, "Skyra is not in the server"),
+			Self::Outdated => (StatusCode::CONFLICT, "the settings changed meanwhile"),
 			Self::Limited => (StatusCode::TOO_MANY_REQUESTS, "the user makes too many requests"),
 			Self::Body(error) => (error.status(), "the body is too long or incomplete"),
 			Self::Starting => (StatusCode::SERVICE_UNAVAILABLE, "Skyra is starting"),
@@ -205,8 +208,12 @@ impl Api {
 	/// The roles of a user who may manage the guild.
 	async fn authorize(&self, id: &str, user: UserId) -> Result<(GuildId, Vec<Id<RoleMarker>>)> {
 		let guild = id.parse().map_err(|_| Error::UnknownGuild)?;
+		// The snapshot may still have someone as the owner who no longer is.
+		if !self.bot.is_current(guild) {
+			return Err(Error::Starting);
+		}
 		if self.bot.store.read(guild, |_| ()).is_none() {
-			return Err(if self.bot.is_missing(guild) { Error::UnknownGuild } else { Error::Starting });
+			return Err(Error::UnknownGuild);
 		}
 		let roles = manager_roles(&self.bot, guild, user).await?;
 		self.managers.set(guild, user, roles.is_some());
@@ -255,7 +262,7 @@ async fn get_access(
 		}
 		let api = Arc::clone(&api);
 		access.spawn(async move {
-			let can_manage = if api.bot.store.read(guild, |_| ()).is_some() {
+			let can_manage = if api.bot.is_current(guild) {
 				// The other servers still work.
 				api.is_manager(guild, user)
 					.await
@@ -339,6 +346,10 @@ fn changeable(guild: GuildId, settings: &aether_db::GuildSettings) -> Value {
 struct ChangeBody {
 	guild_id: GuildId,
 	data: Vec<(String, Value)>,
+	/// The values that some of the changes were made from, such as the lists that
+	/// something was added to. Nothing changes if one is no longer the saved one.
+	#[serde(default)]
+	previous: HashMap<String, Value>,
 }
 
 /// Changes several settings, where `null` resets one.
@@ -351,7 +362,8 @@ async fn change_settings(
 	let body = body.map_err(Error::Body)?;
 	let (guild, roles) = api.authorize(&id, user).await?;
 	let body = serde_json::from_slice::<ChangeBody>(&body).ok().filter(|body| body.guild_id == guild);
-	let data = body.ok_or_else(|| Error::Invalid(vec!["the body is not valid".to_owned()]))?.data;
+	let ChangeBody { data, previous, .. } =
+		body.ok_or_else(|| Error::Invalid(vec!["the body is not valid".to_owned()]))?;
 	let keys = data.into_iter().map(|(property, value)| match Key::by_property(&property) {
 		Some(key) => Ok((key, value)),
 		None => Err(format!("{property}: This setting does not exist")),
@@ -367,6 +379,10 @@ async fn change_settings(
 	}
 
 	let edit = api.bot.settings.edit(guild).await?;
+	let current = changeable(guild, &edit);
+	if previous.iter().any(|(property, value)| current.get(property) != Some(value)) {
+		return Err(Error::Outdated);
+	}
 	let editor = Editor { user, roles: &roles };
 	match api.bot.change_settings(guild, edit, editor, changes).await {
 		Ok(settings) => Ok(Json(changeable(guild, &settings))),

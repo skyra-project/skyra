@@ -105,6 +105,8 @@ pub enum Problem {
 pub enum RoleRefusal {
 	AboveSkyra,
 	AboveUser,
+	/// Another restriction or the mute has it.
+	InUse,
 	/// The user cannot give any role.
 	ManageRoles,
 	/// Everyone has it, or an integration gives it.
@@ -134,6 +136,7 @@ impl Display for Problem {
 			Self::Role { name, refusal } => match refusal {
 				RoleRefusal::AboveSkyra => write!(f, "@{name} is not below Skyra's highest role"),
 				RoleRefusal::AboveUser => write!(f, "@{name} is not below your highest role"),
+				RoleRefusal::InUse => write!(f, "@{name} is already the role of another restriction or the mute"),
 				RoleRefusal::ManageRoles => write!(f, "you need the Manage Roles permission to choose @{name}"),
 				RoleRefusal::NotAssignable => write!(f, "nobody can give @{name} to a member"),
 			},

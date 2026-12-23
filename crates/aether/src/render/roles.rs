@@ -80,6 +80,7 @@ pub fn refused(role: Id<RoleMarker>, reason: RoleRefusal) -> String {
 			("it isn't below mine", "Move my role higher in Server Settings > Roles, then try again.")
 		}
 		RoleRefusal::AboveUser => ("it isn't below yours", "Ask someone with a higher role."),
+		RoleRefusal::InUse => ("another restriction or the mute has it", "Choose another role."),
 		RoleRefusal::ManageRoles => {
 			("you need the **Manage Roles** permission for it", "An administrator can give it to one of your roles.")
 		}
@@ -195,7 +196,7 @@ pub fn unknown_message() -> String {
 }
 
 pub fn reaction_exists() -> String {
-	refusal("That reaction role already exists.", "Use `/reaction-roles show` to see them.")
+	refusal("That reaction already gives a role there.", "Use `/reaction-roles show` to see them.")
 }
 
 pub fn unknown_reaction() -> String {

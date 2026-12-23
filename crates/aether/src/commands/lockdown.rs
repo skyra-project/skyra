@@ -13,7 +13,7 @@ use twilight_util::builder::command::{BooleanBuilder, ChannelBuilder, RoleBuilde
 
 use super::{Answer, Failure, Invocation, Result, guild_command, options::Options};
 use crate::{
-	lockdown::{LockdownError, Order, Place, Unknown},
+	lockdown::{Failures, LockdownError, Order, Place, Unknown},
 	render::{
 		commands::{member_lacks, not_ready},
 		lockdown as render,
@@ -112,8 +112,8 @@ pub async fn run(invocation: &mut Invocation, options: &Options) -> Result {
 		match unlock(invocation, place, Unknown::Ask).await {
 			Err(LockdownError::Unknown) => Answer::card(render::confirm(place, can_manage)),
 			result => {
-				let failed = result.map_err(|error| failure(place, error))?;
-				Answer::text(render::unlocked(place, &failed))
+				let failures = result.map_err(|error| failure(place, error))?;
+				Answer::text(render::unlocked(place, &failures))
 			}
 		}
 	};
@@ -147,15 +147,11 @@ pub async fn press(invocation: &mut Invocation, id: &str) -> Result {
 			return Err(Failure::Told(member_lacks(missing, channel)));
 		}
 	}
-	let failed = unlock(invocation, place, Unknown::Unlock).await.map_err(|error| failure(place, error))?;
-	invocation.answer(Answer::text(render::unlocked(place, &failed))).await
+	let failures = unlock(invocation, place, Unknown::Unlock).await.map_err(|error| failure(place, error))?;
+	invocation.answer(Answer::text(render::unlocked(place, &failures))).await
 }
 
-async fn unlock(
-	invocation: &Invocation,
-	place: Place,
-	unknown: Unknown,
-) -> Result<Vec<Id<ChannelMarker>>, LockdownError> {
+async fn unlock(invocation: &Invocation, place: Place, unknown: Unknown) -> Result<Failures, LockdownError> {
 	let reason = reason("Unlocked", &invocation.user);
 	invocation.bot.unlock(place, Order { by: invocation.user.id, reason: &reason }, unknown).await
 }

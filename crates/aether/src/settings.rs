@@ -49,6 +49,17 @@ const GIVEN_ROLES: [&str; 10] = [
 	"rolesRestrictedVoice",
 ];
 
+/// The settings that cannot share a role, as a member with one of the actions
+/// would get the other too, and nobody could tell which of them to lift.
+const ACTION_ROLES: [&str; 6] = [
+	"rolesMuted",
+	"rolesRestrictedAttachment",
+	"rolesRestrictedEmbed",
+	"rolesRestrictedEmoji",
+	"rolesRestrictedReaction",
+	"rolesRestrictedVoice",
+];
+
 /// What JavaScript's `encodeURIComponent` leaves alone, as the settings have it.
 const EMOJI: &AsciiSet = &NON_ALPHANUMERIC
 	.remove(b'-')
@@ -111,7 +122,12 @@ impl Bot {
 		};
 		let mut errors: Vec<InvalidValue> = self.store.read(id, check).ok_or(ChangeError::UnknownGuild)?;
 		errors.extend(wrong_words);
+		let action_roles = changes.iter().map(|(key, _)| *key).filter(|key| ACTION_ROLES.contains(&&*key.property));
+		let action_roles = action_roles.collect::<Vec<_>>();
 		errors.extend(edit.change(changes).err().into_iter().flatten());
+		errors.extend(
+			self.store.read(id, |guild| find_shared(guild, &action_roles, &current, &json(&edit))).unwrap_or_default(),
+		);
 		if errors.is_empty() { Ok(edit.save().await?) } else { Err(ChangeError::Invalid(errors)) }
 	}
 }
@@ -163,6 +179,21 @@ fn check(
 	added
 		.try_for_each(|entry| entry.as_str().filter(|text| key.check_length(text).is_ok()).map_or(Ok(()), &check))
 		.map_err(|problem| InvalidValue { key, problem })
+}
+
+/// Finds the roles that a change gave to several actions. The ones that shared
+/// a role before still do.
+fn find_shared(guild: &Guild, changed: &[&'static Key], current: &Value, new: &Value) -> Vec<InvalidValue> {
+	let shared = changed.iter().filter_map(|key| {
+		let property = &*key.property;
+		let role = new[property].as_str().filter(|_| new[property] != current[property])?;
+		if !ACTION_ROLES.iter().any(|other| *other != property && new[other].as_str() == Some(role)) {
+			return None;
+		}
+		let name = role.parse().ok().and_then(|id| guild.roles.get(&id)).map_or(role, |role| &role.name).to_owned();
+		Some(InvalidValue { key, problem: Problem::Role { name, refusal: RoleRefusal::InUse } })
+	});
+	shared.collect()
 }
 
 fn check_word_entry(text: &str) -> Result<(), Problem> {

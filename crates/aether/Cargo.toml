@@ -1,0 +1,43 @@
+[package]
+name = "aether"
+
+edition.workspace      = true
+license.workspace      = true
+publish.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+
+[dependencies]
+aether-automod.workspace     = true
+aether-db.workspace          = true
+aether-store.workspace       = true
+anyhow.workspace             = true
+aws-lc-rs.workspace          = true
+axum.workspace               = true
+futures-util.workspace       = true
+hyper.workspace              = true
+hyper-util.workspace         = true
+parking_lot.workspace        = true
+percent-encoding.workspace   = true
+regex.workspace              = true
+reqwest.workspace            = true
+rustls.workspace             = true
+serde.workspace              = true
+serde_json.workspace         = true
+similar.workspace            = true
+subtle.workspace             = true
+thiserror.workspace          = true
+time.workspace               = true
+tokio.workspace              = true
+tokio-util.workspace         = true
+tracing.workspace            = true
+tracing-subscriber.workspace = true
+twilight-gateway.workspace   = true
+twilight-http.workspace      = true
+twilight-model.workspace     = true
+twilight-util.workspace      = true
+unicode-normalization.workspace = true
+word-match.workspace         = true
+
+[lints]
+workspace = true

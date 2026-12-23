@@ -1,0 +1,210 @@
+кот	KoT	кот	true
+кот	KoT	коты	true
+кот	KoT	кот.	true
+кот	KoT	кот…	true
+кот	KoT	x кот, y	true
+кот	KoT	КОТ	true
+вода	BoAa	вода	true
+вода	BoAa	водами	false
+вода	BoAa	вода.	true
+вода	BoAa	вода…	true
+вода	BoAa	x вода, y	true
+вода	BoAa	ВОДА	true
+собака	co6aKa	собака	true
+собака	co6aKa	собакам	false
+собака	co6aKa	собака.	true
+собака	co6aKa	собака…	true
+собака	co6aKa	x собака, y	true
+собака	co6aKa	СОБАКА	false
+дурак	AypaK	дурак	true
+дурак	AypaK	дураки	false
+дурак	AypaK	дурак.	true
+дурак	AypaK	дурак…	true
+дурак	AypaK	x дурак, y	true
+дурак	AypaK	ДУРАК	true
+город	ropoA	город	true
+город	ropoA	городы	true
+город	ropoA	город.	true
+город	ropoA	город…	true
+город	ropoA	x город, y	true
+город	ropoA	ГОРОД	true
+школа	WKona	школа	true
+школа	WKona	школах	false
+школа	WKona	школа.	true
+школа	WKona	школа…	true
+школа	WKona	x школа, y	true
+школа	WKona	ШКОЛА	true
+їжа	їжa	їжа	true
+їжа	їжa	їжаю	true
+їжа	їжa	їжа.	true
+їжа	їжa	їжа…	true
+їжа	їжa	x їжа, y	true
+їжа	їжa	ЇЖА	false
+дівчина	AiB4NHa	дівчина	true
+дівчина	AiB4NHa	дівчинами	false
+дівчина	AiB4NHa	дівчина.	true
+дівчина	AiB4NHa	дівчина…	true
+дівчина	AiB4NHa	x дівчина, y	true
+дівчина	AiB4NHa	ДІВЧИНА	false
+хліб	xni6	хліб	true
+хліб	xni6	хлібом	false
+хліб	xni6	хліб.	true
+хліб	xni6	хліб…	true
+хліб	xni6	x хліб, y	true
+хліб	xni6	ХЛІБ	false
+заїхав	3aїxaB	заїхав	true
+заїхав	3aїxaB	заїхавши	false
+заїхав	3aїxaB	заїхав.	true
+заїхав	3aїxaB	заїхав…	true
+заїхав	3aїxaB	x заїхав, y	true
+заїхав	3aїxaB	ЗАЇХАВ	false
+ґанок	raHoK	ґанок	true
+ґанок	raHoK	ґаноку	false
+ґанок	raHoK	ґанок.	true
+ґанок	raHoK	ґанок…	true
+ґанок	raHoK	x ґанок, y	true
+ґанок	raHoK	ҐАНОК	false
+كلب	كJب	كلب	true
+كلب	كJب	كلبه	true
+كلب	كJب	كلب.	true
+كلب	كJب	كلب؟	true
+كلب	كJب	x كلب, y	true
+كتاب	كتiب	كتاب	true
+كتاب	كتiب	كتابي	true
+كتاب	كتiب	كتاب.	true
+كتاب	كتiب	كتاب؟	true
+كتاب	كتiب	x كتاب, y	true
+بيت	بيت	بيت	true
+بيت	بيت	بيتهم	true
+بيت	بيت	بيت.	true
+بيت	بيت	بيت؟	true
+بيت	بيت	x بيت, y	true
+مدرسة	مدرسة	مدرسة	true
+مدرسة	مدرسة	مدرسةٌ	true
+مدرسة	مدرسة	مدرسة.	true
+مدرسة	مدرسة	مدرسة؟	true
+مدرسة	مدرسة	x مدرسة, y	true
+ولد	وJد	ولد	true
+ولد	وJد	ولدان	false
+ولد	وJد	ولد.	true
+ولد	وJد	ولد؟	true
+ولد	وJد	x ولد, y	true
+כלב	כלב	כלב	true
+כלב	כלב	כלבים	true
+כלב	כלב	כלב.	true
+כלב	כלב	כלב…	true
+כלב	כלב	x כלב, y	true
+בית	בית	בית	true
+בית	בית	ביתי	true
+בית	בית	בית.	true
+בית	בית	בית…	true
+בית	בית	x בית, y	true
+ספר	Oפר	ספר	true
+ספר	Oפר	ספרו	false
+ספר	Oפר	ספר.	true
+ספר	Oפר	ספר…	true
+ספר	Oפר	x ספר, y	true
+ילד	ילד	ילד	true
+ילד	ילד	ילדה	false
+ילד	ילד	ילד.	true
+ילד	ילד	ילד…	true
+ילד	ילד	x ילד, y	true
+מים	מים	מים	true
+מים	מים	מיםו	false
+מים	מים	מים.	true
+מים	מים	מים…	true
+מים	מים	x מים, y	true
+नाम	नम	नाम	true
+नाम	नम	नामों	true
+नाम	नम	नाम.	true
+नाम	नम	नाम।	true
+नाम	नम	x नाम, y	true
+पानी	पन	पानी	true
+पानी	पन	पानीमें	true
+पानी	पन	पानी.	true
+पानी	पन	पानी।	true
+पानी	पन	x पानी, y	true
+कुत्ता	कतत	कुत्ता	true
+कुत्ता	कतत	कुत्ताओं	true
+कुत्ता	कतत	कुत्ता.	true
+कुत्ता	कतत	कुत्ता।	true
+कुत्ता	कतत	x कुत्ता, y	true
+घर	घर	घर	true
+घर	घर	घरों	true
+घर	घर	घर.	true
+घर	घर	घर।	true
+घर	घर	x घर, y	true
+लड़का	लडक	लड़का	true
+लड़का	लडक	लड़काओं	true
+लड़का	लडक	लड़का.	true
+लड़का	लडक	लड़का।	true
+लड़का	लडक	x लड़का, y	true
+มี	มี	มี	true
+มี	มี	มีน	false
+มี	มี	มี.	true
+มี	มี	มี…	true
+มี	มี	x มี, y	true
+น้ำ	u้ำ	น้ำ	true
+น้ำ	u้ำ	น้ำใจ	true
+น้ำ	u้ำ	น้ำ.	true
+น้ำ	u้ำ	น้ำ…	true
+น้ำ	u้ำ	x น้ำ, y	true
+ควาย	aJาu	ควาย	true
+ควาย	aJาu	ควายป่า	true
+ควาย	aJาu	ควาย.	true
+ควาย	aJาu	ควาย…	true
+ควาย	aJาu	x ควาย, y	true
+บ้าน	บ้าu	บ้าน	true
+บ้าน	บ้าu	บ้านเรา	true
+บ้าน	บ้าu	บ้าน.	true
+บ้าน	บ้าu	บ้าน…	true
+บ้าน	บ้าu	x บ้าน, y	true
+แมว	แมJ	แมว	true
+แมว	แมJ	แมวๆ	true
+แมว	แมJ	แมว.	true
+แมว	แมJ	แมว…	true
+แมว	แมJ	x แมว, y	true
+개	개	개	true
+개	개	개는	true
+개	개	개.	true
+개	개	개。	true
+개	개	x 개, y	true
+물	물	물	true
+물	물	물을	true
+물	물	물.	true
+물	물	물。	true
+물	물	x 물, y	true
+바보	바보	바보	true
+바보	바보	바보야	true
+바보	바보	바보.	true
+바보	바보	바보。	true
+바보	바보	x 바보, y	true
+학교	학교	학교	true
+학교	학교	학교에서	true
+학교	학교	학교.	true
+학교	학교	학교。	true
+학교	학교	x 학교, y	true
+사람	사람	사람	true
+사람	사람	사람들	true
+사람	사람	사람.	true
+사람	사람	사람。	true
+사람	사람	x 사람, y	true
+bad	bad	bad	true
+bad	bad	bads	false
+bad	bad	bad.	true
+bad	bad	bad।	true
+bad	bad	x bad, y	true
+bad	bad	BAD	true
+duck	duck	duck	true
+duck	duck	ducking	false
+duck	duck	duck.	true
+duck	duck	duck।	true
+duck	duck	x duck, y	true
+duck	duck	DUCK	true
+*[一-龥]*	*[一-龥]*	你好	true
+*[가-힣]*	*[가-힣]*	안녕	true
+*[ж-ы]она*	*[ж-ы]oHa*	зона	false
+*[ж-ы]она*	*[ж-ы]oHa*	жона	true
+*ж[о-р]на*	*ж[o-p]Ha*	жона	true
+*їх*	*їx*	заїхав	true
+*[ぁ-ゖ]*	*[ぁ-ゖ]*	ひらがな	true

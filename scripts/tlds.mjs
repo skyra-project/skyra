@@ -23,4 +23,9 @@ const content = source
 
 const outputFile = new URL('../src/lib/util/Links/TLDs.ts', import.meta.url);
 
-void writeFile(outputFile, header + content + footer);
+await writeFile(outputFile, header + content + footer);
+
+// Aether looks them up in either form, and needs them sorted by their bytes
+const forms = new Set(source.flatMap((line) => [line.toLowerCase(), toUnicode(line.toLowerCase())]));
+const sorted = [...forms].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+await writeFile(new URL('../crates/aether-automod/data/tlds.txt', import.meta.url), `${sorted.join('\n')}\n`);

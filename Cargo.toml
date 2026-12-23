@@ -1,0 +1,57 @@
+[workspace]
+members  = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition      = "2024"
+license      = "Apache-2.0"
+publish      = false
+rust-version = "1.95"
+version      = "8.0.0-alpha.0"
+
+[workspace.dependencies]
+aether-automod           = { path = "crates/aether-automod" }
+aether-db                = { path = "crates/aether-db" }
+aether-store             = { path = "crates/aether-store" }
+anyhow                   = "1.0"
+aws-lc-rs                = "1"
+axum                     = { version = "0.8.9", default-features = false, features = ["json"] }
+bitflags                 = "2.13"
+compact_str              = { version = "0.10.0", features = ["serde"] }
+futures-util             = { version = "0.3", default-features = false, features = ["std"] }
+hyper                    = { version = "1.13", features = ["http1", "server"] }
+hyper-util               = { version = "0.1.22", features = ["service", "tokio"] }
+parking_lot              = "0.13.0"
+percent-encoding         = "2.3"
+reqwest                  = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+regex                    = "1.12"
+rustls                   = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+serde                    = { version = "1.0", features = ["derive"] }
+serde_json               = "1.0"
+similar                  = { version = "3.3", default-features = false, features = ["text"] }
+sqlx                     = { version = "0.9.1", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs"] }
+subtle                   = "2.6"
+thiserror                = "2.0"
+time                     = "0.3"
+tokio                    = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util               = { version = "0.7", features = ["rt"] }
+tracing                  = "0.1"
+tracing-subscriber       = { version = "0.3", features = ["env-filter"] }
+twilight-cache-inmemory  = "0.18.0"
+twilight-gateway         = "0.18.0"
+twilight-http            = "0.18.0"
+twilight-model           = "0.18.0"
+twilight-util            = { version = "0.18.0", features = ["builder", "permission-calculator", "snowflake"] }
+unicode-normalization    = "0.1.26"
+url                      = "2.5"
+word-match               = { git = "https://github.com/skyra-project/word-match", branch = "feat/folded-mode" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[profile.release]
+debug = "line-tables-only"
+lto   = "thin"

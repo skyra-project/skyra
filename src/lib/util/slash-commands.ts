@@ -1,5 +1,5 @@
 import type { Command } from '@sapphire/framework';
-import { TimestampStyles, time } from 'discord.js';
+import { TimestampStyles, time, type RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js';
 
 /** The day message commands stop working. */
 const MessageCommandRemovalDate = new Date('2027-01-28T12:00:00Z');
@@ -16,6 +16,19 @@ export function getChatInputCommandName(command: Command): string | null {
 	// The registry stores both names and IDs:
 	for (const nameOrId of command.applicationCommandRegistry.chatInputCommands) {
 		if (!/^\d+$/.test(nameOrId)) return nameOrId;
+	}
+
+	return null;
+}
+
+/**
+ * Gets the definition a command registers as a chat input command.
+ * @returns The definition sent to Discord, or `null` if the command has no chat input version.
+ */
+export function getChatInputCommandData(command: Command): RESTPostAPIChatInputApplicationCommandsJSONBody | null {
+	// The registry has no public way to read what was registered:
+	for (const { builtData } of command.applicationCommandRegistry['apiCalls']) {
+		if ('description' in builtData) return builtData as RESTPostAPIChatInputApplicationCommandsJSONBody;
 	}
 
 	return null;

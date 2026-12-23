@@ -5,15 +5,18 @@ import {
 	serializeSettings,
 	writeSettingsTransaction,
 	type GuildDataValue,
+	type PermissionsNode,
 	type ReadonlyGuildData,
 	type SchemaDataKey,
 	type Serializer
 } from '#lib/database';
 import { getT } from '#lib/i18n';
+import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { seconds } from '#utils/common';
 import { cast } from '#utils/util';
 import { HttpCodes, Route, type MimeType } from '@sapphire/plugin-api';
-import type { Guild } from 'discord.js';
+import type { Guild, GuildMember } from 'discord.js';
+import { isDeepStrictEqual } from 'node:util';
 
 export class UserRoute extends Route {
 	@authenticated()
@@ -36,7 +39,7 @@ export class UserRoute extends Route {
 		const entries = requestBody.data;
 		try {
 			using trx = await writeSettingsTransaction(guild);
-			const data = await this.validateAll(trx.settings, guild, entries);
+			const data = await this.validateAll(trx.settings, guild, member, entries);
 			await trx.write(Object.fromEntries(data)).submit();
 
 			return this.sendSettings(response, trx.settings);
@@ -57,11 +60,15 @@ export class UserRoute extends Route {
 		if (!entry || !isSchemaKey(entry)) throw `${key}: The key ${key} does not exist in the current schema.`;
 		try {
 			// If null is passed, reset to default:
-			if (value === null) return [entry.property, entry.default];
+			if (value === null) {
+				if (entry.property === 'permissionsRoles') this.assertRoleHierarchy([], context);
+				return [entry.property, entry.default];
+			}
 
 			const ctx = { ...context, entry } as Serializer.UpdateContext;
 			const result = await (entry.array ? this.validateArray(value, ctx) : entry.serializer.isValid(value as any, ctx));
 			if (!result) throw 'The value is not valid.';
+			if (entry.property === 'permissionsRoles') this.assertRoleHierarchy(value as readonly PermissionsNode[], context);
 
 			return [entry.property, value] as const;
 		} catch (error) {
@@ -77,10 +84,30 @@ export class UserRoute extends Route {
 		return Promise.all(value.map((value) => serializer.isValid(value, ctx)));
 	}
 
-	private async validateAll(entity: ReadonlyGuildData, guild: Guild, pairs: readonly [SchemaDataKey, GuildDataValue][]) {
+	/**
+	 * Like the `permissionnodes` command, only the roles below the member's highest one can be changed.
+	 */
+	private assertRoleHierarchy(nodes: readonly PermissionsNode[], { entity, guild, member, t }: PartialSerializerUpdateContext) {
+		if (member.id === guild.ownerId) return;
+
+		const previous = entity.permissionsRoles;
+		for (const id of new Set([...previous, ...nodes].map((node) => node.id))) {
+			const role = guild.roles.cache.get(id);
+			if (!role || role.position < member.roles.highest.position) continue;
+
+			const isChanged = !isDeepStrictEqual(
+				previous.filter((node) => node.id === id).map(({ allow, deny }) => ({ allow, deny })),
+				nodes.filter((node) => node.id === id).map(({ allow, deny }) => ({ allow, deny }))
+			);
+			if (isChanged) throw t(LanguageKeys.Commands.Management.PermissionNodesHigher);
+		}
+	}
+
+	private async validateAll(entity: ReadonlyGuildData, guild: Guild, member: GuildMember, pairs: readonly [SchemaDataKey, GuildDataValue][]) {
 		const context: PartialSerializerUpdateContext = {
 			entity,
 			guild,
+			member,
 			t: getT(entity.language)
 		};
 
@@ -101,4 +128,4 @@ export class UserRoute extends Route {
 	}
 }
 
-type PartialSerializerUpdateContext = Omit<Serializer.UpdateContext, 'entry'>;
+type PartialSerializerUpdateContext = Omit<Serializer.UpdateContext, 'entry'> & { member: GuildMember };

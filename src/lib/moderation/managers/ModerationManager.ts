@@ -395,23 +395,25 @@ export class ModerationManager {
 		}
 
 		const data = { metadata: completed.metadata | TypeMetadata.Completed };
+		const clone = completed.clone();
 		const [, result] = await this.db.$transaction([create, this.#createUpdate(completed, data)]);
 		container.client.emit(Events.ModerationEntryAdd, entry);
-		if (result.count !== 0) this.#handleUpdate(completed, data);
+		if (result.count !== 0) this.#handleUpdate(clone, completed, data);
 		return entry;
 	}
 
 	async #performUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
+		// Clone it before waiting, as another update could change the entry in the meantime:
+		const clone = entry.clone();
 		const result = await this.#createUpdate(entry, data);
-		return result.count === 0 ? entry : this.#handleUpdate(entry, data);
+		return result.count === 0 ? entry : this.#handleUpdate(clone, entry, data);
 	}
 
 	#createUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
 		return this.db.moderation.updateMany({ where: { caseId: entry.id, guildId: entry.guild.id }, data });
 	}
 
-	#handleUpdate(entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
-		const clone = entry.clone();
+	#handleUpdate(clone: ModerationManager.Entry, entry: ModerationManager.Entry, data: ModerationManager.UpdateData) {
 		entry.patch(data);
 		container.client.emit(Events.ModerationEntryEdit, clone, entry);
 		return entry;

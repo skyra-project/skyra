@@ -1,10 +1,13 @@
 import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getAction } from '#lib/moderation/actions';
 import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
+import { RoleModerationAction } from '#lib/moderation/actions/base/RoleModerationAction';
+import type { ModerationManager } from '#lib/moderation/managers/ModerationManager';
 import { ResponseType, Task, type PartialResponseValue } from '#lib/schedule';
 import { hours, minutes, seconds } from '#utils/common';
 import { getLogPrefix, getModeration } from '#utils/functions';
-import type { SchemaKeys } from '#utils/moderationConstants';
+import { TypeVariation, type SchemaKeys } from '#utils/moderationConstants';
 import { UserError } from '@sapphire/framework';
 import { isNullish } from '@sapphire/utilities';
 import { DiscordAPIError, RESTJSONErrorCodes, type Guild } from 'discord.js';
@@ -53,7 +56,7 @@ export abstract class ModerationTask<T = unknown> extends Task {
 			// The failures from before the entry was extended do not count for the retry limit:
 			if ((this.#failing.get(data.id) ?? 0) < expiresTimestamp) this.#failing.delete(data.id);
 
-			await this.#handle(guild, data);
+			if (!(await this.#isReplaced(guild, entry))) await this.#handle(guild, data);
 
 			// Mark the moderation entry as complete, unless that was done together with saving the one that undoes it.
 			await getModeration(guild).complete(data.caseID);
@@ -84,6 +87,22 @@ export abstract class ModerationTask<T = unknown> extends Task {
 	protected isTargetGone(error: unknown) {
 		if (error instanceof DiscordAPIError) return UnknownErrors.includes(error.code);
 		return error instanceof UserError && (error.identifier === Root.ActionRequiredMember || error.identifier === Root.ActionRoleNotConfigured);
+	}
+
+	/**
+	 * Whether there is a newer entry for the same role or ban, in which case that one decides when it is undone.
+	 */
+	async #isReplaced(guild: Guild, entry: ModerationManager.Entry) {
+		const isBan = entry.type === TypeVariation.Ban;
+		if (!isBan && !(getAction(entry.type) instanceof RoleModerationAction)) return false;
+
+		// Skip the bans from the same minute, as `guildBanAdd` may have recorded this one again, without its duration:
+		const minimumTime = isBan ? (entry.createdAt ?? 0) + minutes(1) : 0;
+		const entries = await getModeration(guild).fetch({ userId: entry.userId });
+		return [...entries.values()].some(
+			(other) =>
+				other.id > entry.id && other.type === entry.type && (other.createdAt ?? 0) >= minimumTime && !other.isUndo() && !other.isArchived()
+		);
 	}
 
 	#finish(data: ModerationData<T>): PartialResponseValue {

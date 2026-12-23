@@ -5,13 +5,13 @@ import type { ModerationAction } from '#lib/moderation/actions/base/ModerationAc
 import type { ModerationManager } from '#lib/moderation/managers/ModerationManager';
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
 import { PermissionLevels, type GuildMessage, type TypedT } from '#lib/types';
-import { asc, floatPromise, seconds } from '#utils/common';
+import { asc, floatPromise, resolveOnErrorCodes, seconds } from '#utils/common';
 import { deleteMessage, isGuildOwner } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
 import { getImage, getTag, isUserSelf } from '#utils/util';
 import { Args, CommandOptionsRunTypeEnum, type Awaitable } from '@sapphire/framework';
 import { free, send } from '@sapphire/plugin-editable-commands';
-import type { User } from 'discord.js';
+import { RESTJSONErrorCodes, type User } from 'discord.js';
 
 const Root = LanguageKeys.Moderation;
 
@@ -264,10 +264,9 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 			throw context.args.t(Root.ActionTargetSkyra);
 		}
 
-		const member = await message.guild.members.fetch(context.target.id).catch(() => {
-			if (this.requiredMember) throw context.args.t(LanguageKeys.Misc.UserNotInGuild);
-			return null;
-		});
+		// Do not ignore other errors, otherwise the role hierarchy would not be checked:
+		const member = await resolveOnErrorCodes(message.guild.members.fetch(context.target.id), RESTJSONErrorCodes.UnknownMember);
+		if (member === null && this.requiredMember) throw context.args.t(LanguageKeys.Misc.UserNotInGuild);
 
 		if (member) {
 			const targetHighestRolePosition = member.roles.highest.position;

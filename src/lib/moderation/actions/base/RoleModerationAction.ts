@@ -6,7 +6,7 @@ import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
 import { resolveOnErrorCodes } from '#utils/common';
 import { getCodeStyle, getModeration, getStickyRoles, promptConfirmation } from '#utils/functions';
-import type { TypeVariation } from '#utils/moderationConstants';
+import { TypeVariation } from '#utils/moderationConstants';
 import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
 import { isNullish, isNullishOrZero } from '@sapphire/utilities';
@@ -83,7 +83,8 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		if (isNullish(roleId)) return false;
 
 		const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-		return !isNullish(member) && member.roles.cache.has(roleId);
+		// If the member left, they get the sticky role back when they join again:
+		return isNullish(member) ? getStickyRoles(guild).has(userId, roleId) : member.roles.cache.has(roleId);
 	}
 
 	/**
@@ -190,7 +191,12 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
 
 	protected override async handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
-		const member = await this.#fetchMember(guild, entry);
+		const member = await this.#fetchMemberForUndo(guild, entry);
+		if (isNullish(member)) {
+			await this.completeLastModerationEntryFromUser({ guild, userId: entry.userId });
+			return;
+		}
+
 		const role = await this.#fetchRole(guild);
 
 		const me = await guild.members.fetchMe();
@@ -203,14 +209,19 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			throw new UserError({ identifier: Root.ActionRoleHigherPosition });
 		}
 
+		// Look it up before the edit, as the member may have a newer entry afterwards:
+		const previous = await this.retrieveLastModerationEntryFromUser({ guild, userId: member.id });
 		await getStickyRoles(guild).remove(entry.userId, role.id);
 
 		const reason = await this.getReason(guild, entry.reason, true);
 		if (this.replace) {
-			await this.#handleUndoPreRolesReplace(member, role, reason, position);
+			await this.#handleUndoPreRolesReplace(member, role, previous, reason, position);
 		} else {
 			await this.#handleUndoPreRolesRemove(member, role, reason);
 		}
+
+		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails:
+		if (!isNullishOrZero(previous?.duration)) await getModeration(guild).complete(previous!);
 	}
 
 	/**
@@ -228,6 +239,12 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	async #handleApplyPreRolesReplace(member: GuildMember, role: Role, reason: string, position: number) {
 		const { keepRoles, removedRoles } = this.#extractRoles(member, position);
 		keepRoles.add(role.id);
+
+		// If the member already has the role, take over the roles from the entry that added it, as this one ends last:
+		if (member.roles.cache.has(role.id)) {
+			const entry = await this.retrieveLastModerationEntryFromUser({ guild: member.guild, userId: member.id });
+			if (Array.isArray(entry?.extraData)) for (const roleId of entry.extraData) removedRoles.add(roleId);
+		}
 
 		await member.edit({ roles: [...keepRoles], reason });
 		return [...removedRoles];
@@ -255,34 +272,86 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param member - The guild member to handle the undo operation for.
 	 * @param role - The role to remove if there is no previous moderation entry.
+	 * @param entry - The previous moderation entry, if any.
 	 * @param reason - The reason for the undo operation.
 	 * @param position - The position of the role that triggered the moderation action.
 	 */
-	async #handleUndoPreRolesReplace(member: GuildMember, role: Role, reason: string, position: number) {
-		const { guild } = member;
-		const entry = await this.retrieveLastModerationEntryFromUser({ guild, userId: member.id });
+	async #handleUndoPreRolesReplace(member: GuildMember, role: Role, entry: ModerationAction.Entry<Type> | null, reason: string, position: number) {
 		if (isNullish(entry)) {
 			await member.roles.remove(role, reason);
 			return;
 		}
 
+		const endedRoles = await this.#fetchEndedRoles(member, entry);
 		const roles = new Set(member.roles.cache.keys());
 		for (const roleId of Array.isArray(entry.extraData) ? entry.extraData : []) {
 			const role = member.guild.roles.cache.get(roleId);
 			// Add the ids that are:
 			// - In the cache.
 			// - Lower than Skyra's hierarchy position.
-			if (!isNullish(role) && !role.managed && role.position < position) roles.add(roleId);
+			// - Not from a restriction or a temporary role that ended in the meantime, as nothing would remove it again.
+			if (!isNullish(role) && !role.managed && role.position < position && !endedRoles.has(roleId)) roles.add(roleId);
 		}
 
 		// Remove the action role from the set:
 		roles.delete(role.id);
 
 		await member.edit({ roles: [...roles], reason });
+	}
 
-		// Complete it last, as the roles cannot be given back from a completed entry if the edit fails. Do not look it up
-		// again, as the member may have a newer entry by now:
-		if (!isNullishOrZero(entry.duration)) await getModeration(guild).complete(entry);
+	/**
+	 * Fetches the roles of the restrictions and the temporary roles that ended after the entry took them. The active
+	 * restrictions are sticky roles, and if any of them ended before, the role was given again by hand.
+	 */
+	async #fetchEndedRoles(member: GuildMember, entry: ModerationAction.Entry<Type>) {
+		const settings = await readSettings(member);
+		const stickyRoles = await getStickyRoles(member).get(member.id);
+		const entries = [...(await getModeration(member).fetch({ userId: member.id })).values()];
+
+		const taken: readonly Snowflake[] = Array.isArray(entry.extraData) ? entry.extraData : [];
+		const roles = new Set<Snowflake>();
+		for (const [type, roleId] of [
+			[TypeVariation.RestrictedAttachment, settings.rolesRestrictedAttachment],
+			[TypeVariation.RestrictedEmbed, settings.rolesRestrictedEmbed],
+			[TypeVariation.RestrictedEmoji, settings.rolesRestrictedEmoji],
+			[TypeVariation.RestrictedReaction, settings.rolesRestrictedReaction],
+			[TypeVariation.RestrictedVoice, settings.rolesRestrictedVoice],
+			...taken.map((roleId) => [TypeVariation.RoleAdd, roleId] as const)
+		] as const) {
+			if (isNullish(roleId)) continue;
+
+			const last = entries.find(
+				(entry) =>
+					entry.type === type &&
+					!entry.isArchived() &&
+					(type !== TypeVariation.RoleAdd || (entry as ModerationAction.Entry<typeof type>).extraData?.role === roleId)
+			);
+			if (isNullish(last)) continue;
+
+			// It may end at the same time as this entry, such as after a restart, and then its role is still sticky:
+			const isEnding = last.expired && !last.isCompleted();
+			if (stickyRoles.includes(roleId) && !isEnding) continue;
+
+			const endedAt = last.isUndo() ? last.createdAt : last.isCompleted() || isEnding ? last.expiresTimestamp : null;
+			if (endedAt !== null && endedAt >= this.#getTakenTimestamp(entries, entry, roleId)) roles.add(roleId);
+		}
+
+		return roles;
+	}
+
+	/**
+	 * Gets when a role was taken from the member. If there are overlapping entries, the first one took it, and the others
+	 * took it over.
+	 */
+	#getTakenTimestamp(entries: readonly ModerationAction.Entry[], entry: ModerationAction.Entry<Type>, roleId: Snowflake) {
+		let timestamp = entry.createdAt;
+		for (const previous of entries) {
+			if (previous.type !== entry.type || previous.id >= entry.id) continue;
+			if (previous.isUndo() || !Array.isArray(previous.extraData) || !previous.extraData.includes(roleId)) break;
+			timestamp = previous.createdAt;
+		}
+
+		return timestamp ?? 0;
 	}
 
 	/**
@@ -346,6 +415,28 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			return await guild.members.fetch(entry.userId);
 		} catch (error) {
 			this.#handleFetchMemberError(error as Error);
+		}
+	}
+
+	/**
+	 * Fetches the member to undo the action for. If they left, removes their sticky role instead, otherwise they would get
+	 * it again when they join back.
+	 *
+	 * @returns The member, or `null` if they left and had the sticky role.
+	 */
+	async #fetchMemberForUndo(guild: Guild, entry: ModerationAction.Entry<Type>) {
+		try {
+			return await this.#fetchMember(guild, entry);
+		} catch (error) {
+			if (!(error instanceof UserError)) throw error;
+
+			const settings = await readSettings(guild);
+			const roleId = settings[this.roleKey];
+			const stickyRoles = getStickyRoles(guild);
+			if (isNullish(roleId) || !(await stickyRoles.has(entry.userId, roleId))) throw error;
+
+			await stickyRoles.remove(entry.userId, roleId);
+			return null;
 		}
 	}
 

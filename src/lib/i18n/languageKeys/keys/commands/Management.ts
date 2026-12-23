@@ -117,3 +117,7 @@ export const StickyRolesReset = FT<{ user: string }, string>('commands/managemen
 export const StickyRolesShowEmpty = T<string>('commands/management:stickyRolesShowEmpty');
 export const StickyRolesShowSingle = FT<{ user: string; roles: string[] }, string>('commands/management:stickyRolesShowSingle');
 export const CommandHandlerAborted = T<string>('commands/management:commandHandlerAborted');
+
+export const ChatInputGuildInfo = 'commands/management:chatInputGuildInfo';
+export const ChatInputRoleInfo = 'commands/management:chatInputRoleInfo';
+export const OptionsRoleInfoRole = 'commands/management:optionsRoleInfoRole';

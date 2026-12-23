@@ -441,5 +441,11 @@
 			"Designer Programmer",
 			"Designer"
 		]
-	}
+	},
+	"chatInputGuildInfoName": "guild-info",
+	"chatInputGuildInfoDescription": "View information about this server.",
+	"chatInputRoleInfoName": "role-info",
+	"chatInputRoleInfoDescription": "View information about a role.",
+	"optionsRoleInfoRoleName": "role",
+	"optionsRoleInfoRoleDescription": "The role to view. Defaults to your highest role."
 }

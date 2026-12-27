@@ -117,5 +117,20 @@
 	"optionsConfKeyName": "key",
 	"optionsConfKeyDescription": "The name of the setting.",
 	"optionsConfValueName": "value",
-	"optionsConfValueDescription": "The value, such as a channel, a role, a duration, or text."
+	"optionsConfValueDescription": "The value, such as a channel, a role, a duration, or text.",
+	"chatInputRoleSetsName": "role-sets",
+	"chatInputRoleSetsDescription": "Manage sets of roles of which members can only have one.",
+	"chatInputRoleSetsAddName": "add",
+	"chatInputRoleSetsAddDescription": "Add roles to a set, creating it if it does not exist.",
+	"chatInputRoleSetsRemoveName": "remove",
+	"chatInputRoleSetsRemoveDescription": "Remove roles from a set.",
+	"chatInputRoleSetsResetName": "reset",
+	"chatInputRoleSetsResetDescription": "Delete a set, or all of them.",
+	"chatInputRoleSetsListName": "list",
+	"chatInputRoleSetsListDescription": "View the sets and their roles.",
+	"optionsRoleSetsNameName": "name",
+	"optionsRoleSetsNameDescription": "The name of the set.",
+	"optionsRoleSetsRolesName": "roles",
+	"optionsRoleSetsRolesDescription": "The roles, mention one or more.",
+	"roleSetsNoRoles": "{{REDCROSS}} Please mention at least one role of this server."
 }

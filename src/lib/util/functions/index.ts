@@ -5,4 +5,5 @@ export * from '#lib/util/functions/guild';
 export * from '#lib/util/functions/messages';
 export * from '#lib/util/functions/permissions';
 export * from '#lib/util/functions/pieces';
+export * from '#lib/util/functions/reactionRoles';
 export * from '#lib/util/functions/users';

@@ -1,11 +1,23 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
-import { getStickyRoles } from '#utils/functions';
+import { getStickyRoles, replyPrivately } from '#utils/functions';
+import { assertMemberManageableRoles, assertMemberPermissions, resolveRoleOption } from '#utils/moderation-utilities';
 import { ApplyOptions } from '@sapphire/decorators';
-import { CommandOptionsRunTypeEnum } from '@sapphire/framework';
+import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
-import { PermissionFlagsBits } from 'discord.js';
+import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
+import {
+	InteractionContextType,
+	PermissionFlagsBits,
+	type Guild,
+	type SlashCommandRoleOption,
+	type SlashCommandUserOption,
+	type User
+} from 'discord.js';
+
+const Root = LanguageKeys.Commands.Management;
 
 @ApplyOptions<SkyraSubcommand.Options>({
 	description: LanguageKeys.Commands.Management.StickyRolesDescription,
@@ -14,65 +26,106 @@ import { PermissionFlagsBits } from 'discord.js';
 	requiredClientPermissions: [PermissionFlagsBits.ManageRoles],
 	runIn: [CommandOptionsRunTypeEnum.GuildAny],
 	subcommands: [
-		{ name: 'add', messageRun: 'add' },
-		{ name: 'remove', messageRun: 'remove' },
-		{ name: 'reset', messageRun: 'reset' },
-		{ name: 'show', messageRun: 'show', default: true }
+		{ name: 'add', messageRun: 'add', chatInputRun: 'chatInputAdd' },
+		{ name: 'remove', messageRun: 'remove', chatInputRun: 'chatInputRemove' },
+		{ name: 'reset', messageRun: 'reset', chatInputRun: 'chatInputReset' },
+		{ name: 'show', messageRun: 'show', chatInputRun: 'chatInputShow', default: true }
 	]
 })
 export class UserCommand extends SkyraSubcommand {
+	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
+		const user = (option: SlashCommandUserOption) => applyLocalizedBuilder(option, Root.OptionsStickyRolesUser).setRequired(true);
+		const role = (option: SlashCommandRoleOption) => applyLocalizedBuilder(option, Root.OptionsStickyRolesRole).setRequired(true);
+
+		registry.registerChatInputCommand((builder) =>
+			applyLocalizedBuilder(builder, Root.ChatInputStickyRoles)
+				.setContexts(InteractionContextType.Guild)
+				.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild | PermissionFlagsBits.ManageRoles)
+				.addSubcommand((subcommand) =>
+					applyLocalizedBuilder(subcommand, Root.ChatInputStickyRolesAdd).addUserOption(user).addRoleOption(role)
+				)
+				.addSubcommand((subcommand) =>
+					applyLocalizedBuilder(subcommand, Root.ChatInputStickyRolesRemove).addUserOption(user).addRoleOption(role)
+				)
+				.addSubcommand((subcommand) => applyLocalizedBuilder(subcommand, Root.ChatInputStickyRolesReset).addUserOption(user))
+				.addSubcommand((subcommand) => applyLocalizedBuilder(subcommand, Root.ChatInputStickyRolesShow).addUserOption(user))
+		);
+	}
+
 	public async add(message: GuildMessage, args: SkyraSubcommand.Args) {
 		const user = await args.pick('userName');
 		const role = await args.pick('roleName');
-
-		const stickyRoles = getStickyRoles(message.guild);
-		await stickyRoles.add(user.id, role.id);
-
-		const content = args.t(LanguageKeys.Commands.Management.StickyRolesAdd, { user: user.username });
-		return send(message, content);
+		return send(message, await this.#add(message.guild, args.t, user, role.id));
 	}
 
 	public async remove(message: GuildMessage, args: SkyraSubcommand.Args) {
 		const user = await args.pick('userName');
-
-		const stickyRoles = getStickyRoles(message.guild);
-		const roles = await stickyRoles.fetch(user.id);
-		if (!roles.length) this.error(LanguageKeys.Commands.Management.StickyRolesNotExists, { user: user.username });
-
 		const role = await args.pick('roleName');
-		await stickyRoles.remove(user.id, role.id);
-
-		const content = args.t(LanguageKeys.Commands.Management.StickyRolesRemove, { user: user.username });
-		return send(message, content);
+		return send(message, await this.#remove(message.guild, args.t, user, role.id));
 	}
 
 	public async reset(message: GuildMessage, args: SkyraSubcommand.Args) {
-		const user = await args.pick('userName');
-
-		const stickyRoles = getStickyRoles(message.guild);
-		const roles = await stickyRoles.fetch(user.id);
-		if (!roles.length) this.error(LanguageKeys.Commands.Management.StickyRolesNotExists, { user: user.username });
-
-		await stickyRoles.clear(user.id);
-
-		const content = args.t(LanguageKeys.Commands.Management.StickyRolesReset, { user: user.username });
-		return send(message, content);
+		return send(message, await this.#reset(message.guild, args.t, await args.pick('userName')));
 	}
 
 	public async show(message: GuildMessage, args: SkyraSubcommand.Args) {
-		const user = await args.pick('userName');
+		return send(message, await this.#show(message.guild, args.t, await args.pick('userName')));
+	}
 
-		const stickyRoles = getStickyRoles(message.guild);
-		const sticky = await stickyRoles.fetch(user.id);
-		if (!sticky.length) this.error(LanguageKeys.Commands.Management.StickyRolesShowEmpty);
+	public async chatInputAdd(interaction: SkyraSubcommand.Interaction) {
+		// The user gets the role when they join back, so it needs the same checks as giving it:
+		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
+		const role = await resolveRoleOption(interaction);
+		return this.#reply(interaction, (t, user) => this.#add(interaction.guild, t, user, role.id));
+	}
 
-		const roles = message.guild.roles.cache;
-		const names = sticky.map((role) => roles.get(role)!.name);
+	public chatInputRemove(interaction: SkyraSubcommand.Interaction) {
+		const role = interaction.options.getRole('role', true);
+		assertMemberManageableRoles(interaction, [role.id]);
+		return this.#reply(interaction, (t, user) => this.#remove(interaction.guild, t, user, role.id));
+	}
 
-		const content = args.t(LanguageKeys.Commands.Management.StickyRolesShowSingle, {
-			user: user.username,
-			roles: names.map((name) => `\`${name}\``)
-		});
-		return send(message, content);
+	public chatInputReset(interaction: SkyraSubcommand.Interaction) {
+		return this.#reply(interaction, (t, user) =>
+			this.#reset(interaction.guild, t, user, (roles) => assertMemberManageableRoles(interaction, roles))
+		);
+	}
+
+	public chatInputShow(interaction: SkyraSubcommand.Interaction) {
+		return this.#reply(interaction, (t, user) => this.#show(interaction.guild, t, user));
+	}
+
+	async #reply(interaction: SkyraSubcommand.Interaction, run: (t: TFunction, user: User) => Promise<string>) {
+		const content = await run(getSupportedUserLanguageT(interaction), interaction.options.getUser('user', true));
+		return replyPrivately(interaction, content, 'sticky-roles');
+	}
+
+	async #add(guild: Guild, t: TFunction, user: User, roleId: string) {
+		await getStickyRoles(guild).add(user.id, roleId);
+		return t(Root.StickyRolesAdd, { user: user.username });
+	}
+
+	async #remove(guild: Guild, t: TFunction, user: User, roleId: string) {
+		const stickyRoles = getStickyRoles(guild);
+		const roles = await stickyRoles.fetch(user.id);
+		if (!roles.length) this.error(Root.StickyRolesNotExists, { user: user.username });
+
+		await stickyRoles.remove(user.id, roleId);
+		return t(Root.StickyRolesRemove, { user: user.username });
+	}
+
+	async #reset(guild: Guild, t: TFunction, user: User, assert?: (roles: readonly string[]) => void) {
+		const roles = await getStickyRoles(guild).clear(user.id, assert);
+		if (!roles.length) this.error(Root.StickyRolesNotExists, { user: user.username });
+
+		return t(Root.StickyRolesReset, { user: user.username });
+	}
+
+	async #show(guild: Guild, t: TFunction, user: User) {
+		const sticky = await getStickyRoles(guild).fetch(user.id);
+		if (!sticky.length) this.error(Root.StickyRolesShowEmpty);
+
+		const names = sticky.map((role) => guild.roles.cache.get(role)!.name);
+		return t(Root.StickyRolesShowSingle, { user: user.username, roles: names.map((name) => `\`${name}\``) });
 	}
 }

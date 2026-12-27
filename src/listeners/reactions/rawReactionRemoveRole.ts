@@ -1,6 +1,6 @@
 import { readSettings } from '#lib/database';
 import { Events } from '#lib/types';
-import { resolveEmojiId } from '#utils/functions';
+import { findReactionRole } from '#utils/functions';
 import { ApplyOptions } from '@sapphire/decorators';
 import { isGuildBasedChannel } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
@@ -12,14 +12,8 @@ export class UserListener extends Listener {
 		// If the channel is not a text channel then stop processing
 		if (!isGuildBasedChannel(channel)) return;
 
-		const emojiId = resolveEmojiId(data.emoji);
 		const settings = await readSettings(channel.guild);
-		const roleEntry = settings.reactionRoles.find(
-			(entry) =>
-				resolveEmojiId(entry.emoji) === emojiId &&
-				entry.channel === data.channel_id &&
-				(entry.message ? entry.message === data.message_id : true)
-		);
+		const roleEntry = findReactionRole(settings, data.channel_id, data.message_id, data.emoji);
 		if (!roleEntry) return;
 
 		try {

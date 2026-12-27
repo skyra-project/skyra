@@ -31,6 +31,13 @@ export abstract class ModerationGroupCommand extends SkyraCommand {
 		this.#entries = new Map(options.entries.map((entry) => [entry.name, entry]));
 	}
 
+	/**
+	 * Gets the {@link ModerationCommand} each subcommand runs, by the subcommand's name.
+	 */
+	public getSubcommands(): Map<string, ModerationCommand<any, any>> {
+		return new Map([...this.#entries.values()].map((entry) => [entry.name, this.#getCommand(entry)]));
+	}
+
 	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {
 		registry.registerChatInputCommand((builder) => {
 			applyLocalizedBuilder(builder, this.#key)

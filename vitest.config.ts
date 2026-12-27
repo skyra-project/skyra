@@ -78,9 +78,7 @@ export default defineConfig({
 				'src/lib/util/Parsers',
 				'src/lib/util/PreciseTimeout.ts',
 				'src/lib/util/PromptList.ts',
-				'src/lib/util/Security/GuildSecurity.ts',
 				'src/lib/util/Security/ModerationActions.ts',
-				'src/lib/util/Timers.ts',
 				'src/lib/weather'
 			]
 		}

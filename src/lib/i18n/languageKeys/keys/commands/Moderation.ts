@@ -66,11 +66,6 @@ export const DehoistEmbed = FT<
 	}
 >('commands/moderation:dehoistEmbed');
 export const KickNotKickable = T('commands/moderation:kickNotKickable');
-export const LockdownLock = FT<{ channel: string }>('commands/moderation:lockdownLock');
-export const LockdownLocking = FT<{ channel: string }>('commands/moderation:lockdownLocking');
-export const LockdownLocked = FT<{ channel: string }>('commands/moderation:lockdownLocked');
-export const LockdownUnlocked = FT<{ channel: string }>('commands/moderation:lockdownUnlocked');
-export const LockdownOpen = FT<{ channel: string }>('commands/moderation:lockdownOpen');
 export const MuteMuted = T('commands/moderation:muteMuted');
 export const RestrictLowlevel = T('commands/moderation:restrictLowlevel');
 export const PruneAlert = FT<{ count: number; total: number }>('commands/moderation:pruneAlert');

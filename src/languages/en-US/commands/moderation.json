@@ -16,11 +16,6 @@
 		"fieldErrorTitle": "The users we encountered an error for:"
 	},
 	"kickNotKickable": "The target is not kickable for me.",
-	"lockdownLock": "The channel {{channel}} is now locked.",
-	"lockdownLocking": "{{LOADING}} Locking the channel {{channel}}... I might not be able to reply after this.",
-	"lockdownLocked": "The channel {{channel}} was already locked.",
-	"lockdownUnlocked": "The channel {{channel}} was not locked.",
-	"lockdownOpen": "The lockdown for the channel {{channel}} has been released.",
 	"muteMuted": "The target user is already muted.",
 	"muteUserNotMuted": "This user is not muted.",
 	"restrictLowlevel": "{{REDCROSS}} I'm sorry, there is no restriction role configured. Please ask an Administrator or the server owner to set it up.",
@@ -125,7 +120,7 @@
 			"unlock Role TextChannel",
 			"Role TextChannel Duration"
 		],
-		"extendedHelp": "This command requires **{{MANAGE_CHANNELS, permissions}}** in order to be able to manage the permissions for a channel.\nThis command removes the permission **{{SEND_MESSAGES, permissions}}** to the `@everyone` role so nobody but the members with roles that have their own overrides (besides administrators, who bypass channel overrides) can send messages.\nOptionally, you can pass time as second argument.",
+		"extendedHelp": "Stops a role from sending messages and creating threads in a channel, or from joining it if it's a voice channel. Unlocking gives back the permissions the role had before.\nRoles with their own overrides and administrators can still talk.\nOptionally, you can set a duration of up to a month, after which the channel unlocks by itself.",
 		"explainedUsage": [
 			[
 				"lock/unlock",
@@ -151,7 +146,7 @@
 			"unlock #general",
 			"lock Members #general"
 		],
-		"reminder": "If your members need a role such as \"member\" to send messages in the channel to begin with then this command will not work. It is in our backlog of work to add make the role that should be locked configurable."
+		"reminder": "If your members need a role such as \"Member\" to send messages in the channel, lock that role instead."
 	},
 	"muteDescription": "Mute a user in all text and voice channels.",
 	"muteExtended": {

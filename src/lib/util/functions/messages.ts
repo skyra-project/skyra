@@ -170,7 +170,7 @@ async function promptConfirmationReaction(message: NonGroupMessage, response: No
 	return reactions.size === 0 ? null : reactions.firstKey() === PromptConfirmationReactions.Yes;
 }
 
-const promptConfirmationMessageRegExp = /^y|yes?|yeah?$/i;
+const promptConfirmationMessageRegExp = /^(y|ya|ye|yea|yes|yeah|yep|yup)\b/i;
 async function promptConfirmationMessage(message: NonGroupMessage, response: NonGroupMessage, options: PromptConfirmationMessageOptions) {
 	const target = container.client.users.resolveId(options.target ?? message.author);
 	const messages = await response.channel.awaitMessages({ filter: (message) => message.author.id === target, time: minutes(1), max: 1 });

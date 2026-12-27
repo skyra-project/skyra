@@ -3,5 +3,8 @@
 	"slashOnlyDetailedDescription": {
 		"extendedHelp": "This command is only available via slash commands. Please use the slash command instead."
 	},
-	"slashOnlyErrorMessage": "This command is only available via slash commands. Please use the slash command instead."
+	"slashOnlyErrorMessage": "This command is only available via slash commands. Please use the slash command instead.",
+	"prefixNotice": "Prefixes stop working on {{date}}. After that, message commands only work if you mention me first.",
+	"switchNotice": "This command is moving to slash commands. Use {{command}} instead. Message commands stop working on {{date}}.\n-# Server admins can choose who can use each command in **Server Settings** > **Integrations**.",
+	"switchNoticeRemoved": "This command is going away and has no slash command to replace it. It stops working on {{date}}, together with all message commands."
 }

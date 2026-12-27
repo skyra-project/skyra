@@ -11,7 +11,7 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 		return this.error(t(LanguageKeys.Serializers.Unsupported));
 	}
 
-	public async isValid(value: PermissionsNode, { t, entry, guild }: Serializer.UpdateContext): Promise<boolean> {
+	public async isValid(value: PermissionsNode, { t, entity, entry, guild }: Serializer.UpdateContext): Promise<boolean> {
 		// Safe-guard checks against arbitrary data
 		if (!isObject(value)) throw t(LanguageKeys.Serializers.PermissionNodeInvalid);
 		if (Object.keys(value).length !== 3) throw t(LanguageKeys.Serializers.PermissionNodeInvalid);
@@ -21,7 +21,7 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 
 		// Check for target validity
 		let target: GuildMember | Role;
-		if (entry.name === 'permissionsRoles') {
+		if (entry.property === 'permissionsRoles') {
 			const role = guild.roles.cache.get(value.id);
 			if (!role) throw t(LanguageKeys.Serializers.PermissionNodeInvalidTarget);
 			target = role;
@@ -43,25 +43,45 @@ export class UserSerializer extends Serializer<PermissionsNode> {
 
 		// Check all commands
 		const commands = this.container.stores.get('commands');
-		const checked = new Set<string>();
-		for (const allowed of value.allow) {
-			if (checked.has(allowed)) throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command: allowed });
+		// The matches, and whether all the names for each of them were already saved in the same list:
+		const checked = new Map<string, boolean>();
 
-			const match = CommandMatcher.resolve(allowed);
-			if (match === null || !this.validCommand(commands, match)) {
-				throw t(LanguageKeys.Serializers.PermissionNodeInvalidCommand, { command: allowed });
+		// The saved commands may have been removed or never matched, they must not prevent others from being changed:
+		const saved = (entity[entry.property] as readonly PermissionsNode[]).find((node) => node.id === value.id);
+		const conf = commands.get('conf') as SkyraCommand;
+
+		// Nodes with several names for the same command were accepted before, so only the new ones are rejected:
+		const kept = { allow: saved?.allow.slice() ?? [], deny: saved?.deny.slice() ?? [] };
+		const isKept = (type: 'allow' | 'deny', command: string) => {
+			const index = kept[type].indexOf(command);
+			return index !== -1 && kept[type].splice(index, 1).length === 1;
+		};
+
+		const entries = [
+			...value.allow.map((command) => ({ command, unchanged: isKept('allow', command) })),
+			...value.deny.map((command) => ({ command, unchanged: isKept('deny', command) }))
+		];
+
+		for (const { command, unchanged } of entries) {
+			const isSaved = Boolean(saved?.allow.includes(command) || saved?.deny.includes(command));
+			const match = CommandMatcher.resolve(command) ?? (isSaved ? command : null);
+			// They are matched as they are saved, so names with a different case would do nothing:
+			const matches = isSaved || CommandMatcher.matchesAnyCommand(command);
+			if (match === null || !matches || !this.validCommand(commands, match)) {
+				throw t(LanguageKeys.Serializers.PermissionNodeInvalidCommand, { command });
 			}
-			checked.add(match);
+
+			if (checked.has(match) && !(unchanged && checked.get(match))) {
+				throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command });
+			}
+
+			checked.set(match, unchanged);
 		}
 
-		for (const denied of value.deny) {
-			if (checked.has(denied)) throw t(LanguageKeys.Serializers.PermissionNodeDuplicatedCommand, { command: denied });
-
-			const match = CommandMatcher.resolve(denied);
-			if (match === null || !this.validCommand(commands, match)) {
-				throw t(LanguageKeys.Serializers.PermissionNodeInvalidCommand, { command: denied });
-			}
-			checked.add(match);
+		// Denying `conf` to everyone would leave only the owner with access to the dashboard:
+		const locksOut = value.deny.find((command) => !saved?.deny.includes(command) && CommandMatcher.match(command, conf));
+		if (target.id === guild.id && locksOut !== undefined) {
+			throw t(LanguageKeys.Serializers.PermissionNodeSecurityGuarded, { command: conf.name });
 		}
 
 		return true;

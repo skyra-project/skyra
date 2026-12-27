@@ -45,7 +45,7 @@ export class UserCommand extends SkyraCommand {
 			await ModerationActions.mute.setup(message);
 
 			const content = t(LanguageKeys.Commands.Moderation.Success);
-			await send(message, content);
+			return send(message, content);
 		} else {
 			const content = t(LanguageKeys.Commands.Management.CommandHandlerAborted);
 			await send(message, content);

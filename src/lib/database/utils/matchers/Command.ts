@@ -47,6 +47,13 @@ export function match(name: string, command: SkyraCommand): boolean {
 	return matchNameCategoryAndSubCategory(subCategoryRest, category, subCategory, command);
 }
 
+/**
+ * Whether a name matches any command as it is written. {@link resolve} is more lenient, as it ignores the case.
+ */
+export function matchesAnyCommand(name: string): boolean {
+	return container.stores.get('commands').some((command) => match(name, command as SkyraCommand));
+}
+
 function resolveCategory(commands: CommandStore, category: string): string | null {
 	const scanned = new Set<string>();
 	const lowerCaseCategory = category.toLowerCase();

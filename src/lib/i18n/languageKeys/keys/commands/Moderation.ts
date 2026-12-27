@@ -90,7 +90,7 @@ export const GuildBansEmpty = T('errors:guildBansEmpty');
 export const GuildBansNotFound = T('errors:guildBansNotFound');
 export const GuildMemberNotVoicechannel = T('errors:guildMemberNotVoicechannel');
 export const ModerationFailed = FT<{ users: string; count: number }>('commands/moderation:moderationFailed');
-export const ModerationDmFooter = T('commands/moderation:moderationDmFooter');
+export const ModerationDmCommandFooter = T('commands/moderation:moderationDmCommandFooter');
 export const ModerationDmDescription = FT<{ guild: string; title: string; reason: string | null; duration: number | null }>(
 	'commands/moderation:moderationDmDescription'
 );

@@ -4,7 +4,7 @@ import { getSupportedUserLanguageT } from '#lib/i18n/translate';
 import { SkyraSubcommand } from '#lib/structures';
 import { PermissionLevels, type GuildMessage } from '#lib/types';
 import { replyPrivately } from '#utils/functions';
-import { assertManageableRoles, assertMemberPermissions } from '#utils/moderation-utilities';
+import { assertManageableRoles, assertMemberManageableRoles, assertMemberPermissions } from '#utils/moderation-utilities';
 import { ApplyOptions } from '@sapphire/decorators';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
@@ -88,13 +88,17 @@ export class UserCommand extends SkyraSubcommand {
 		const sets = await this.#getUniqueRoleSets(interaction.guild);
 		if (!sets.some((set) => set.name === name)) this.error(Root.RoleSetResetNotExists, { name });
 
-		return replyPrivately(interaction, await this.removeRoles(interaction.guild, t, name, roles), 'role-sets');
+		const content = await this.removeRoles(interaction.guild, t, name, roles, (ids) => assertMemberManageableRoles(interaction, ids));
+		return replyPrivately(interaction, content, 'role-sets');
 	}
 
 	public async chatInputReset(interaction: SkyraSubcommand.Interaction) {
 		const t = getSupportedUserLanguageT(interaction);
 		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
-		return replyPrivately(interaction, await this.resetSets(interaction.guild, t, interaction.options.getString('name')), 'role-sets');
+		const content = await this.resetSets(interaction.guild, t, interaction.options.getString('name'), (ids) =>
+			assertMemberManageableRoles(interaction, ids)
+		);
+		return replyPrivately(interaction, content, 'role-sets');
 	}
 
 	public async chatInputList(interaction: SkyraSubcommand.Interaction) {
@@ -166,34 +170,42 @@ export class UserCommand extends SkyraSubcommand {
 		return roles;
 	}
 
-	private async removeRoles(guild: Guild, t: TFunction, name: string, roles: readonly Role[]) {
+	private async removeRoles(guild: Guild, t: TFunction, name: string, roles: readonly Role[], validate?: (ids: readonly string[]) => void) {
 		// Get all rolesets from settings and check if there is an existing set with the name provided by the user
-		await writeSettings(guild, (settings) => ({
+		await writeSettings(guild, (settings) => {
+			const removed = new Set(roles.map((role) => role.id));
+			validate?.(settings.rolesUniqueRoleSets.filter((set) => set.name === name).flatMap((set) => set.roles.filter((id) => removed.has(id))));
+
 			// The set does exist so we want to only REMOVE provided roles from it
 			// Create a new array that we can use to overwrite the existing one in settings
-			rolesUniqueRoleSets: settings.rolesUniqueRoleSets.map((set) =>
-				set.name === name ? { name, roles: set.roles.filter((id: string) => !roles.find((role) => role.id === id)) } : set
-			)
-		}));
+			return {
+				rolesUniqueRoleSets: settings.rolesUniqueRoleSets.map((set) =>
+					set.name === name ? { name, roles: set.roles.filter((id) => !removed.has(id)) } : set
+				)
+			};
+		});
 
 		return t(Root.RoleSetRemoved, { name, roles: roles.map((role) => role.name) });
 	}
 
-	private async resetSets(guild: Guild, t: TFunction, name: string | null) {
-		// Get all rolesets from settings and check if there is an existing set with the name provided by the user
-		const sets = await this.#getUniqueRoleSets(guild);
-		if (sets.length === 0) this.error(Root.RoleSetResetEmpty);
+	private async resetSets(guild: Guild, t: TFunction, name: string | null, validate?: (ids: readonly string[]) => void) {
+		await writeSettings(guild, ({ rolesUniqueRoleSets: sets }) => {
+			if (sets.length === 0) this.error(Root.RoleSetResetEmpty);
 
-		if (!name) {
-			await writeSettings(guild, { rolesUniqueRoleSets: [] });
-			return t(Root.RoleSetResetAll);
-		}
+			if (!name) {
+				validate?.(sets.flatMap((set) => set.roles));
+				return { rolesUniqueRoleSets: [] };
+			}
 
-		const arrayIndex = sets.findIndex((set) => set.name === name);
-		if (arrayIndex === -1) this.error(Root.RoleSetResetNotExists, { name });
+			// Check if there is an existing set with the name provided by the user
+			const arrayIndex = sets.findIndex((set) => set.name === name);
+			if (arrayIndex === -1) this.error(Root.RoleSetResetNotExists, { name });
 
-		await writeSettings(guild, { rolesUniqueRoleSets: sets.toSpliced(arrayIndex, 1) });
-		return t(Root.RoleSetResetGroup, { name });
+			validate?.(sets[arrayIndex].roles);
+			return { rolesUniqueRoleSets: sets.toSpliced(arrayIndex, 1) };
+		});
+
+		return name ? t(Root.RoleSetResetGroup, { name }) : t(Root.RoleSetResetAll);
 	}
 
 	private async handleList(guild: Guild, t: TFunction) {

@@ -11,7 +11,7 @@ type ValueType = null;
 	aliases: ['vk', 'vkick'],
 	description: LanguageKeys.Commands.Moderation.VoiceKickDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.VoiceKickExtended,
-	requiredClientPermissions: [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers],
+	requiredClientPermissions: [PermissionFlagsBits.MoveMembers],
 	requiredMember: true,
 	type: TypeVariation.VoiceKick
 })

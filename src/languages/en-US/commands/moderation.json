@@ -42,7 +42,7 @@
 		"usages": [
 			"reset/Seconds/Duration"
 		],
-		"extendedHelp": "This command requires **{{MANAGE_CHANNELS, permissions}}** and will modify the channel's ratelimit per user to any value between 0 and 6 hours.",
+		"extendedHelp": "This command requires **{{ManageChannels, permissions}}** and will modify the channel's ratelimit per user to any value between 0 and 6 hours.",
 		"examples": [
 			"0",
 			"reset",
@@ -170,7 +170,7 @@
 				"The reason for the mute. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be muted.\nThis action can be optionally timed to create a temporary mute. This action saves a member's roles temporarily and will be granted to the user after the unmute.\nThe muted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be muted.\nThis action can be optionally timed to create a temporary mute. This action saves a member's roles temporarily and will be granted to the user after the unmute.\nThe muted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
 		"examples": [
 			"@Alphonse",
 			"@Alphonse Spamming all channels",
@@ -204,7 +204,7 @@
 				"The reason for this nickname change. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_NICKNAMES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner nickname cannot be changed.",
+		"extendedHelp": "This command requires **{{ManageNicknames, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner nickname cannot be changed.",
 		"examples": [
 			"@Pete peeehteeerrr",
 			"@ꓑ𝗲੮ẻ Pete Unmentionable name"
@@ -238,7 +238,7 @@
 				"The reason for adding this role. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner roles cannot be changed.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner roles cannot be changed.",
 		"examples": [
 			"@John member",
 			"@John member Make John a member"
@@ -271,7 +271,7 @@
 				"The reason for removing this role. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner roles cannot be changed.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner roles cannot be changed.",
 		"examples": [
 			"@Paula member",
 			"@Paula member Remove member permissions from Paula"
@@ -286,7 +286,7 @@
 			"Amount User after/before Message",
 			"Amount --silent"
 		],
-		"extendedHelp": "This command deletes the given amount of messages given a filter within the last 100 messages sent in the channel the command has been run.\nOptionally, you can add `--silent` to tell Skyra not to send a response message.",
+		"extendedHelp": "This command deletes the given amount of messages given a filter within the last 100 messages sent in the channel the command has been run.",
 		"explainedUsage": [
 			[
 				"Amount",
@@ -395,7 +395,7 @@
 				"The reason for adding this restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
 		"examples": [
 			"@Pete",
 			"@Pete Sending weird images",
@@ -424,7 +424,7 @@
 				"The reason for adding this restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
 		"examples": [
 			"@Pete",
 			"@Pete Sending weird links",
@@ -454,7 +454,7 @@
 				"The reason for adding this restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
 		"examples": [
 			"@Pete",
 			"@Pete Spamming external emojis",
@@ -484,7 +484,7 @@
 				"The reason for adding this restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
 		"examples": [
 			"@Pete",
 			"@Pete Spamming reactions",
@@ -513,7 +513,7 @@
 				"The reason for adding this restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}**, and only members with lower role hierarchy position can be managed by me.\nNo, the server's owner cannot be restricted.\nThis action can be optionally timed to create a temporary restriction.\nThe restricted role is **sticky**, if the user tries to remove it by rejoining the server, it will be added back.",
 		"examples": [
 			"@Pete",
 			"@Pete Earraping in general voice channels",
@@ -640,7 +640,7 @@
 				"The reason for the mute removal. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}** and removes a user from the muted people's list, and gives the old roles back if the user had them.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}** and removes a user from the muted people's list, and gives the old roles back if the user had them.",
 		"examples": [
 			"@Pete",
 			"@Pete (Insert random joke here)."
@@ -663,7 +663,7 @@
 				"The reason for the removal of the attachment restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}** and removes a user from the restricted people's list.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}** and removes a user from the restricted people's list.",
 		"examples": [
 			"@Pete"
 		]
@@ -685,7 +685,7 @@
 				"The reason for the removal of the embed restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}** and removes a user from the restricted people's list.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}** and removes a user from the restricted people's list.",
 		"examples": [
 			"@Pete"
 		]
@@ -707,7 +707,7 @@
 				"The reason for the removal of the emoji restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}** and removes a user from the restricted people's list.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}** and removes a user from the restricted people's list.",
 		"examples": [
 			"@Pete"
 		]
@@ -729,7 +729,7 @@
 				"The reason for the removal of the reaction restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}** and removes a user from the restricted people's list.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}** and removes a user from the restricted people's list.",
 		"examples": [
 			"@Pete"
 		]
@@ -751,7 +751,7 @@
 				"The reason for the removal of the voice restriction. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MANAGE_ROLES, permissions}}** and removes a user from the restricted people's list.",
+		"extendedHelp": "This command requires **{{ManageRoles, permissions}}** and removes a user from the restricted people's list.",
 		"examples": [
 			"@Pete"
 		]
@@ -800,7 +800,7 @@
 				"The reason for adding this voice mute. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MUTE_MEMBERS, permissions}}**, and only members with lower role hierarchy position can be silenced by me.\nNo, the server's owner cannot be silenced.\nThis action can be optionally timed to create a temporary voice mute.",
+		"extendedHelp": "This command requires **{{MuteMembers, permissions}}**, and only members with lower role hierarchy position can be silenced by me.\nNo, the server's owner cannot be silenced.\nThis action can be optionally timed to create a temporary voice mute.",
 		"examples": [
 			"@Pete",
 			"@Pete Singing too loud",
@@ -825,7 +825,7 @@
 				"The reason for kicking the user(s) from the voice channel. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires the permissions **{{MANAGE_CHANNELS, permissions}}** to create a temporary (hidden) voice channel, and **{{MOVE_MEMBERS, permissions}}** to move the user to the temporary channel.\nAfter this, the channel is quickly deleted, making the user leave the voice channel.\nFor scared moderators, this command has almost no impact in the average user, as the channel is created in a way only me and the selected user can see and join, then quickly deleted.",
+		"extendedHelp": "This command requires **{{MoveMembers, permissions}}** and disconnects the user from their voice channel. They can join again if they have access to it.",
 		"examples": [
 			"@Pete",
 			"@Pete Spamming all channels"
@@ -848,7 +848,7 @@
 				"The reason for removing the voice mute. This will also show in the server's audit logs."
 			]
 		],
-		"extendedHelp": "This command requires **{{MUTE_MEMBERS, permissions}}**, and only members with lower role hierarchy position can be un-silenced by me.\nNo, the server's owner cannot be un-silenced.",
+		"extendedHelp": "This command requires **{{MuteMembers, permissions}}**, and only members with lower role hierarchy position can be un-silenced by me.\nNo, the server's owner cannot be un-silenced.",
 		"examples": [
 			"@Pete",
 			"@Pete Appealed his times signing hear rape."

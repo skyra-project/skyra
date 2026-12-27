@@ -10,9 +10,12 @@
 			[
 				"User",
 				"The user to get the avatar for. Defaults to you yourself."
+			],
+			[
+				"--size=Size",
+				"The size of the avatar."
 			]
-		],
-		"reminder": "Use the --size flag to change the avatar's size."
+		]
 	},
 	"avatarNone": "The user does not have an avatar set.",
 	"voteDescription": "Simplified reaction-based vote.",

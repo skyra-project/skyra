@@ -165,12 +165,15 @@ export class UserCommand extends SkyraCommand {
 	private getInvite() {
 		return this.container.client.generateInvite({
 			scopes: [OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands],
+			// `Connect`, the thread permissions and `UseExternalStickers` are here because Skyra can only deny to others
+			// what she has herself, which `/lockdown` and `/restrict` do:
 			permissions:
 				PermissionFlagsBits.AddReactions |
 				PermissionFlagsBits.AttachFiles |
 				PermissionFlagsBits.BanMembers |
-				PermissionFlagsBits.ChangeNickname |
-				PermissionFlagsBits.DeafenMembers |
+				PermissionFlagsBits.Connect |
+				PermissionFlagsBits.CreatePrivateThreads |
+				PermissionFlagsBits.CreatePublicThreads |
 				PermissionFlagsBits.EmbedLinks |
 				PermissionFlagsBits.KickMembers |
 				PermissionFlagsBits.ManageChannels |
@@ -178,12 +181,15 @@ export class UserCommand extends SkyraCommand {
 				PermissionFlagsBits.ManageNicknames |
 				PermissionFlagsBits.ManageRoles |
 				PermissionFlagsBits.ManageThreads |
+				PermissionFlagsBits.ModerateMembers |
 				PermissionFlagsBits.MoveMembers |
 				PermissionFlagsBits.MuteMembers |
 				PermissionFlagsBits.ReadMessageHistory |
 				PermissionFlagsBits.SendMessages |
 				PermissionFlagsBits.SendMessagesInThreads |
 				PermissionFlagsBits.UseExternalEmojis |
+				PermissionFlagsBits.UseExternalStickers |
+				PermissionFlagsBits.ViewAuditLog |
 				PermissionFlagsBits.ViewChannel
 		});
 	}

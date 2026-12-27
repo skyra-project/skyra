@@ -249,8 +249,10 @@ export class UserCommand extends SkyraSubcommand {
 		assert?.(entry);
 
 		// The same reaction role may have been added more than once:
-		const id = this.getEntryId(entry);
-		await trx.write({ reactionRoles: trx.settings.reactionRoles.filter((other) => this.getEntryId(other) !== id) }).submit();
+		const emojiId = resolveEmojiId(entry.emoji);
+		const isSame = ({ channel, emoji, message, role }: ReactionRole) =>
+			channel === entry.channel && message === entry.message && role === entry.role && resolveEmojiId(emoji) === emojiId;
+		await trx.write({ reactionRoles: trx.settings.reactionRoles.filter((other) => !isSame(other)) }).submit();
 		return t(Root.ManageReactionRolesRemove, { emoji: getEmojiTextFormat(entry.emoji), url: this.getUrl(entry, guild) });
 	}
 

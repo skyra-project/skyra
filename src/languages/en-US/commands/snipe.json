@@ -2,5 +2,6 @@
 	"name": "snipe",
 	"description": "Retrieve the last recently deleted message from a channel",
 	"messageEmpty": "There are no sniped messages in this channel.",
-	"embedTitle": "Sniped Message"
+	"embedTitle": "Sniped Message",
+	"removalNotice": "-# {{command}} is going away and won't be replaced. It stops working on {{date}}."
 }

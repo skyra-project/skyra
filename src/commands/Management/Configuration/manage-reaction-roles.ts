@@ -83,6 +83,11 @@ export class UserCommand extends SkyraSubcommand {
 	public async chatInputAdd(interaction: SkyraSubcommand.Interaction) {
 		assertMemberPermissions(interaction, PermissionFlagsBits.ManageRoles);
 		const t = getSupportedUserLanguageT(interaction);
+		const me = await interaction.guild.members.fetchMe();
+		if (!me.permissions.has(PermissionFlagsBits.ManageRoles)) {
+			throw t(LanguageKeys.Preconditions.ClientPermissions, { missing: ['ManageRoles'] });
+		}
+
 		const role = await resolveRoleOption(interaction);
 		const emoji = getEmojiObject(interaction.options.getString('emoji', true).trim());
 		if (!emoji) throw t(Root.ReactionRolesInvalidEmoji);

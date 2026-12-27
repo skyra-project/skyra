@@ -21,5 +21,5 @@
 		"{{LOADING}} Tuning in to the right frequencies...",
 		"{{LOADING}} Reticulating splines..."
 	],
-	"prefixReminder": "The prefix in this server is set to: `{{prefix}}`"
+	"mentionReminder": "Prefixes no longer work. Type `/` to see my slash commands.\nMessage commands still work until {{date}}, but only if you mention me first, like `{{prefix}}ban`."
 }

@@ -62,7 +62,6 @@
 	"setMessageUpdateLogsSet": "Successfully set the message update logs channel to {{channel}}.",
 	"setMessageDeleteLogsSet": "Successfully set the message delete logs channel to {{channel}}.",
 	"setModLogsSet": "Successfully set the mod logs channel to {{channel}}.",
-	"setPrefixSet": "Successfully set the prefix to `{{prefix}}`. Use `{{prefix}}setPrefix NewPrefix` to change it again.",
 	"stickyRolesNotExists": "The user {{user}} does not have any sticky roles or does not have the specified one.",
 	"stickyRolesReset": "Successfully removed all sticky roles from {{user}}.",
 	"stickyRolesRemove": "Successfully removed the specified role from {{user}}.",
@@ -350,23 +349,9 @@
 			"here"
 		]
 	},
-	"setprefixDescription": "Set Skyra's prefix.",
-	"setprefixExtended": {
-		"usages": [
-			"Prefix"
-		],
-		"extendedHelp": "This command helps you setting up Skyra's prefix. A prefix is an affix that is added in front of the word, in this case, the message.\nIt allows bots to distinguish between a regular message and a command. By nature, the prefix between should be different to avoid conflicts.\nIf you forget Skyra's prefix, simply mention her with nothing else and she will tell you the current prefix.\nAlternatively, you can prefix the commands with her name and a comma (for example `Skyra, ping`).",
-		"explainedUsage": [
-			[
-				"Prefix",
-				"The prefix to set. Default one in Skyra is `{{DEFAULT_PREFIX}}`."
-			]
-		],
-		"reminder": "Your prefix should only contain characters everyone can write and type.",
-		"examples": [
-			"&",
-			"="
-		]
+	"setprefixRemovedDescription": "Prefixes no longer work, use slash commands instead.",
+	"setprefixRemovedExtended": {
+		"extendedHelp": "Prefixes no longer work, so there is nothing to set. Type `/` to see Skyra's slash commands.\nUntil message commands are removed, they still work if you mention Skyra first."
 	},
 	"guildInfoDescription": "Check the information of the server.",
 	"guildInfoExtended": {

@@ -3,8 +3,8 @@ import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { SkyraCommand } from '#lib/structures';
 import { isGuildMessage, isPrivateMessage } from '#utils/common';
 import { getColor, splitMessage } from '#utils/util';
+import { getDisplayPrefix } from '#utils/slash-commands';
 import { ApplyOptions, RequiresClientPermissions } from '@sapphire/decorators';
-import { UserOrMemberMentionRegex } from '@sapphire/discord-utilities';
 import { PaginatedMessage } from '@sapphire/discord.js-utilities';
 import { Args, Result, container, type MessageCommand } from '@sapphire/framework';
 import { send } from '@sapphire/plugin-editable-commands';
@@ -33,32 +33,26 @@ function sortCommandsAlphabetically(_: SkyraCommand[], __: SkyraCommand[], first
 	guarded: true
 })
 export class UserCommand extends SkyraCommand {
-	public override async messageRun(message: Message, args: SkyraCommand.Args, context: SkyraCommand.RunContext) {
+	public override async messageRun(message: Message, args: SkyraCommand.Args) {
 		if (args.finished) {
 			if (args.getFlags('cat', 'categories')) return this.helpCategories(message, args);
-			if (args.getFlags('all')) return this.all(message, args, context);
+			if (args.getFlags('all')) return this.all(message, args);
 		}
 
 		const category = await args.pickResult(UserCommand.categories);
-		if (category.isOk()) return this.display(message, args, category.unwrap() - 1, context);
+		if (category.isOk()) return this.display(message, args, category.unwrap() - 1);
 
 		const page = await args.pickResult('integer', { minimum: 0 });
-		if (page.isOk()) return this.display(message, args, page.unwrap() - 1, context);
+		if (page.isOk()) return this.display(message, args, page.unwrap() - 1);
 
 		// Handle case for a single command
 		const command = await args.pickResult('commandName');
 		if (command.isOk()) {
-			const embed = await this.buildCommandHelp(message, args, command.unwrap(), this.getCommandPrefix(context));
+			const embed = await this.buildCommandHelp(message, args, command.unwrap(), getDisplayPrefix());
 			return send(message, { embeds: [embed] });
 		}
 
-		return this.display(message, args, null, context);
-	}
-
-	private getCommandPrefix(context: SkyraCommand.RunContext): string {
-		return (context.prefix instanceof RegExp && !context.commandPrefix.endsWith(' ')) || UserOrMemberMentionRegex.test(context.commandPrefix)
-			? `${context.commandPrefix} `
-			: context.commandPrefix;
+		return this.display(message, args, null);
 	}
 
 	private async helpCategories(message: Message, args: SkyraCommand.Args) {
@@ -76,8 +70,8 @@ export class UserCommand extends SkyraCommand {
 		return send(message, content);
 	}
 
-	private async all(message: Message, args: SkyraCommand.Args, context: SkyraCommand.RunContext) {
-		const fullContent = await this.buildHelp(message, args.t, this.getCommandPrefix(context));
+	private async all(message: Message, args: SkyraCommand.Args) {
+		const fullContent = await this.buildHelp(message, args.t, getDisplayPrefix());
 		const contents = splitMessage(fullContent, { char: '\n', maxLength: 2000 });
 
 		for (const content of contents) {
@@ -92,8 +86,8 @@ export class UserCommand extends SkyraCommand {
 	}
 
 	@RequiresClientPermissions(PermissionFlagsBits.EmbedLinks)
-	private async display(message: Message, args: SkyraCommand.Args, index: number | null, context: SkyraCommand.RunContext) {
-		const prefix = this.getCommandPrefix(context);
+	private async display(message: Message, args: SkyraCommand.Args, index: number | null) {
+		const prefix = getDisplayPrefix();
 
 		const content = args.t(LanguageKeys.Commands.General.HelpAllFlag, { prefix });
 

@@ -5,7 +5,7 @@ import { getT } from '#lib/i18n/translate';
 import type { SkyraCommand } from '#lib/structures';
 import { PermissionLevels } from '#lib/types';
 import { seconds } from '#utils/common';
-import { getChatInputCommandData, getChatInputCommandName } from '#utils/slash-commands';
+import { getChatInputCommandData, getChatInputCommandName, getDisplayPrefix } from '#utils/slash-commands';
 import type { Command } from '@sapphire/framework';
 import { Route } from '@sapphire/plugin-api';
 import type { TFunction } from '@sapphire/plugin-i18next';
@@ -39,7 +39,7 @@ export class UserRoute extends Route {
 		const slashOnly = command.detailedDescription === LanguageKeys.Commands.Shared.SlashOnlyDetailedDescription;
 		const data = getChatInputCommandData(command);
 		const locale = t.lng as Locale;
-		const help = slashOnly ? {} : t(command.detailedDescription, { prefix: process.env.CLIENT_PREFIX });
+		const help = slashOnly ? {} : t(command.detailedDescription, { prefix: getDisplayPrefix() });
 		return {
 			category: command.category,
 			description: t(command.description),

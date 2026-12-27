@@ -143,7 +143,6 @@ declare module '@skyra/env-utilities' {
 		CLIENT_NAME: string;
 		CLIENT_VERSION: string;
 		CLIENT_PREFIX: string;
-		CLIENT_REGEX_PREFIX: string;
 		CLIENT_OWNERS: ArrayString;
 		CLIENT_ID: string;
 		CLIENT_SHARDS: string;

@@ -6,12 +6,11 @@ import { ScheduleManager, TaskStore } from '#lib/schedule';
 import { AnalyticsData, InviteStore } from '#lib/structures';
 import type { LongLivingReactionCollector } from '#lib/util/LongLivingReactionCollector';
 import { CLIENT_OPTIONS, WEBHOOK_ERROR } from '#root/config';
-import { isGuildMessage } from '#utils/common';
 import { Enumerable } from '@sapphire/decorators';
 import { SapphireClient, container } from '@sapphire/framework';
 import type { InternationalizationContext } from '@sapphire/plugin-i18next';
 import { envParseBoolean } from '@skyra/env-utilities';
-import { WebhookClient, type Message } from 'discord.js';
+import { WebhookClient } from 'discord.js';
 
 export class SkyraClient extends SapphireClient {
 	@Enumerable(false)
@@ -74,17 +73,6 @@ export class SkyraClient extends SapphireClient {
 		this.schedules.destroy();
 		return super.destroy();
 	}
-
-	/**
-	 * Retrieves the prefix for the guild.
-	 * @param message The message that gives context.
-	 */
-	public override fetchPrefix = async (message: Message) => {
-		if (isGuildMessage(message)) {
-			return (await readSettings(message.guild)).prefix;
-		}
-		return [process.env.CLIENT_PREFIX, ''] as readonly string[];
-	};
 
 	/**
 	 * Retrieves the language key for the message.

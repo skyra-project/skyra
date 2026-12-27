@@ -6,6 +6,7 @@ import { LongLivingReactionCollector, type LLRCData } from '#utils/LongLivingRea
 import { minutes } from '#utils/common';
 import { deleteMessage, isModerator } from '#utils/functions';
 import { cleanMentions } from '#utils/util';
+import { getDisplayPrefix } from '#utils/slash-commands';
 import { ApplyOptions } from '@sapphire/decorators';
 import { canSendMessages } from '@sapphire/discord.js-utilities';
 import { CommandOptionsRunTypeEnum } from '@sapphire/framework';
@@ -27,7 +28,7 @@ export class UserCommand extends SkyraCommand {
 	public readonly playing: Set<string> = new Set();
 	public readonly kEmojis = ['🇳', '🇾'];
 
-	public override async messageRun(message: GuildMessage, args: SkyraCommand.Args, context: SkyraCommand.RunContext) {
+	public override async messageRun(message: GuildMessage, args: SkyraCommand.Args) {
 		const autoFilled = args.getFlags('autofill');
 		const tributes = args.finished && autoFilled ? [] : args.nextSplit({ times: 50 });
 		const autoSkip = args.getFlags('autoskip');
@@ -39,7 +40,7 @@ export class UserCommand extends SkyraCommand {
 				if (author && !tributes.includes(author.username)) tributes.push(author.username);
 			}
 		} else if (tributes.length === 0) {
-			this.error(LanguageKeys.Commands.Games.GamesNoPlayers, { prefix: context.commandPrefix });
+			this.error(LanguageKeys.Commands.Games.GamesNoPlayers, { prefix: getDisplayPrefix() });
 		}
 
 		const filtered = new Set(tributes);

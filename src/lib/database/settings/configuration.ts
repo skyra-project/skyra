@@ -30,7 +30,9 @@ export function getConfiguration() {
 			description: LanguageKeys.Settings.Prefix,
 			minimum: 1,
 			maximum: 10,
-			default: envParseString('CLIENT_PREFIX')
+			default: envParseString('CLIENT_PREFIX'),
+			// Prefixes no longer work, so `/conf` hides this:
+			dashboardOnly: true
 		},
 		language: {
 			type: 'language',
@@ -41,7 +43,8 @@ export function getConfiguration() {
 			name: 'disable-natural-prefix',
 			type: 'boolean',
 			description: LanguageKeys.Settings.DisableNaturalPrefix,
-			default: false
+			default: false,
+			dashboardOnly: true
 		},
 		disabledCommands: {
 			name: 'disabled-commands',

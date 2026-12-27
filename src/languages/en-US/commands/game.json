@@ -441,7 +441,7 @@
 		]
 	},
 	"triviaIncorrect": "I am sorry, but **{{attempt}}** is not the correct answer. Better luck next time!",
-	"triviaInvalidCategory": "Invalid category: Please use `Skyra, help trivia` for a list of categories.",
+	"triviaInvalidCategory": "Invalid category: Please use `@Skyra help trivia` for a list of categories.",
 	"triviaNoAnswer": "Looks like nobody got it! The right answer was **{{correctAnswer}}**.",
 	"triviaWinner": "We have a winner! {{winner}} had a right answer with **{{correctAnswer}}**!"
 }

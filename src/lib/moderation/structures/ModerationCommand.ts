@@ -8,11 +8,11 @@ import type { ModerationManager } from '#lib/moderation/managers/ModerationManag
 import { SkyraCommand } from '#lib/structures/commands/SkyraCommand';
 import { PermissionLevels, type GuildMessage, type TypedT } from '#lib/types';
 import { asc, floatPromise, seconds } from '#utils/common';
-import { deleteMessage, isGuildOwner } from '#utils/functions';
+import { deleteMessage, getModeration, isGuildOwner } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
 import { resolveTimeSpan } from '#utils/resolvers';
 import { getImage, getTag, isUserSelf } from '#utils/util';
-import { isImageAttachment } from '@sapphire/discord.js-utilities';
+import { canSendAttachments, canSendEmbeds, isImageAttachment } from '@sapphire/discord.js-utilities';
 import { CommandOptionsRunTypeEnum, type ApplicationCommandRegistry, type Awaitable } from '@sapphire/framework';
 import { free, send } from '@sapphire/plugin-editable-commands';
 import { applyLocalizedBuilder, type TFunction } from '@sapphire/plugin-i18next';
@@ -134,6 +134,7 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 	public override async chatInputRun(interaction: ModerationCommand.Interaction): Promise<unknown> {
 		// Everything that can fail from user input is resolved before deferring, so those errors are always ephemeral:
 		const parameters = await this.resolveChatInputParameters(interaction);
+		if (parameters.imageURL) await this.assertEvidenceChannel(interaction);
 
 		const settings = await readSettings(interaction.guild);
 		const show = settings.messagesModerationMessageDisplay;
@@ -508,6 +509,16 @@ export abstract class ModerationCommand<Type extends TypeVariation, ValueType> e
 		if (!isImageAttachment(attachment)) throw getSupportedUserLanguageT(interaction)(RootCommand.EvidenceNotImage);
 		if (attachment.size > MaximumEvidenceSize) throw getSupportedUserLanguageT(interaction)(RootCommand.EvidenceTooLarge);
 		return attachment.proxyURL ?? attachment.url;
+	}
+
+	/**
+	 * Ensures that the evidence can be uploaded to the moderation logs, as Discord deletes the files of slash commands.
+	 */
+	private async assertEvidenceChannel(interaction: ModerationCommand.Interaction) {
+		const channel = await getModeration(interaction.guild).fetchChannel();
+		if (channel === null || !canSendEmbeds(channel) || !canSendAttachments(channel)) {
+			throw getSupportedUserLanguageT(interaction)(RootCommand.EvidenceNoChannel);
+		}
 	}
 
 	private resolveMessageFlags(message: GuildMessage, args: ModerationCommand.Args): ModerationCommand.SharedParameters {

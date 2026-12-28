@@ -14,6 +14,8 @@ import { DiscordAPIError, HTTPError, RESTJSONErrorCodes, type Guild, type Snowfl
 
 const Root = LanguageKeys.Commands.Moderation;
 const MaximumAuditLogReasonLength = 512;
+/** How much of a reason can be lost to not cut a word in half. */
+const MaximumAuditLogReasonLoss = 100;
 
 export abstract class ModerationAction<ContextType = never, Type extends TypeVariation = TypeVariation> {
 	/**
@@ -361,7 +363,13 @@ export abstract class ModerationAction<ContextType = never, Type extends TypeVar
 	 * Shortens a reason for the audit logs, as Discord refuses the whole action if it is too long. The case keeps it in full.
 	 */
 	protected cutReason(reason: string) {
-		return cutText(reason, MaximumAuditLogReasonLength);
+		const characters = [...reason];
+		if (characters.length <= MaximumAuditLogReasonLength) return reason;
+
+		// This cuts at the last space or punctuation, which is far from the end in a text without spaces:
+		const cut = cutText(reason, MaximumAuditLogReasonLength);
+		const isTooShort = [...cut].length < MaximumAuditLogReasonLength - MaximumAuditLogReasonLoss;
+		return isTooShort ? `${characters.slice(0, MaximumAuditLogReasonLength - 1).join('')}…` : cut;
 	}
 
 	async #buildEmbed(guild: Guild, entry: ModerationManager.Entry, data: ModerationAction.Data<ContextType>) {

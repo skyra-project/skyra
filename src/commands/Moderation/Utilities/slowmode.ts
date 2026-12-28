@@ -20,7 +20,8 @@ const MAXIMUM_DURATION = hours(6);
 	description: LanguageKeys.Commands.Moderation.SlowmodeDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.SlowmodeExtended,
 	permissionLevel: PermissionLevels.Moderator,
-	runIn: [CommandOptionsRunTypeEnum.GuildText]
+	// The slash command can change another channel, and checks its type:
+	runIn: { messageRun: [CommandOptionsRunTypeEnum.GuildText], chatInputRun: [CommandOptionsRunTypeEnum.GuildAny] }
 })
 export class UserCommand extends SkyraCommand {
 	public override registerApplicationCommands(registry: ApplicationCommandRegistry) {

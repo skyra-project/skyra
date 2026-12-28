@@ -45,7 +45,7 @@ export class UserListener extends Listener {
 
 			// Fetch the image.
 			const result = await fetch(url, FetchResultTypes.Result).catch((error) => {
-				this.container.logger.error(`${this.LogPrefix} ${url} ${error}`);
+				this.container.logger.error(this.LogPrefix, `Failed to fetch an image from message ${message.id}:`, error);
 				return null;
 			});
 			if (result === null) continue;
@@ -76,7 +76,7 @@ export class UserListener extends Listener {
 					return { embeds: [embed], files: [new AttachmentBuilder(buffer, { name: filename })] };
 				});
 			} catch (error) {
-				this.container.logger.fatal(`${this.LogPrefix} ${url} ${error}`);
+				this.container.logger.fatal(this.LogPrefix, `Failed to log an image from message ${message.id}:`, error);
 			}
 		}
 	}

@@ -27,6 +27,7 @@ export const PermissionNodeInvalidTarget = T('serializers:permissionNodeInvalidT
 export const PermissionNodeSecurityEveryoneAllows = T('serializers:permissionNodeSecurityEveryoneAllows');
 export const PermissionNodeSecurityGuarded = FT<{ command: string }, string>('serializers:permissionNodeSecurityGuarded');
 export const WordIncluded = FT<{ name: string; value: string }>('serializers:wordIncluded');
+export const WordInvalid = FT<{ value: string }>('serializers:wordInvalid');
 export const PermissionNodeSecurityOwner = T('serializers:permissionNodeSecurityOwner');
 export const ReactionRoleInvalid = T('serializers:reactionRoleInvalid');
 export const StickyRoleInvalid = T('serializers:stickyRoleInvalid');

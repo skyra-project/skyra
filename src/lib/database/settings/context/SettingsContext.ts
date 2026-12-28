@@ -3,7 +3,7 @@ import { PermissionNodeManager } from '#lib/database/settings/structures/Permiss
 import type { ReadonlyGuildData } from '#lib/database/settings/types';
 import { create } from '#utils/Security/RegexCreator';
 import { RateLimitManager } from '@sapphire/ratelimits';
-import { isNullish, isNullishOrEmpty } from '@sapphire/utilities';
+import { isNullish } from '@sapphire/utilities';
 
 export class SettingsContext {
 	readonly #adders: AdderManager;
@@ -14,7 +14,7 @@ export class SettingsContext {
 	public constructor(settings: ReadonlyGuildData) {
 		this.#adders = new AdderManager(settings);
 		this.#permissionNodes = new PermissionNodeManager(settings);
-		this.#wordFilterRegExp = isNullishOrEmpty(settings.selfmodFilterRaw) ? null : new RegExp(create(settings.selfmodFilterRaw), 'gi');
+		this.#wordFilterRegExp = createWordFilterRegExp(settings.selfmodFilterRaw);
 		this.#noMentionSpam = new RateLimitManager(settings.noMentionSpamTimePeriod * 1000, settings.noMentionSpamMentionsAllowed);
 	}
 
@@ -46,7 +46,13 @@ export class SettingsContext {
 		}
 
 		if (!isNullish(data.selfmodFilterRaw)) {
-			this.#wordFilterRegExp = isNullishOrEmpty(settings.selfmodFilterRaw) ? null : new RegExp(create(settings.selfmodFilterRaw), 'gi');
+			this.#wordFilterRegExp = createWordFilterRegExp(settings.selfmodFilterRaw);
 		}
 	}
+}
+
+function createWordFilterRegExp(words: readonly string[]) {
+	// An empty pattern would match every message:
+	const pattern = create(words);
+	return pattern === '' ? null : new RegExp(pattern, 'gi');
 }

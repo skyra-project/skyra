@@ -3,7 +3,7 @@ import { EmbedBuilder } from '@discordjs/builders';
 import { canSendEmbeds } from '@sapphire/discord.js-utilities';
 import { Listener } from '@sapphire/framework';
 import { isNullish, type Awaitable, type Nullish } from '@sapphire/utilities';
-import { DiscordAPIError, HTTPError, type Guild, type MessageCreateOptions, type TextChannel } from 'discord.js';
+import type { Guild, MessageCreateOptions, TextChannel } from 'discord.js';
 
 export class UserListener extends Listener {
 	public async run(
@@ -27,11 +27,7 @@ export class UserListener extends Listener {
 		try {
 			await channel.send(options);
 		} catch (error) {
-			this.container.logger.fatal(
-				error instanceof DiscordAPIError || error instanceof HTTPError
-					? `Failed to send '${key}' log for guild ${guild} in channel ${channel.name}. Error: [${error.status} - ${error.method} | ${error.url}] ${error.message}`
-					: `Failed to send '${key}' log for guild ${guild} in channel ${channel.name}. Error: ${(error as Error).message}`
-			);
+			this.container.logger.fatal(`Failed to send '${key}' log for guild ${guild.id} in channel ${channel.id}:`, error);
 		}
 	}
 

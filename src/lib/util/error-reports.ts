@@ -17,6 +17,9 @@ const DiscordFieldRegExp = /^[\w.[\]]+\[\w+\]: /;
 const DatabaseErrorRegExp =
 	/^[^"]*?ConnectorError\(ConnectorError \{ user_facing_error: None, kind: QueryError\(PostgresError \{ code: "[\dA-Z]{5}", (?=message: ")/;
 
+/** The code or the identifier of an error, e.g. `P2002` or `commands/moderation:roleNotAssignable`. */
+const ErrorCodeRegExp = /^[\w:/.-]{1,100}$/;
+
 /** Longer texts can take seconds to clean, and the bot waits meanwhile. */
 const MaximumLength = 20_000;
 
@@ -140,6 +143,12 @@ export function getErrorLogText(error: Error, seen = new Set<Error>()): string {
 		lines.push(`Request: ${error.method} ${cleanLinks(error.url)} (${error.status})`);
 	}
 
+	// Prisma's and Node.js' errors have a code, and the ones for the user an identifier, which their stack may not have:
+	for (const key of ['code', 'identifier']) {
+		const value: unknown = Reflect.get(error, key);
+		if (typeof value === 'string' && ErrorCodeRegExp.test(value)) lines.push(`${key}: ${value}`);
+	}
+
 	// Discord.js' builders have a list of errors as well, some with the name of the property before each:
 	for (const inner of 'errors' in error && Array.isArray(error.errors) ? error.errors.flat() : []) {
 		if (inner instanceof Error && !seen.has(inner)) lines.push(`Inner error: ${getErrorLogText(inner, seen)}`);
@@ -162,14 +171,18 @@ function getCutStack(text: string, message: string): string[] {
 
 /**
  * Turns anything into text for the logs. Objects that are not errors only show their type, as any of their properties
- * can hold what somebody typed.
+ * can hold what somebody typed. The exception is a short `error`, which is how a failed sign-in with Discord says why.
  * @param value The value to print.
  */
 export function getLogText(value: unknown): string {
 	if (value instanceof Error) return getErrorLogText(value);
 	if (typeof value === 'string') return cleanLogText(value);
+	if (!isObject(value)) return String(value);
+
 	// This does not read `constructor`, which can be one of those properties:
-	return isObject(value) ? Object.prototype.toString.call(value) : String(value);
+	const text = Object.prototype.toString.call(value);
+	const error: unknown = Reflect.get(value, 'error');
+	return typeof error === 'string' && ErrorCodeRegExp.test(error) ? `${text} (${error})` : text;
 }
 
 function isObject(value: unknown): value is object {

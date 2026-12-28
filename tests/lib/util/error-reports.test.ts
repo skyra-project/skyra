@@ -65,6 +65,8 @@ describe('error-reports', () => {
 
 	test.each([
 		[{ message: 'typed', constructor: { name: 'typed' } }, '[object Object]'],
+		[{ error: 'invalid_grant', error_description: 'typed' }, '[object Object] (invalid_grant)'],
+		[{ error: 'something typed' }, '[object Object]'],
 		[['typed'], '[object Array]'],
 		[undefined, 'undefined'],
 		['Value "typed"', 'Value <value>']
@@ -137,6 +139,16 @@ describe('error-reports', () => {
 			{}
 		);
 		expect(getErrorLogText(error)).toContain('Request: POST https://discord.com/api/v10/webhooks/1/<token> (404)');
+	});
+
+	test.each([
+		['code', 'P2002', 'code: P2002'],
+		['identifier', 'commands/moderation:roleNotAssignable', 'identifier: commands/moderation:roleNotAssignable'],
+		['code', 'something "typed"', null],
+		['code', 10015, null]
+	])('GIVEN an error with the %s %j THEN only adds a short one', (key, value, expected) => {
+		const lines = getErrorLogText(Object.assign(new Error('Failed'), { [key]: value })).split('\n');
+		expect(lines.find((line) => line.startsWith(`${key}: `)) ?? null).toBe(expected);
 	});
 
 	test('GIVEN errors that contain themselves THEN prints each once', () => {

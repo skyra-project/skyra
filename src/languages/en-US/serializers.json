@@ -28,6 +28,7 @@
 	"permissionNodeSecurityEveryoneAllows": "For security, the everyone role cannot have allows.",
 	"permissionNodeSecurityGuarded": "For security and for me to work properly, you cannot deny the usage for the command `{{command}}`.",
 	"wordIncluded": "The key `{{name}}` already includes the word `{{word}}`.",
+	"wordInvalid": "The word `{{value}}` cannot be used. It needs something other than `*` and spaces, and ranges such as `[a-z]` only work with unaccented Latin letters and numbers, from the first to the last.",
 	"permissionNodeSecurityOwner": "You cannot set permission overrides on the server owner.",
 	"reactionRoleInvalid": "Invalid reaction role data.",
 	"stickyRoleInvalid": "Invalid sticky role data.",

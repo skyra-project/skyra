@@ -28,27 +28,27 @@ if (envIsDefined('SENTRY_URL')) {
 			Sentry.rewriteFramesIntegration({ root: rootFolder })
 		]
 	});
-
-	// Sentry can throw while it reads an error, which would hide that error and stop the bot:
-	const capture = (...args: Parameters<typeof Sentry.captureException>) => {
-		try {
-			Sentry.captureException(...args);
-		} catch (error) {
-			container.logger.error('Could not send an error to Sentry:', error);
-		}
-	};
-
-	process.on('uncaughtException', (error) => {
-		container.logger.fatal('Uncaught exception:', error);
-		capture(error, { captureContext: { level: 'fatal' }, mechanism: { handled: false, type: 'onuncaughtexception' } });
-		void Sentry.close(2000).finally(() => process.exit(1));
-	});
-
-	process.on('unhandledRejection', (error) => {
-		container.logger.fatal('Unhandled rejection:', error);
-		capture(error, { mechanism: { handled: false, type: 'onunhandledrejection' } });
-	});
 }
+
+// Sentry does nothing without its URL. It can throw while it reads an error, which would hide that error and stop the bot:
+const capture = (...args: Parameters<typeof Sentry.captureException>) => {
+	try {
+		Sentry.captureException(...args);
+	} catch (error) {
+		container.logger.error('Could not send an error to Sentry:', error);
+	}
+};
+
+process.on('uncaughtException', (error) => {
+	container.logger.fatal('Uncaught exception:', error);
+	capture(error, { captureContext: { level: 'fatal' }, mechanism: { handled: false, type: 'onuncaughtexception' } });
+	void Sentry.close(2000).finally(() => process.exit(1));
+});
+
+process.on('unhandledRejection', (error) => {
+	container.logger.fatal('Unhandled rejection:', error);
+	capture(error, { mechanism: { handled: false, type: 'onunhandledrejection' } });
+});
 
 try {
 	// Login to the Discord gateway

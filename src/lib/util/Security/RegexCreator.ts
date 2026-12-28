@@ -52,9 +52,15 @@ export function create(words: readonly string[]) {
 	return patterns.join('|');
 }
 
+// A word with nothing but wildcards and spaces would match most messages.
+//
 // RegExp throws if a range is reversed. Do not swap its ends, as `[а-я]` is saved as `[a-R]`, and `[R-a]` would match most
 // messages in English. The ranges of emoji have the same problem.
-function isValidWord(word: string) {
+export function isValidWord(word: string) {
+	const start = word.startsWith(kWordBoundaryWildcard) ? 1 : 0;
+	const end = word.endsWith(kWordBoundaryWildcard) ? -1 : undefined;
+	if (word.slice(start, end).trim() === '') return false;
+
 	try {
 		new RegExp(processWordPatternsWithGroups(word));
 		return true;

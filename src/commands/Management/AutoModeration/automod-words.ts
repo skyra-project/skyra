@@ -12,6 +12,7 @@ import { IncomingType, OutgoingType } from '#lib/moderation/workers';
 import type { SkyraSubcommand } from '#lib/structures';
 import type { GuildMessage } from '#lib/types';
 import { addAutomaticFields } from '#utils/functions';
+import { isValidWord } from '#utils/Security/RegexCreator';
 import { chatInputApplicationCommandMention, type SlashCommandBuilder, type SlashCommandSubcommandBuilder } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
 import { send } from '@sapphire/plugin-editable-commands';
@@ -61,6 +62,12 @@ export class UserAutoModerationCommand extends AutoModerationCommand {
 		const { guild } = interaction;
 
 		const t = getSupportedUserLanguageT(interaction);
+		if (!isValidWord(word)) {
+			// Show what they wrote, as the word has its letters replaced:
+			const content = t(LanguageKeys.Serializers.WordInvalid, { value: interaction.options.getString('word', true) });
+			return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+		}
+
 		using trx = await writeSettingsTransaction(guild);
 		if (await this.#hasWord(trx.settings, word)) {
 			return interaction.reply({ content: t(Root.WordAddFiltered, { word }), flags: MessageFlags.Ephemeral });

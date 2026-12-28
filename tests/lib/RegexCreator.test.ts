@@ -149,6 +149,10 @@ describe('RegexCreator', () => {
 			expect(create([word])).toStrictEqual('');
 		});
 
+		test.each(['*', '**', '* *', '* '])('GIVEN %j with nothing between the wildcards THEN leaves only that word out', (word) => {
+			expect(create(['a', word, 'b'])).toStrictEqual(create(['a', 'b']));
+		});
+
 		test("GIVEN ['a'] THEN returns (?<=^|\\W)(?:a+)(?=$|\\W)", () => {
 			expect(create(['a'])).toStrictEqual('(?<=^|\\W)(?:a+)(?=$|\\W)');
 		});

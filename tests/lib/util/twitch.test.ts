@@ -3,6 +3,7 @@ import type { GuildTextBasedChannelTypes } from '@sapphire/discord.js-utilities'
 import { container } from '@sapphire/framework';
 import { Time } from '@sapphire/time-utilities';
 import { TwitchEventSubTypes } from '@skyra/twitch-helpers';
+import { DiscordAPIError } from 'discord.js';
 
 describe('sendStreamNotification', () => {
 	const { StreamOnline, StreamOffline } = TwitchEventSubTypes;
@@ -46,7 +47,16 @@ describe('sendStreamNotification', () => {
 		await sendStreamNotification('c', channel, StreamOnline, {});
 		await sendStreamNotification('c', channel, StreamOnline, {});
 		expect(send).toHaveBeenCalledTimes(2);
-		expect(error.mock.calls).toEqual([['[TWITCH] Failed to announce a stream: TypeError']]);
+		expect(error.mock.calls).toEqual([['[TWITCH] Failed to announce a stream in channel 1: TypeError']]);
+	});
+
+	test('GIVEN a notification that Discord rejects with a code THEN logs the code', async () => {
+		const error = vi.spyOn(container.logger, 'error').mockReturnValue(undefined);
+		const { send, channel } = createChannel('1');
+		send.mockRejectedValueOnce(new DiscordAPIError({ code: 50013, message: 'typed' }, 50013, 403, 'POST', 'typed', {}));
+
+		await sendStreamNotification('e', channel, StreamOnline, {});
+		expect(error.mock.calls).toEqual([['[TWITCH] Failed to announce a stream in channel 1: DiscordAPIError 50013']]);
 	});
 
 	test('GIVEN an offline notification that Discord rejects THEN does not repeat the online one', async () => {

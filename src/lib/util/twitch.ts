@@ -4,7 +4,7 @@ import { container } from '@sapphire/framework';
 import { RateLimitManager } from '@sapphire/ratelimits';
 import { Time } from '@sapphire/time-utilities';
 import { TwitchEventSubTypes } from '@skyra/twitch-helpers';
-import type { MessageCreateOptions } from 'discord.js';
+import { DiscordAPIError, type MessageCreateOptions } from 'discord.js';
 
 const manager = new RateLimitManager(Time.Minute * 10, 1);
 const queues = new Map<string, AsyncQueue>();
@@ -34,8 +34,9 @@ export async function sendStreamNotification(
 		// After an offline notification, the channel has to know if the stream comes back
 		if (type === TwitchEventSubTypes.StreamOffline) manager.delete(`${id}-${TwitchEventSubTypes.StreamOnline}`);
 	} catch (error) {
-		// Only log the type, as the rest of the error can have the request or the stream's details.
-		container.logger.error(`[TWITCH] Failed to announce a stream: ${(error as Error).constructor.name}`);
+		// Only log the type and Discord's code, as the rest of the error can have the request or the stream's details.
+		const code = error instanceof DiscordAPIError ? ` ${error.code}` : '';
+		container.logger.error(`[TWITCH] Failed to announce a stream in channel ${channel.id}: ${(error as Error).constructor.name}${code}`);
 	} finally {
 		queue.shift();
 		if (queue.remaining === 0) queues.delete(id);

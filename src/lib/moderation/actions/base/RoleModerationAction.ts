@@ -1,16 +1,20 @@
-import { readSettings, writeSettings, writeSettingsTransaction } from '#lib/database';
+import { readSettings, writeSettings, writeSettingsTransaction, type ReadonlyGuildData, type StickyRole } from '#lib/database';
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
+import { getReplacedRoles, withoutReplacedRoles } from '#lib/moderation/managers/StickyRoleManager';
 import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
-import { resolveOnErrorCodes } from '#utils/common';
-import { getCodeStyle, getStickyRoles, promptConfirmation } from '#utils/functions';
+import { isUnknownChannel, resolveOnErrorCodes } from '#utils/common';
+import { getCodeStyle, getModeration, getStickyRoles, promptConfirmation } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
-import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
+import { AsyncQueue } from '@sapphire/async-queue';
+import { GuildLimits, isCategoryChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
+import type { TFunction } from '@sapphire/plugin-i18next';
 import { isNullish } from '@sapphire/utilities';
 import {
+	Collection,
 	DiscordAPIError,
 	Guild,
 	GuildMember,
@@ -19,10 +23,13 @@ import {
 	RESTJSONErrorCodes,
 	Role,
 	inlineCode,
+	roleMention,
 	type NonThreadGuildBasedChannel,
 	type PermissionOverwriteOptions,
 	type RoleData,
-	type Snowflake
+	type RoleResolvable,
+	type Snowflake,
+	type User
 } from 'discord.js';
 
 const Root = LanguageKeys.Commands.Moderation;
@@ -83,7 +90,10 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		if (isNullish(roleId)) return false;
 
 		const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
-		return !isNullish(member) && member.roles.cache.has(roleId);
+		if (isNullish(member)) return false;
+
+		const replaced = await getStickyRoles(guild).getReplaced(userId, roleId);
+		return member.roles.cache.hasAny(roleId, ...replaced);
 	}
 
 	/**
@@ -91,23 +101,14 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param message - The guild message that triggered the setup.
 	 * @param guild - The guild where the setup is being performed.
-	 * @returns A Promise that resolves once the setup is complete.
+	 * @returns What to tell about the channels that could not be updated, or `null` if there are none.
 	 * @throws {UserError} If a mute role already exists or if there are too many roles in the guild.
 	 */
 	public async setup(message: GuildMessage) {
 		const { guild } = message;
+		const role = await this.createRole(guild, message.author);
+
 		const settings = await readSettings(guild);
-		const roleId = settings[this.roleKey];
-		if (roleId && guild.roles.cache.has(roleId)) throw new UserError({ identifier: Root.ActionSetupMuteExists });
-		if (guild.roles.cache.size >= GuildLimits.MaximumRoles) throw new UserError({ identifier: Root.ActionSetupTooManyRoles });
-
-		const role = await guild.roles.create({
-			...this.roleData,
-			reason: `[Role Setup] Authorized by ${message.author.username} (${message.author.id}).`
-		});
-		using trx = await writeSettingsTransaction(guild);
-		await trx.write({ [this.roleKey]: role.id }).submit();
-
 		const t = getT(settings.language);
 		const manageableChannelCount = guild.channels.cache.reduce(
 			(acc, channel) => (!isThreadChannel(channel) && channel.manageable ? acc + 1 : acc),
@@ -116,8 +117,86 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		const permissions = this.roleOverridesMerged.array.map((key) => inlineCode(t(`permissions:${key}`)));
 		const content = t(Root.ActionSharedRoleSetupAsk, { role: role.name, channels: manageableChannelCount, permissions });
 		if (await promptConfirmation(message, content)) {
-			await this.updateChannelsOverrides(guild, role);
+			const skipped = await this.updateChannelsOverrides(guild, role);
+			if (skipped.length > 0) return this.formatSkippedChannels(t, role, skipped);
 		}
+
+		return null;
+	}
+
+	/**
+	 * Formats the channels that {@linkcode updateChannelsOverrides} could not update.
+	 *
+	 * @param t - The translation function to use.
+	 * @param role - The role that the channels could not be updated for.
+	 * @param skipped - The channels that could not be updated.
+	 */
+	public formatSkippedChannels(t: TFunction, role: Role, skipped: readonly NonThreadGuildBasedChannel[]) {
+		const channels: string[] = skipped.slice(0, 20).map((channel) => channel.toString());
+		if (skipped.length > 20) channels.push(t(Root.SetupRestrictionRoleSkippedMore, { count: skipped.length - 20 }));
+		return t(Root.SetupRestrictionRoleSkipped, { role: role.toString(), channels });
+	}
+
+	/**
+	 * Creates the role for this action and stores it in the guild's settings.
+	 *
+	 * @param guild - The guild to create the role at.
+	 * @param author - The user who authorized the creation.
+	 * @returns The created role.
+	 * @throws {UserError} If the role already exists or if there are too many roles in the guild.
+	 */
+	public async createRole(guild: Guild, author: User): Promise<Role> {
+		const settings = await readSettings(guild);
+		const roleId = settings[this.roleKey];
+		if (roleId && guild.roles.cache.has(roleId)) throw new UserError({ identifier: Root.ActionSetupMuteExists });
+		if (guild.roles.cache.size >= GuildLimits.MaximumRoles) throw new UserError({ identifier: Root.ActionSetupTooManyRoles });
+
+		const role = await guild.roles.create({
+			...this.roleData,
+			reason: `[Role Setup] Authorized by ${author.username} (${author.id}).`
+		});
+		using trx = await writeSettingsTransaction(guild);
+		await trx.write({ [this.roleKey]: role.id }).submit();
+
+		return role;
+	}
+
+	/**
+	 * Changes the role for this action, moving the members that have the previous one to it. Undoing the action only looks
+	 * at the configured role, so they would keep the previous one forever otherwise.
+	 *
+	 * The members that could not be moved are remembered, so using the same role again retries them.
+	 *
+	 * @param guild - The guild to change the role at.
+	 * @param role - The new role.
+	 * @param author - The user who authorized the change.
+	 * @param skipped - The channels that {@linkcode updateChannelsOverrides} could not update for the new role.
+	 * @returns The number of members that could not be moved.
+	 * @throws {UserError} If another action uses the new role, if the previous one is in use and shared with another action, as
+	 * it is unknown which one applied it, or if the previous one restricts any of the skipped channels.
+	 */
+	public replaceRole(guild: Guild, role: Role, author: User, skipped: readonly NonThreadGuildBasedChannel[]): Promise<number> {
+		return this.#runInQueue(guild, () => this.#replaceRole(guild, role, author, skipped));
+	}
+
+	/**
+	 * Ensures {@linkcode replaceRole} would accept the role, for callers with work to do before replacing it.
+	 *
+	 * @param settings - The guild's settings.
+	 * @param role - The role that will replace the configured one.
+	 */
+	public assertReplaceableRole(settings: ReadonlyGuildData, role: Role) {
+		const previousId = settings[this.roleKey];
+		if (previousId === role.id) return;
+
+		// Otherwise members would get both restrictions, and lifting one would lift both:
+		if (this.#isUsedByOthers(settings, role.id)) {
+			throw new UserError({ identifier: Root.SetupRestrictionRoleInUse, context: { role: role.toString() } });
+		}
+
+		// Every role action adds a sticky role, and removes it when undone:
+		if (isNullish(previousId)) return;
+		if (this.#getRestrictedUserIds(settings, previousId).length > 0) this.#assertNotShared(settings, previousId);
 	}
 
 	/**
@@ -128,19 +207,38 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param guild - The guild where the channels are located.
 	 * @param role - The role for which the channel overrides should be updated.
+	 * @returns The channels that could not be updated.
 	 */
 	public async updateChannelsOverrides(guild: Guild, role: Role) {
+		const skipped: NonThreadGuildBasedChannel[] = [];
 		const channels = guild.channels.cache.values();
 		for (const channel of channels) {
 			// Skip threads:
 			if (isThreadChannel(channel)) continue;
 
+			// Skip the channels that this action has nothing to deny in, e.g. a voice restriction in a text channel:
+			if (this.#getChannelOverrides(channel).bitfield === 0n) continue;
+
 			// Skip if the bot can't manage the channel:
-			if (!channel.manageable) continue;
+			if (!channel.manageable) {
+				skipped.push(channel);
+				continue;
+			}
 
 			// Update the channel overrides:
-			await this.updateChannelOverrides(channel, role);
+			try {
+				await this.updateChannelOverrides(channel, role);
+			} catch (error) {
+				// The channel may deny Manage Roles to Skyra, or have a permission she lacks:
+				if (!(error instanceof DiscordAPIError) || error.status >= 500) throw error;
+				// The channel was deleted meanwhile:
+				if (isUnknownChannel(error)) continue;
+				container.logger.warn(this.logPrefix, `Could not update the channel ${channel.id} for ${role.id}:`, error.message);
+				skipped.push(channel);
+			}
 		}
+
+		return skipped;
 	}
 
 	/**
@@ -148,14 +246,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param channel - The channel to update the overrides for.
 	 * @param role - The role to update the overrides with.
-	 * @returns A promise that resolves to `true` if the overrides were updated successfully, or `false` otherwise.
 	 */
 	public async updateChannelOverrides(channel: NonThreadGuildBasedChannel, role: Role) {
-		const options = this.#getChannelOverrides(channel);
-		if (options === null) return false;
-
-		await channel.permissionOverwrites.edit(role, options);
-		return true;
+		await channel.permissionOverwrites.edit(role, this.#getChannelOverrides(channel).options);
 	}
 
 	protected override handleApplyPre(
@@ -164,7 +257,17 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		data: ModerationAction.Data<ContextType>
 	): Awaitable<unknown>;
 
-	protected override async handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+	protected override handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+		return this.#runChange(guild, () => this.#handleApplyPre(guild, entry));
+	}
+
+	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
+
+	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+		return this.#runChange(guild, () => this.#handleUndoPre(guild, entry));
+	}
+
+	async #handleApplyPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
 		const member = await this.#fetchMember(guild, entry);
 		const role = await this.#fetchRole(guild);
 
@@ -187,9 +290,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		Reflect.set(entry, 'extraData' satisfies keyof typeof entry, data);
 	}
 
-	protected override handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>, data: ModerationAction.Data<ContextType>): Awaitable<unknown>;
-
-	protected override async handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
+	async #handleUndoPre(guild: Guild, entry: ModerationAction.Entry<Type>) {
 		const member = await this.#fetchMember(guild, entry);
 		const role = await this.#fetchRole(guild);
 
@@ -199,18 +300,23 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		}
 
 		const { position } = me.roles.highest;
-		if (role.position >= position) {
+		const stickyRoles = getStickyRoles(guild);
+		const replaced = (await stickyRoles.getReplaced(entry.userId, role.id))
+			.map((id) => member.roles.cache.get(id))
+			.filter((role) => !isNullish(role));
+		if ([role, ...replaced].some((role) => role.position >= position)) {
 			throw new UserError({ identifier: Root.ActionRoleHigherPosition });
 		}
-
-		await getStickyRoles(guild).remove(entry.userId, role.id);
 
 		const reason = await this.getReason(guild, entry.reason, true);
 		if (this.replace) {
 			await this.#handleUndoPreRolesReplace(member, role, reason, position);
 		} else {
-			await this.#handleUndoPreRolesRemove(member, role, reason);
+			await this.#handleUndoPreRolesRemove(member, [role, ...replaced], reason);
 		}
+
+		// If Discord refused the change, the member must still be known as restricted, to try again:
+		await stickyRoles.remove(entry.userId, role.id);
 	}
 
 	/**
@@ -285,11 +391,12 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * Handles the undo action for removing the action role from a member.
 	 *
 	 * @param member - The guild member to remove the role from.
-	 * @param role - The role to be removed.
+	 * @param roles - The role to remove, and the ones it replaced.
 	 * @param reason - The reason for removing the role.
 	 */
-	async #handleUndoPreRolesRemove(member: GuildMember, role: Role, reason: string) {
-		await member.roles.remove(role, reason);
+	async #handleUndoPreRolesRemove(member: GuildMember, roles: readonly RoleResolvable[], reason: string) {
+		// Remove one role at a time, as setting the whole list would undo any other change made meanwhile:
+		for (const role of roles) await member.roles.remove(role, reason);
 	}
 
 	/**
@@ -298,20 +405,19 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * If the channel is both a text-based and voice-based channel, it returns the merged role overrides options.
 	 * If the channel is a text-based channel, it returns the text-based role overrides options.
 	 * If the channel is a voice-based channel, it returns the voice-based role overrides options.
-	 * If the channel does not match any of the above conditions, it returns null.
 	 *
 	 * @param channel - The channel to retrieve the overrides for.
-	 * @returns The channel overrides options or null if no overrides are found.
+	 * @returns The channel overrides.
 	 */
 	#getChannelOverrides(channel: NonThreadGuildBasedChannel) {
-		if (isCategoryChannel(channel)) return this.roleOverridesMerged.options;
+		if (isCategoryChannel(channel)) return this.roleOverridesMerged;
 
-		const isText = isTextBasedChannel(channel);
+		// Forums and media channels have no messages of their own, but their posts use these permissions. Stage channels have a
+		// text chat too, which `isTextBasedChannel` leaves out:
+		const isText = channel.isTextBased() || channel.isThreadOnly();
 		const isVoice = isVoiceBasedChannel(channel);
-		if (isText && isVoice) return this.roleOverridesMerged.options;
-		if (isText) return this.roleOverridesText.options;
-		if (isVoice) return this.roleOverridesVoice.options;
-		return null;
+		if (isText && isVoice) return this.roleOverridesMerged;
+		return isText ? this.roleOverridesText : this.roleOverridesVoice;
 	}
 
 	/**
@@ -390,6 +496,140 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		return role;
 	}
 
+	/**
+	 * Runs a change to a member. Actions that replace the roles must not wait: their role can't be changed, and a second one
+	 * would find the roles the first one took gone, and save nothing to give back.
+	 */
+	#runChange<T>(guild: Guild, callback: () => Promise<T>): Promise<T> {
+		return this.replace ? callback() : this.#runInQueue(guild, callback);
+	}
+
+	/**
+	 * Runs a change to a guild's restriction roles or their members. They run one at a time, otherwise a member could get
+	 * the previous role while the others are moved to the new one.
+	 */
+	async #runInQueue<T>(guild: Guild, callback: () => Promise<T>): Promise<T> {
+		const queue = RoleQueues.ensure(guild.id, () => new AsyncQueue());
+		await queue.wait();
+		try {
+			return await callback();
+		} finally {
+			queue.shift();
+			if (queue.remaining === 0) RoleQueues.delete(guild.id);
+		}
+	}
+
+	#getRestrictedUserIds(settings: ReadonlyGuildData, roleId: Snowflake | null) {
+		if (isNullish(roleId)) return [];
+		return settings.stickyRoles.filter((entry) => entry.roles.includes(roleId)).map((entry) => entry.user);
+	}
+
+	#isUsedByOthers(settings: ReadonlyGuildData, roleId: Snowflake) {
+		return RoleKeys.some((key) => key !== this.roleKey && settings[key] === roleId);
+	}
+
+	#assertNotShared(settings: ReadonlyGuildData, roleId: Snowflake) {
+		if (this.#isUsedByOthers(settings, roleId)) throw new UserError({ identifier: Root.SetupRestrictionRoleShared });
+	}
+
+	/**
+	 * Ensures that the new role restricts at least as much as the previous one in the channels that could not be updated.
+	 */
+	#assertKeepsOverrides(previousId: Snowflake, role: Role, skipped: readonly NonThreadGuildBasedChannel[]) {
+		const channels = skipped.filter((channel) => {
+			const { cache } = channel.permissionOverwrites;
+			const previous = cache.get(previousId)?.deny.bitfield ?? 0n;
+			const current = cache.get(role.id)?.deny.bitfield ?? 0n;
+			return (previous & ~current & this.roleOverridesMerged.bitfield) !== 0n;
+		});
+		if (channels.length === 0) return;
+
+		throw new UserError({
+			identifier: Root.SetupRestrictionRoleChannels,
+			context: {
+				previous: roleMention(previousId),
+				role: role.toString(),
+				channels: channels.slice(0, 20).map((channel) => channel.toString())
+			}
+		});
+	}
+
+	async #replaceRole(guild: Guild, role: Role, author: User, skipped: readonly NonThreadGuildBasedChannel[]): Promise<number> {
+		const pending = await this.#replaceRoleSettings(guild, role, skipped);
+		if (pending.size === 0) return 0;
+
+		// The mutes took the previous role from the restricted members, so they must give back the new one:
+		await getModeration(guild).replaceMuteRoles(pending, role.id);
+
+		const moved = new Set<Snowflake>();
+		const reason = `[Role Setup] Authorized by ${author.username} (${author.id}).`;
+		let failed = 0;
+		for (const [userId, previousIds] of pending) {
+			try {
+				const member = await resolveOnErrorCodes(guild.members.fetch(userId), RESTJSONErrorCodes.UnknownMember);
+				// Members who left get the new role when they join back. If a previous role was deleted, the others need the new
+				// one too. If it still exists, somebody took it from them by hand:
+				const isDeleted = previousIds.some((id) => !guild.roles.cache.has(id));
+				if (member && (isDeleted || member.roles.cache.hasAny(...previousIds))) {
+					// The sticky role may have been removed since the settings were changed:
+					if (await getStickyRoles(guild).has(userId, role.id)) await member.roles.add(role.id, reason);
+					// Change one role at a time, as setting the whole list would undo any other change made meanwhile:
+					for (const previousId of previousIds) {
+						if (guild.roles.cache.has(previousId)) await member.roles.remove(previousId, reason);
+					}
+				}
+
+				moved.add(userId);
+			} catch (error) {
+				container.logger.error(this.logPrefix, `Could not replace the roles ${previousIds.join(', ')} of ${userId}:`, error);
+				failed++;
+			}
+		}
+
+		await this.#forgetReplacedRoles(guild, role, moved);
+		return failed;
+	}
+
+	/**
+	 * Replaces the configured role, and the sticky roles of the members it was applied to, in a single write.
+	 *
+	 * @returns The users that may still have a previous role, with those roles.
+	 */
+	async #replaceRoleSettings(guild: Guild, role: Role, skipped: readonly NonThreadGuildBasedChannel[]) {
+		using trx = await writeSettingsTransaction(guild);
+
+		const { settings } = trx;
+		const previousId = settings[this.roleKey];
+		this.assertReplaceableRole(settings, role);
+		if (!isNullish(previousId) && previousId !== role.id) {
+			this.#assertKeepsOverrides(previousId, role, skipped);
+
+			const stickyRoles = settings.stickyRoles.map((entry) => replaceStickyRole(entry, previousId, role.id));
+			await trx.write({ [this.roleKey]: role.id, stickyRoles }).submit();
+		} else if (isNullish(previousId)) {
+			await trx.write({ [this.roleKey]: role.id }).submit();
+		}
+
+		// This includes the ones left by a previous run that failed or did not finish:
+		const pending = new Map<Snowflake, readonly Snowflake[]>();
+		for (const entry of trx.settings.stickyRoles) {
+			const roleIds = entry.roles.includes(role.id) ? getReplacedRoles(entry, role.id) : [];
+			if (roleIds.length > 0) pending.set(entry.user, roleIds);
+		}
+
+		return pending;
+	}
+
+	async #forgetReplacedRoles(guild: Guild, role: Role, userIds: ReadonlySet<Snowflake>) {
+		if (userIds.size === 0) return;
+
+		using trx = await writeSettingsTransaction(guild);
+		const stickyRoles = trx.settings.stickyRoles.map((entry) => {
+			return userIds.has(entry.user) ? withoutReplacedRoles(entry, role.id) : entry;
+		});
+		await trx.write({ stickyRoles }).submit();
+	}
+
 	#extractRoles(member: GuildMember, highestPosition: number) {
 		const keepRoles = new Set<Snowflake>();
 		const removedRoles = new Set<Snowflake>();
@@ -431,4 +671,26 @@ export namespace RoleModerationAction {
 		Attachment = 'rolesRestrictedAttachment',
 		Voice = 'rolesRestrictedVoice'
 	}
+}
+
+const RoleKeys = [
+	RoleModerationAction.RoleKey.All,
+	RoleModerationAction.RoleKey.Reaction,
+	RoleModerationAction.RoleKey.Embed,
+	RoleModerationAction.RoleKey.Emoji,
+	RoleModerationAction.RoleKey.Attachment,
+	RoleModerationAction.RoleKey.Voice
+] as const;
+
+const RoleQueues = new Collection<Snowflake, AsyncQueue>();
+
+function replaceStickyRole(entry: StickyRole, from: Snowflake, to: Snowflake): StickyRole {
+	if (!entry.roles.includes(from)) return entry;
+
+	// If the member still has an even older role, it is now replaced by the new one too:
+	const replaced = [
+		...(entry.replaced ?? []).map((replacement) => (replacement.to === from ? { from: replacement.from, to } : replacement)),
+		{ from, to }
+	].filter((replacement) => replacement.from !== replacement.to);
+	return { user: entry.user, roles: [...new Set(entry.roles.map((id) => (id === from ? to : id)))], replaced };
 }

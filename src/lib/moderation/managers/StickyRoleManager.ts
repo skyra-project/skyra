@@ -23,36 +23,38 @@ export class StickyRoleManager {
 		return roles.includes(roleId);
 	}
 
+	/**
+	 * Gets the roles that were replaced by another, but the member may still have.
+	 */
+	public async getReplaced(userId: string, roleId: string): Promise<readonly string[]> {
+		const settings = await readSettings(this.#guild);
+		const entry = settings.stickyRoles.find((entry) => entry.user === userId);
+		return entry ? getReplacedRoles(entry, roleId) : [];
+	}
+
 	public async fetch(userId: string): Promise<readonly string[]> {
 		// 1.0. If the entry does not exist, return empty array
 		const settings = await readSettings(this.#guild);
 		const entry = settings.stickyRoles.find((entry) => entry.user === userId);
 		if (isNullish(entry)) return [];
 
-		// 2.0. Read the entry and clean the roles:
-		const roles = [...this.cleanRoles(entry.roles)];
+		// 2.0. If all of the roles exist, return them:
+		if ([...this.cleanRoles(entry.roles)].length === entry.roles.length) return entry.roles;
 
-		// 2.1. If the roles are unchanged (have the same size), return them:
-		if (entry.roles.length === roles.length) return entry.roles;
-
-		// 2.2. If the roles are changed and leds to an empty array:
-		if (roles.length === 0) {
-			// 3.0.a. Then delete the entry from the settings:
-			await this.clear(userId);
-			return roles;
-		}
-
-		// 3.0.b. Make a clone with the userId and the fixed roles array:
+		// 3.0. Read the entry again, as it may have changed while waiting for the transaction:
 		using trx = await writeSettingsTransaction(this.#guild);
 
-		const index = settings.stickyRoles.findIndex((entry) => entry.user === userId);
+		const entries = trx.settings.stickyRoles;
+		const index = entries.findIndex((entry) => entry.user === userId);
 		if (index === -1) return [];
 
-		const clone: StickyRole = { user: userId, roles };
-		await trx.write({ stickyRoles: settings.stickyRoles.with(index, clone) }).submit();
+		// 3.1. Remove the roles that no longer exist, and the entry if there are none left:
+		const roles = [...this.cleanRoles(entries[index].roles)];
+		const stickyRoles = roles.length === 0 ? entries.toSpliced(index, 1) : entries.with(index, { ...entries[index], roles });
+		await trx.write({ stickyRoles }).submit();
 
 		// 4.0. Return the updated roles:
-		return clone.roles;
+		return roles;
 	}
 
 	public async add(userId: string, roleId: string): Promise<readonly string[]> {
@@ -76,7 +78,7 @@ export class StickyRoleManager {
 		const roles = [...this.addRole(roleId, entry.roles)];
 
 		// 4. Write the new roles to the settings:
-		await trx.write({ stickyRoles: entries.with(index, { user: entry.user, roles }) }).submit();
+		await trx.write({ stickyRoles: entries.with(index, { ...entry, roles }) }).submit();
 
 		// 5. Return the updated roles:
 		return roles;
@@ -101,7 +103,7 @@ export class StickyRoleManager {
 			trx.write({ stickyRoles: entries.toSpliced(index, 1) });
 		} else {
 			// 3.1.b. Otherwise patch it:
-			trx.write({ stickyRoles: entries.with(index, { user: entry.user, roles }) });
+			trx.write({ stickyRoles: entries.with(index, { ...withoutReplacedRoles(entry, roleId), roles }) });
 		}
 		await trx.submit();
 
@@ -158,4 +160,19 @@ export class StickyRoleManager {
 			if (roles.cache.has(roleId)) yield roleId;
 		}
 	}
+}
+
+/**
+ * Forgets the roles that were replaced by another, for when the member no longer has them, or the other one.
+ */
+export function withoutReplacedRoles(entry: StickyRole, roleId: string): StickyRole {
+	const { replaced, ...rest } = entry;
+	const remaining = replaced?.filter(({ to }) => to !== roleId) ?? [];
+	return remaining.length > 0 ? { ...rest, replaced: remaining } : rest;
+}
+
+export function getReplacedRoles(entry: StickyRole, roleId: string): string[] {
+	const replaced = entry.replaced?.filter(({ to }) => to === roleId) ?? [];
+	// They may have been given again for something else:
+	return replaced.map(({ from }) => from).filter((id) => !entry.roles.includes(id));
 }

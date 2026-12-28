@@ -1,0 +1,17 @@
+import { LanguageKeys } from '#lib/i18n/languageKeys';
+import { ModerationGroupCommand } from '#lib/moderation';
+import { ApplyOptions } from '@sapphire/decorators';
+import { PermissionFlagsBits } from 'discord.js';
+
+const Root = LanguageKeys.Commands.Moderation;
+
+@ApplyOptions<ModerationGroupCommand.Options>({
+	key: Root.ChatInputRole,
+	defaultMemberPermissions: PermissionFlagsBits.ManageRoles,
+	entries: [
+		{ name: 'add', key: Root.ChatInputRoleAdd, command: 'addrole' },
+		{ name: 'remove', key: Root.ChatInputRoleRemove, command: 'removerole' }
+	]
+})
+// Named `moderation-role` because `role` is an alias of the `roles` message command:
+export class UserCommand extends ModerationGroupCommand {}

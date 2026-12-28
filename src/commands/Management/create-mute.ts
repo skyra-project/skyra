@@ -42,10 +42,10 @@ export class UserCommand extends SkyraCommand {
 				return send(message, content);
 			}
 		} else if (await promptConfirmation(message, t(LanguageKeys.Commands.Moderation.ActionSharedRoleSetupNew))) {
-			await ModerationActions.mute.setup(message);
+			const skipped = await ModerationActions.mute.setup(message);
 
 			const content = t(LanguageKeys.Commands.Moderation.Success);
-			await send(message, content);
+			await send(message, skipped ? `${content}\n${skipped}` : content);
 		} else {
 			const content = t(LanguageKeys.Commands.Management.CommandHandlerAborted);
 			await send(message, content);

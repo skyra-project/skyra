@@ -8,6 +8,7 @@ type Type = TypeVariation.Timeout;
 type ValueType = null;
 
 @ApplyOptions<ModerationCommand.Options<Type>>({
+	chatInput: { key: LanguageKeys.Commands.Moderation.ChatInputUntimeout, defaultMemberPermissions: PermissionFlagsBits.ModerateMembers },
 	description: LanguageKeys.Commands.Moderation.TimeoutUndoDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.TimeoutUndoExtended,
 	requiredClientPermissions: [PermissionFlagsBits.ModerateMembers],

@@ -8,6 +8,7 @@ import {
 	type NoId,
 	type OutgoingPayload
 } from '#lib/moderation/workers';
+import { once } from 'node:events';
 
 describe('WorkerHandler', () => {
 	let handler = new WorkerHandler();
@@ -98,6 +99,8 @@ describe('WorkerHandler', () => {
 
 	test('GIVEN ReDoS payload THEN rejects with a TimeoutError', async () => {
 		await handler.start();
+		// Wait for the first heartbeat, as the worker only runs the payload after sending it:
+		if (handler.lastHeartBeat === 0) await once(handler['worker'], 'message');
 
 		const handleMessage = vi.spyOn(handler, 'handleMessage' as any);
 		const restart = vi.spyOn(handler, 'restart');
@@ -110,7 +113,8 @@ describe('WorkerHandler', () => {
 		const given: NoId<IncomingRunRegExpPayload> = { type: IncomingType.RunRegExp, regExp, content: `${'a'.repeat(100)}!` };
 
 		await expect(handler.send(given, 5)).rejects.toBeInstanceOf(TimeoutError);
-		expect(handleMessage).not.toHaveBeenCalled();
+		// The new worker sends a heartbeat too, but nothing may answer the payload:
+		expect(handleMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: 0 }));
 		expect(restart).toHaveBeenCalledTimes(1);
 		expect(destroy).toHaveBeenCalledTimes(1);
 		expect(terminate).toHaveBeenCalledTimes(1);

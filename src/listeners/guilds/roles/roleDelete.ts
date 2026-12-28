@@ -45,7 +45,7 @@ export class UserListener extends Listener {
 	}
 
 	#filterStickyRoles(roles: readonly StickyRole[], role: Role) {
-		const mapped = map(roles, (entry): StickyRole => ({ user: entry.user, roles: entry.roles.filter((srr) => srr !== role.id) }));
+		const mapped = map(roles, (entry): StickyRole => ({ ...entry, roles: entry.roles.filter((srr) => srr !== role.id) }));
 		const filtered = filter(mapped, (entry) => entry.roles.length > 0);
 		return toArray(filtered);
 	}

@@ -36,6 +36,13 @@ export interface DisabledCommandChannel {
 export interface StickyRole {
 	roles: readonly Snowflake[];
 	user: Snowflake;
+	/** The roles the member may still have, after changing the role of a restriction. */
+	replaced?: readonly StickyRoleReplacement[];
+}
+
+export interface StickyRoleReplacement {
+	from: Snowflake;
+	to: Snowflake;
 }
 
 export interface ReactionRole {

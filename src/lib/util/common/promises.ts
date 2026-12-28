@@ -1,6 +1,6 @@
 import { Result, container, err, ok } from '@sapphire/framework';
 import { isThenable, type Awaitable } from '@sapphire/utilities';
-import { DiscordAPIError, type RESTJSONErrorCodes } from 'discord.js';
+import { DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
 
 export async function resolveOnErrorCodes<T>(promise: Promise<T>, ...codes: readonly RESTJSONErrorCodes[]) {
 	try {
@@ -9,6 +9,11 @@ export async function resolveOnErrorCodes<T>(promise: Promise<T>, ...codes: read
 		if (error instanceof DiscordAPIError && codes.includes(error.code as RESTJSONErrorCodes)) return null;
 		throw error;
 	}
+}
+
+/** Whether the error means that the channel no longer exists, and not that Discord failed. */
+export function isUnknownChannel(error: unknown) {
+	return error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownChannel;
 }
 
 export async function toErrorCodeResult<T>(promise: Promise<T>): Promise<Result<T, RESTJSONErrorCodes>> {

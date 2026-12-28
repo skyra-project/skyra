@@ -1,7 +1,6 @@
 import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationCommand } from '#lib/moderation';
-import type { GuildMessage } from '#lib/types';
 import { getModeration } from '#utils/functions';
 import { TypeVariation, type Unlock } from '#utils/moderationConstants';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -12,6 +11,7 @@ type ValueType = Unlock | null;
 
 @ApplyOptions<ModerationCommand.Options<Type>>({
 	aliases: ['k'],
+	chatInput: { key: LanguageKeys.Commands.Moderation.ChatInputKick, defaultMemberPermissions: PermissionFlagsBits.KickMembers },
 	description: LanguageKeys.Commands.Moderation.KickDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.KickExtended,
 	requiredClientPermissions: [PermissionFlagsBits.KickMembers],
@@ -19,18 +19,18 @@ type ValueType = Unlock | null;
 	type: TypeVariation.Kick
 })
 export class UserModerationCommand extends ModerationCommand<Type, ValueType> {
-	protected override async preHandle(message: GuildMessage) {
-		const settings = await readSettings(message.guild);
-		return settings.channelsLogsMemberRemove ? { unlock: getModeration(message.guild).createLock() } : null;
+	protected override async preHandle(source: ModerationCommand.Source) {
+		const settings = await readSettings(source.guild);
+		return settings.channelsLogsMemberRemove ? { unlock: getModeration(source.guild).createLock() } : null;
 	}
 
-	protected override postHandle(_message: GuildMessage, { preHandled }: ModerationCommand.PostHandleParameters<ValueType>) {
+	protected override postHandle(_source: ModerationCommand.Source, { preHandled }: ModerationCommand.PostHandleParameters<ValueType>) {
 		preHandled?.unlock();
 	}
 
-	protected override async checkTargetCanBeModerated(message: GuildMessage, context: ModerationCommand.HandlerParameters<ValueType>) {
-		const member = await super.checkTargetCanBeModerated(message, context);
-		if (member && !member.kickable) throw context.args.t(LanguageKeys.Commands.Moderation.KickNotKickable);
+	protected override async checkTargetCanBeModerated(source: ModerationCommand.Source, context: ModerationCommand.HandlerParameters<ValueType>) {
+		const member = await super.checkTargetCanBeModerated(source, context);
+		if (member && !member.kickable) throw context.t(LanguageKeys.Commands.Moderation.KickNotKickable);
 		return member;
 	}
 }

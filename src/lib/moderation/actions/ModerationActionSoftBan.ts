@@ -27,10 +27,10 @@ export class ModerationActionSoftban extends ModerationAction<number, TypeVariat
 	}
 
 	#getBanReason(t: TFunction, reason: string | null | undefined) {
-		return { reason: isNullishOrEmpty(reason) ? t(Root.ActionSoftBanNoReason) : t(Root.ActionSoftBanReason, { reason }) };
+		return { reason: isNullishOrEmpty(reason) ? t(Root.ActionSoftBanNoReason) : this.cutReason(t(Root.ActionSoftBanReason, { reason })) };
 	}
 
 	#getUnbanReason(t: TFunction, reason: string | null | undefined) {
-		return { reason: isNullishOrEmpty(reason) ? t(Root.ActionUnSoftBanNoReason) : t(Root.ActionUnSoftBanReason, { reason }) };
+		return { reason: isNullishOrEmpty(reason) ? t(Root.ActionUnSoftBanNoReason) : this.cutReason(t(Root.ActionUnSoftBanReason, { reason })) };
 	}
 }

@@ -28,14 +28,19 @@ export class ModerationActionSetNickname extends ModerationAction<string | null,
 		const reason = await (entry.reason
 			? resolveKey(guild, nickname ? Root.ActionSetNicknameSet : Root.ActionSetNicknameRemoved, { reason: entry.reason })
 			: resolveKey(guild, nickname ? Root.ActionSetNicknameNoReasonSet : Root.ActionSetNicknameNoReasonRemoved));
-		await api().guilds.editMember(guild.id, entry.userId, { nick: nickname }, { reason });
+		await api().guilds.editMember(guild.id, entry.userId, { nick: nickname }, { reason: this.cutReason(reason) });
 
 		await this.completeLastModerationEntryFromUser({ guild, userId: entry.userId });
 	}
 
 	protected override async handleUndoPre(guild: Guild, entry: ModerationAction.Entry, data: ModerationAction.Data<string>) {
 		const nickname = data.context || null;
-		await api().guilds.editMember(guild.id, entry.userId, { nick: nickname }, { reason: entry.reason || undefined });
+		await api().guilds.editMember(
+			guild.id,
+			entry.userId,
+			{ nick: nickname },
+			{ reason: entry.reason ? this.cutReason(entry.reason) : undefined }
+		);
 
 		await this.completeLastModerationEntryFromUser({ guild, userId: entry.userId });
 	}

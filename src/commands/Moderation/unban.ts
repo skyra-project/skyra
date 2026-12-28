@@ -1,7 +1,6 @@
 import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationCommand } from '#lib/moderation';
-import type { GuildMessage } from '#lib/types';
 import { getModeration } from '#utils/functions';
 import { TypeVariation, type Unlock } from '#utils/moderationConstants';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -12,6 +11,7 @@ type ValueType = Unlock | null;
 
 @ApplyOptions<ModerationCommand.Options<Type>>({
 	aliases: ['ub'],
+	chatInput: { key: LanguageKeys.Commands.Moderation.ChatInputUnban, defaultMemberPermissions: PermissionFlagsBits.BanMembers },
 	description: LanguageKeys.Commands.Moderation.UnbanDescription,
 	detailedDescription: LanguageKeys.Commands.Moderation.UnbanExtended,
 	requiredClientPermissions: [PermissionFlagsBits.BanMembers],
@@ -20,12 +20,12 @@ type ValueType = Unlock | null;
 	isUndoAction: true
 })
 export class UserModerationCommand extends ModerationCommand<Type, ValueType> {
-	public override async preHandle(message: GuildMessage) {
-		const settings = await readSettings(message.guild);
-		return settings.eventsBanRemove ? { unlock: getModeration(message.guild).createLock() } : null;
+	public override async preHandle(source: ModerationCommand.Source) {
+		const settings = await readSettings(source.guild);
+		return settings.eventsBanRemove ? { unlock: getModeration(source.guild).createLock() } : null;
 	}
 
-	public override postHandle(_message: GuildMessage, { preHandled }: ModerationCommand.PostHandleParameters<ValueType>) {
+	public override postHandle(_source: ModerationCommand.Source, { preHandled }: ModerationCommand.PostHandleParameters<ValueType>) {
 		preHandled?.unlock();
 	}
 }

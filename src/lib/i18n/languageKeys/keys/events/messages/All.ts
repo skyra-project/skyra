@@ -2,6 +2,7 @@ import { FT, T } from '#lib/types';
 import type { ChannelMention, UserMention } from 'discord.js';
 
 export const MessageUpdate = FT<{ channel: `#${string}` }>('events/messages:messageUpdate');
+export const MessageUpdateTooLong = T('events/messages:messageUpdateTooLong');
 export const MessageUpdateUnknown = FT<{ channel: `#${string}` }>('events/messages:messageUpdateUnknown');
 export const MessageDelete = FT<{ channel: `#${string}` }>('events/messages:messageDelete');
 export const MessageDeleteUnknown = FT<{ channel: `#${string}` }>('events/messages:messageDeleteUnknown');

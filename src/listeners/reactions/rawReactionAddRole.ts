@@ -2,7 +2,7 @@ import { readSettings } from '#lib/database';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { Events } from '#lib/types';
 import type { LLRCData } from '#utils/LongLivingReactionCollector';
-import { resolveEmojiId, sendTemporaryMessage, type SerializedEmoji } from '#utils/functions';
+import { findReactionRole, sendTemporaryMessage, type SerializedEmoji } from '#utils/functions';
 import { ApplyOptions } from '@sapphire/decorators';
 import { Listener } from '@sapphire/framework';
 import { resolveKey } from '@sapphire/plugin-i18next';
@@ -11,15 +11,8 @@ import { DiscordAPIError } from 'discord.js';
 @ApplyOptions<Listener.Options>({ event: Events.RawReactionAdd })
 export class UserListener extends Listener {
 	public async run(data: LLRCData, emoji: SerializedEmoji) {
-		const emojiId = resolveEmojiId(emoji);
-
 		const settings = await readSettings(data.guild);
-		const roleEntry = settings.reactionRoles.find(
-			(entry) =>
-				resolveEmojiId(entry.emoji) === emojiId &&
-				entry.channel === data.channel.id &&
-				(entry.message ? entry.message === data.messageId : true)
-		);
+		const roleEntry = findReactionRole(settings, data.channel.id, data.messageId, emoji);
 		if (!roleEntry) return;
 
 		const allRoleSets = settings.rolesUniqueRoleSets;

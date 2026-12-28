@@ -164,12 +164,20 @@ export class UserTask extends Task {
 		const { client, logger } = this.container;
 		const missing = client.guilds.cache.filter((guild) => guild.available && !guildIds.has(guild.id));
 		// More than these may mean that the list is incomplete:
-		if (missing.size > UnconfirmedLimit) return;
+		if (missing.size > UnconfirmedLimit) {
+			logger.warn(`[GUILD CLEANUP] Kept ${missing.size} guilds in the cache that are missing from Discord's list.`);
+			return;
+		}
 
 		for (const [guildId, guild] of missing) {
 			try {
 				// Skyra may have been invited back while waiting, which adds the guild to the cache again:
-				if ((await this.#isRemoved(guildId)) && client.guilds.cache.get(guildId) === guild) client.guilds.cache.delete(guildId);
+				if (!(await this.#isRemoved(guildId)) || client.guilds.cache.get(guildId) !== guild) continue;
+
+				// The same as discord.js does when it receives the event:
+				for (const channelId of guild.channels.cache.keys()) client.channels.cache.delete(channelId);
+				client.voice.adapters.get(guildId)?.destroy();
+				client.guilds.cache.delete(guildId);
 			} catch (error) {
 				logger.error(`[GUILD CLEANUP] Could not check guild ${guildId}:`, error);
 			}

@@ -177,6 +177,13 @@ model Guild {
   @@map("guilds")
 }
 
+model GuildRemoval {
+  guildId   String   @id @map("guild_id") @db.VarChar(19)
+  removedAt DateTime @map("removed_at") @db.Timestamp(6)
+
+  @@map("guild_removals")
+}
+
 model GuildSubscription {
   guildId        String             @map("guild_id") @db.VarChar(19)
   channelId      String             @map("channel_id") @db.VarChar(19)

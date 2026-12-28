@@ -178,6 +178,8 @@ declare module '@skyra/env-utilities' {
 
 		WORKER_COUNT: IntegerString;
 
+		GUILD_CLEANUP_CONFIRM_RECORDED_BEFORE: string;
+
 		DISCORD_TOKEN: string;
 		BOTLIST_SPACE_TOKEN: string;
 		BOTS_FOR_DISCORD_TOKEN: string;

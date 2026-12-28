@@ -228,8 +228,10 @@ export const ChatInputUnrestrictReaction = 'commands/moderation:chatInputUnrestr
 export const ChatInputRestrictVoice = 'commands/moderation:chatInputRestrictVoice';
 export const ChatInputUnrestrictVoice = 'commands/moderation:chatInputUnrestrictVoice';
 
+export const EvidenceNoChannel = T('commands/moderation:evidenceNoChannel');
 export const EvidenceNotImage = T('commands/moderation:evidenceNotImage');
 export const EvidenceTooLarge = T('commands/moderation:evidenceTooLarge');
+export const MuteRoleNotConfigured = T('commands/moderation:muteRoleNotConfigured');
 export const MuteUseTimeout = FT<{ command: string }>('commands/moderation:muteUseTimeout');
 export const RestrictionRoleNotConfigured = T('commands/moderation:restrictionRoleNotConfigured');
 export const RoleHigherHierarchyAuthor = T('commands/moderation:roleHigherHierarchyAuthor');
@@ -240,7 +242,10 @@ export const SetupRestrictionRoleChannels = FT<{ previous: string; role: string;
 );
 export const SetupRestrictionRoleFailed = FT<{ count: number; role: string }>('commands/moderation:setupRestrictionRoleFailed');
 export const SetupRestrictionRoleInUse = FT<{ role: string }>('commands/moderation:setupRestrictionRoleInUse');
+export const SetupRestrictionRoleRetry = T('commands/moderation:setupRestrictionRoleRetry');
 export const SetupRestrictionRoleShared = T('commands/moderation:setupRestrictionRoleShared');
+export const SetupRestrictionRoleSkipped = FT<{ role: string; channels: readonly string[] }>('commands/moderation:setupRestrictionRoleSkipped');
+export const SetupRestrictionRoleSkippedMore = FT<{ count: number }>('commands/moderation:setupRestrictionRoleSkippedMore');
 export const SetupRestrictionRoleSuccess = FT<{ role: string }>('commands/moderation:setupRestrictionRoleSuccess');
 
 export const ChatInputSlowmode = 'commands/moderation:chatInputSlowmode';

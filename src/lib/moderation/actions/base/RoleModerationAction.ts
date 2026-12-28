@@ -2,15 +2,16 @@ import { readSettings, writeSettings, writeSettingsTransaction, type ReadonlyGui
 import { getT } from '#lib/i18n';
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { ModerationAction } from '#lib/moderation/actions/base/ModerationAction';
-import { getReplacedRoles } from '#lib/moderation/managers/StickyRoleManager';
+import { getReplacedRoles, withoutReplacedRoles } from '#lib/moderation/managers/StickyRoleManager';
 import type { GuildMessage } from '#lib/types';
 import { PermissionsBits } from '#utils/bits';
-import { resolveOnErrorCodes } from '#utils/common';
+import { isUnknownChannel, resolveOnErrorCodes } from '#utils/common';
 import { getCodeStyle, getModeration, getStickyRoles, promptConfirmation } from '#utils/functions';
 import type { TypeVariation } from '#utils/moderationConstants';
 import { AsyncQueue } from '@sapphire/async-queue';
-import { GuildLimits, isCategoryChannel, isTextBasedChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
+import { GuildLimits, isCategoryChannel, isThreadChannel, isVoiceBasedChannel } from '@sapphire/discord.js-utilities';
 import { UserError, container, type Awaitable } from '@sapphire/framework';
+import type { TFunction } from '@sapphire/plugin-i18next';
 import { isNullish } from '@sapphire/utilities';
 import {
 	Collection,
@@ -100,7 +101,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param message - The guild message that triggered the setup.
 	 * @param guild - The guild where the setup is being performed.
-	 * @returns A Promise that resolves once the setup is complete.
+	 * @returns What to tell about the channels that could not be updated, or `null` if there are none.
 	 * @throws {UserError} If a mute role already exists or if there are too many roles in the guild.
 	 */
 	public async setup(message: GuildMessage) {
@@ -116,8 +117,24 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 		const permissions = this.roleOverridesMerged.array.map((key) => inlineCode(t(`permissions:${key}`)));
 		const content = t(Root.ActionSharedRoleSetupAsk, { role: role.name, channels: manageableChannelCount, permissions });
 		if (await promptConfirmation(message, content)) {
-			await this.updateChannelsOverrides(guild, role);
+			const skipped = await this.updateChannelsOverrides(guild, role);
+			if (skipped.length > 0) return this.formatSkippedChannels(t, role, skipped);
 		}
+
+		return null;
+	}
+
+	/**
+	 * Formats the channels that {@linkcode updateChannelsOverrides} could not update.
+	 *
+	 * @param t - The translation function to use.
+	 * @param role - The role that the channels could not be updated for.
+	 * @param skipped - The channels that could not be updated.
+	 */
+	public formatSkippedChannels(t: TFunction, role: Role, skipped: readonly NonThreadGuildBasedChannel[]) {
+		const channels: string[] = skipped.slice(0, 20).map((channel) => channel.toString());
+		if (skipped.length > 20) channels.push(t(Root.SetupRestrictionRoleSkippedMore, { count: skipped.length - 20 }));
+		return t(Root.SetupRestrictionRoleSkipped, { role: role.toString(), channels });
 	}
 
 	/**
@@ -199,6 +216,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			// Skip threads:
 			if (isThreadChannel(channel)) continue;
 
+			// Skip the channels that this action has nothing to deny in, e.g. a voice restriction in a text channel:
+			if (this.#getChannelOverrides(channel).bitfield === 0n) continue;
+
 			// Skip if the bot can't manage the channel:
 			if (!channel.manageable) {
 				skipped.push(channel);
@@ -211,6 +231,8 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 			} catch (error) {
 				// The channel may deny Manage Roles to Skyra, or have a permission she lacks:
 				if (!(error instanceof DiscordAPIError) || error.status >= 500) throw error;
+				// The channel was deleted meanwhile:
+				if (isUnknownChannel(error)) continue;
 				container.logger.warn(this.logPrefix, `Could not update the channel ${channel.id} for ${role.id}:`, error.message);
 				skipped.push(channel);
 			}
@@ -224,14 +246,9 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 *
 	 * @param channel - The channel to update the overrides for.
 	 * @param role - The role to update the overrides with.
-	 * @returns A promise that resolves to `true` if the overrides were updated successfully, or `false` otherwise.
 	 */
 	public async updateChannelOverrides(channel: NonThreadGuildBasedChannel, role: Role) {
-		const options = this.#getChannelOverrides(channel);
-		if (options === null) return false;
-
-		await channel.permissionOverwrites.edit(role, options);
-		return true;
+		await channel.permissionOverwrites.edit(role, this.#getChannelOverrides(channel).options);
 	}
 
 	protected override handleApplyPre(
@@ -374,11 +391,12 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * Handles the undo action for removing the action role from a member.
 	 *
 	 * @param member - The guild member to remove the role from.
-	 * @param roles - The role to be removed, and the ones it replaced.
+	 * @param roles - The role to remove, and the ones it replaced.
 	 * @param reason - The reason for removing the role.
 	 */
 	async #handleUndoPreRolesRemove(member: GuildMember, roles: readonly RoleResolvable[], reason: string) {
-		await member.roles.remove(roles.length === 1 ? roles[0] : roles, reason);
+		// Remove one role at a time, as setting the whole list would undo any other change made meanwhile:
+		for (const role of roles) await member.roles.remove(role, reason);
 	}
 
 	/**
@@ -387,20 +405,19 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 	 * If the channel is both a text-based and voice-based channel, it returns the merged role overrides options.
 	 * If the channel is a text-based channel, it returns the text-based role overrides options.
 	 * If the channel is a voice-based channel, it returns the voice-based role overrides options.
-	 * If the channel does not match any of the above conditions, it returns null.
 	 *
 	 * @param channel - The channel to retrieve the overrides for.
-	 * @returns The channel overrides options or null if no overrides are found.
+	 * @returns The channel overrides.
 	 */
 	#getChannelOverrides(channel: NonThreadGuildBasedChannel) {
-		if (isCategoryChannel(channel)) return this.roleOverridesMerged.options;
+		if (isCategoryChannel(channel)) return this.roleOverridesMerged;
 
-		const isText = isTextBasedChannel(channel);
+		// Forums and media channels have no messages of their own, but their posts use these permissions. Stage channels have a
+		// text chat too, which `isTextBasedChannel` leaves out:
+		const isText = channel.isTextBased() || channel.isThreadOnly();
 		const isVoice = isVoiceBasedChannel(channel);
-		if (isText && isVoice) return this.roleOverridesMerged.options;
-		if (isText) return this.roleOverridesText.options;
-		if (isVoice) return this.roleOverridesVoice.options;
-		return null;
+		if (isText && isVoice) return this.roleOverridesMerged;
+		return isText ? this.roleOverridesText : this.roleOverridesVoice;
 	}
 
 	/**
@@ -608,10 +625,7 @@ export abstract class RoleModerationAction<ContextType = never, Type extends Typ
 
 		using trx = await writeSettingsTransaction(guild);
 		const stickyRoles = trx.settings.stickyRoles.map((entry) => {
-			if (!userIds.has(entry.user) || !entry.replaced) return entry;
-
-			const replaced = entry.replaced.filter(({ to }) => to !== role.id);
-			return { user: entry.user, roles: entry.roles, ...(replaced.length > 0 && { replaced }) };
+			return userIds.has(entry.user) ? withoutReplacedRoles(entry, role.id) : entry;
 		});
 		await trx.write({ stickyRoles }).submit();
 	}

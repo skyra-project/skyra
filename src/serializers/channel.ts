@@ -1,4 +1,5 @@
 import { Serializer } from '#lib/database';
+import { validateChannelAccess } from '#utils/util';
 import { ApplyOptions } from '@sapphire/decorators';
 import { isCategoryChannel, isGuildBasedChannelByGuildKey, isNewsChannel, isTextChannel, isVoiceChannel } from '@sapphire/discord.js-utilities';
 import { isNullish, type Awaitable } from '@sapphire/utilities';
@@ -26,8 +27,9 @@ export class UserSerializer extends Serializer<string> {
 	 * @param value The data to stringify
 	 * @param guild The guild given for context in this call
 	 */
-	public override stringify(value: string, context: Serializer.UpdateContext): string {
-		return context.guild.channels.cache.get(value)?.name ?? value;
+	public override stringify(value: string, { guild, viewer }: Serializer.UpdateContext): string {
+		const channel = guild.channels.cache.get(value);
+		return channel && (!viewer || validateChannelAccess(channel, viewer)) ? channel.name : value;
 	}
 
 	private isValidChannel(channel: Channel, type: SerializerType): boolean {

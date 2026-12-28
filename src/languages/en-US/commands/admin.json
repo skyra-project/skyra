@@ -103,5 +103,19 @@
 	"confMenuRenderBack": "Press ◀ to go back",
 	"confMenuInvalidKey": "Invalid Key, please try again with any of the following options.",
 	"confMenuInvalidAction": "Invalid Action, please try again with any of the following options.",
-	"confMenuSaved": "Successfully saved all changes."
+	"confMenuSaved": "Successfully saved all changes.",
+	"chatInputConfName": "conf",
+	"chatInputConfDescription": "View and change this server's settings.",
+	"chatInputConfShowName": "show",
+	"chatInputConfShowDescription": "View the settings, or the value of one of them.",
+	"chatInputConfSetName": "set",
+	"chatInputConfSetDescription": "Change a setting, or add a value to a list.",
+	"chatInputConfRemoveName": "remove",
+	"chatInputConfRemoveDescription": "Remove a value from a list, or clear a setting.",
+	"chatInputConfResetName": "reset",
+	"chatInputConfResetDescription": "Set a setting back to its default value.",
+	"optionsConfKeyName": "key",
+	"optionsConfKeyDescription": "The name of the setting.",
+	"optionsConfValueName": "value",
+	"optionsConfValueDescription": "The value, such as a channel, a role, a duration, or text."
 }

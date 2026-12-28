@@ -447,5 +447,14 @@
 	"chatInputRoleInfoName": "role-info",
 	"chatInputRoleInfoDescription": "View information about a role.",
 	"optionsRoleInfoRoleName": "role",
-	"optionsRoleInfoRoleDescription": "The role to view. Defaults to your highest role."
+	"optionsRoleInfoRoleDescription": "The role to view. Defaults to your highest role.",
+	"chatInputRolesName": "roles",
+	"chatInputRolesDescription": "Get or drop the public roles of this server.",
+	"chatInputRolesListName": "list",
+	"chatInputRolesListDescription": "View the public roles.",
+	"chatInputRolesToggleName": "toggle",
+	"chatInputRolesToggleDescription": "Get a public role, or drop it if you have it.",
+	"optionsRolesRoleName": "role",
+	"optionsRolesRoleDescription": "The public role to get or drop.",
+	"rolesNotFound": "{{REDCROSS}} That is not a public role of this server."
 }

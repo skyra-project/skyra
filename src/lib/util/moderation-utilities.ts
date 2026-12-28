@@ -73,11 +73,19 @@ export function assertMemberPermissions(interaction: ChatInputCommandInteraction
  */
 export async function resolveRoleOption(interaction: ModerationCommand.Interaction): Promise<Role> {
 	const role = interaction.options.getRole('role', true);
-	const t = getSupportedUserLanguageT(interaction);
-	if (role.managed || role.id === interaction.guildId) throw t(Root.RoleNotAssignable);
-
-	const me = await interaction.guild.members.fetchMe();
-	if (role.position >= me.roles.highest.position) throw t(Root.RoleHigherHierarchySkyra);
-	if (!isGuildOwner(interaction.member) && role.position >= interaction.member.roles.highest.position) throw t(Root.RoleHigherHierarchyAuthor);
+	await assertManageableRoles(interaction, [role]);
 	return role;
+}
+
+/**
+ * Ensures both the member and Skyra are allowed to give all the roles.
+ */
+export async function assertManageableRoles(interaction: ChatInputCommandInteraction<'cached'>, roles: Iterable<Role>) {
+	const t = getSupportedUserLanguageT(interaction);
+	const me = await interaction.guild.members.fetchMe();
+	for (const role of roles) {
+		if (role.managed || role.id === interaction.guildId) throw t(Root.RoleNotAssignable);
+		if (role.position >= me.roles.highest.position) throw t(Root.RoleHigherHierarchySkyra);
+		if (!isGuildOwner(interaction.member) && role.position >= interaction.member.roles.highest.position) throw t(Root.RoleHigherHierarchyAuthor);
+	}
 }

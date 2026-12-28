@@ -9,6 +9,13 @@ const prisma = new PrismaClient().$extends({
 				const entry = await prisma.user.findUnique({ where: { id: userId }, select: { moderationDM: true } });
 				return entry?.moderationDM ?? true;
 			},
+			async setModerationDirectMessageEnabled(userId: string, enabled: boolean): Promise<void> {
+				await prisma.user.upsert({
+					where: { id: userId },
+					create: { id: userId, moderationDM: enabled },
+					update: { moderationDM: enabled }
+				});
+			},
 			async toggleModerationDirectMessageEnabled(userId: string): Promise<boolean> {
 				const [entry] = await prisma.$queryRaw<{ moderation_dm: boolean }[]>`
 					INSERT INTO public.user (id, moderation_dm)

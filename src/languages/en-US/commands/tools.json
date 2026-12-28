@@ -45,5 +45,11 @@
 			]
 		]
 	},
-	"whoisMemberRoleListAndMore": "{{count}} more."
+	"whoisMemberRoleListAndMore": "{{count}} more.",
+	"chatInputAvatarName": "avatar",
+	"chatInputAvatarDescription": "View a user's avatar in full size.",
+	"optionsAvatarUserName": "user",
+	"optionsAvatarUserDescription": "The user to get the avatar of. Defaults to you.",
+	"optionsAvatarSizeName": "size",
+	"optionsAvatarSizeDescription": "The size of the image. Defaults to 2048px."
 }

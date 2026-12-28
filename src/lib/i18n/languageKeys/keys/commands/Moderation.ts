@@ -247,3 +247,16 @@ export const SetupRestrictionRoleShared = T('commands/moderation:setupRestrictio
 export const SetupRestrictionRoleSkipped = FT<{ role: string; channels: readonly string[] }>('commands/moderation:setupRestrictionRoleSkipped');
 export const SetupRestrictionRoleSkippedMore = FT<{ count: number }>('commands/moderation:setupRestrictionRoleSkippedMore');
 export const SetupRestrictionRoleSuccess = FT<{ role: string }>('commands/moderation:setupRestrictionRoleSuccess');
+
+export const ChatInputSlowmode = 'commands/moderation:chatInputSlowmode';
+export const OptionsSlowmodeDuration = 'commands/moderation:optionsSlowmodeDuration';
+export const OptionsSlowmodeChannel = 'commands/moderation:optionsSlowmodeChannel';
+export const ChatInputDehoist = 'commands/moderation:chatInputDehoist';
+export const ChatInputModerationDm = 'commands/moderation:chatInputModerationDm';
+export const OptionsModerationDmEnabled = 'commands/moderation:optionsModerationDmEnabled';
+export const SlowmodeAuditLog = FT<{ user: string }>('commands/moderation:slowmodeAuditLog');
+export const SlowmodeChannelReset = FT<{ channel: string }>('commands/moderation:slowmodeChannelReset');
+export const SlowmodeChannelSet = FT<{ channel: string; cooldown: number }>('commands/moderation:slowmodeChannelSet');
+export const SlowmodeInvalidChannel = T('commands/moderation:slowmodeInvalidChannel');
+export const SlowmodeNotManageable = FT<{ channel: string }>('commands/moderation:slowmodeNotManageable');
+export const SlowmodeMissingPermissions = FT<{ channel: string }>('commands/moderation:slowmodeMissingPermissions');

@@ -1,7 +1,6 @@
 import { LanguageKeys } from '#lib/i18n/languageKeys';
 import { Events } from '#lib/types';
-import { floatPromise } from '#utils/common';
-import { streamNotificationDrip } from '#utils/twitch';
+import { sendStreamNotification } from '#utils/twitch';
 import { extractDetailedMentions } from '#utils/util';
 import { TimestampStyles, time } from '@discordjs/builders';
 import { ApplyOptions } from '@sapphire/decorators';
@@ -30,10 +29,6 @@ export class UserListener extends Listener<Events.TwitchStreamOffline> {
 		if (twitchSubscription) {
 			// Iterate over all the guilds that are subscribed to this streamer and subscription type
 			for (const guildSubscription of twitchSubscription.guildSubscription) {
-				if (streamNotificationDrip(`${twitchSubscription.streamerId}-${guildSubscription.channelId}-${TwitchEventSubTypes.StreamOffline}`)) {
-					continue;
-				}
-
 				// Retrieve the guild, if not found, skip to the next loop cycle.
 				const guild = this.container.client.guilds.cache.get(guildSubscription.guildId);
 				if (typeof guild === 'undefined') continue;
@@ -51,12 +46,10 @@ export class UserListener extends Listener<Events.TwitchStreamOffline> {
 				// If the message could not be retrieved then skip this notification.
 				if (!isNullishOrEmpty(guildSubscription.message)) {
 					const detailedMentions = extractDetailedMentions(guildSubscription.message);
-					floatPromise(
-						channel.send({
-							content: this.buildMessage(guildSubscription.message, date, t),
-							allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
-						})
-					);
+					void sendStreamNotification(twitchSubscription.streamerId, channel, TwitchEventSubTypes.StreamOffline, {
+						content: this.buildMessage(guildSubscription.message, date, t),
+						allowedMentions: { parse: detailedMentions.parse, users: [...detailedMentions.users], roles: [...detailedMentions.roles] }
+					});
 				}
 			}
 		}

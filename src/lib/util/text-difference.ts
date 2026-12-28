@@ -48,8 +48,8 @@ export function getTextDifference(old: string, current: string, notice: string):
 		getExcerpt(old, start, Math.max(MaximumExcerptsLength - (current.length - start), half)),
 		getExcerpt(current, start, Math.max(MaximumExcerptsLength - (old.length - start), half))
 	];
-	const lines: string[] = [strikethrough(excerpts[0]), bold(excerpts[1])];
-	if (excerpts.some((excerpt) => excerpt.endsWith('…'))) lines.push(notice);
+	const lines: string[] = [strikethrough(excerpts[0].text), bold(excerpts[1].text)];
+	if (excerpts.some((excerpt) => excerpt.isCut)) lines.push(notice);
 	return lines.join('\n');
 }
 
@@ -68,14 +68,14 @@ function formatChanges(changes: readonly Change[], context: number): string {
 		.join(' ');
 }
 
-function getExcerpt(text: string, start: number, maximum: number): string {
+function getExcerpt(text: string, start: number, maximum: number) {
 	start = getBoundary(text, start);
 	const prefix = start === 0 ? '' : '…';
-	if (prefix.length + text.length - start <= maximum) return prefix + text.slice(start);
+	if (prefix.length + text.length - start <= maximum) return { text: prefix + text.slice(start), isCut: false };
 
 	// The ellipsis at the end is part of the length
 	const end = getBoundary(text, start + maximum - prefix.length - 1);
-	return `${prefix}${text.slice(start, end)}…`;
+	return { text: `${prefix}${text.slice(start, end)}…`, isCut: true };
 }
 
 /** Moves a position back if it is in the middle of an emoji's surrogate pair or after a backslash that escapes. */

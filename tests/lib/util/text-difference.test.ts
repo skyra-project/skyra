@@ -64,4 +64,10 @@ describe('getTextDifference', () => {
 		expect(result).toContain(old);
 		expect(result).toContain(current);
 	});
+
+	test('GIVEN a whole text that ends with an ellipsis THEN does not add the notice', () => {
+		const text = 'a'.repeat(1000);
+		const result = getTextDifference(`${text}${'b'.repeat(1700)}…`, `${text}${'c'.repeat(1700)}…`);
+		expect(result).toMatch(/^~~….+b…~~\n\*\*….+c…\*\*$/);
+	});
 });

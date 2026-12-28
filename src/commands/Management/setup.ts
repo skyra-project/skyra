@@ -81,6 +81,9 @@ export class UserCommand extends SkyraCommand {
 		const t = getSupportedUserLanguageT(interaction);
 		const content = [t(Root.SetupRestrictionRoleSuccess, { role: roleMention(role.id) })];
 		if (failed > 0) content.push(t(Root.SetupRestrictionRoleFailed, { count: failed, role: roleMention(role.id) }));
+		if (skipped.length > 0) {
+			content.push(action.formatSkippedChannels(t, role, skipped), t(Root.SetupRestrictionRoleRetry));
+		}
 		return interaction.editReply({ content: content.join('\n') });
 	}
 }

@@ -6,8 +6,9 @@ import type { RoleTypeVariation } from '#lib/moderation';
 import { ModerationCommand } from '#lib/moderation/structures/ModerationCommand';
 import type { GuildMessage } from '#lib/types';
 import { isAdmin, promptConfirmation, promptForMessage } from '#utils/functions';
+import { TypeVariation } from '#utils/moderationConstants';
 import type { Argument } from '@sapphire/framework';
-import { send } from '@sapphire/plugin-editable-commands';
+import { free, send } from '@sapphire/plugin-editable-commands';
 import { PermissionFlagsBits, type Role } from 'discord.js';
 
 export abstract class SetUpModerationCommand<Type extends RoleTypeVariation, ValueType> extends ModerationCommand<Type, ValueType> {
@@ -39,7 +40,10 @@ export abstract class SetUpModerationCommand<Type extends RoleTypeVariation, Val
 		const settings = await readSettings(interaction.guild);
 		const roleId = settings[this.action.roleKey];
 		if (!roleId || !interaction.guild.roles.cache.has(roleId)) {
-			throw getSupportedUserLanguageT(interaction)(LanguageKeys.Commands.Moderation.RestrictionRoleNotConfigured);
+			// `/setup` has no mute role, as `/mute` only points to `/timeout`:
+			const { MuteRoleNotConfigured, RestrictionRoleNotConfigured } = LanguageKeys.Commands.Moderation;
+			const key = this.action.type === TypeVariation.Mute ? MuteRoleNotConfigured : RestrictionRoleNotConfigured;
+			throw getSupportedUserLanguageT(interaction)(key);
 		}
 
 		return super.chatInputRun(interaction);
@@ -64,10 +68,12 @@ export abstract class SetUpModerationCommand<Type extends RoleTypeVariation, Val
 			const role = (await this.askForRole(message, args, context)).unwrapRaw();
 			await writeSettings(message.guild, { [this.action.roleKey]: role.id });
 		} else if (await promptConfirmation(message, t(LanguageKeys.Commands.Moderation.ActionSharedRoleSetupNew))) {
-			await this.action.setup(message);
+			const skipped = await this.action.setup(message);
 
 			const content = t(LanguageKeys.Commands.Moderation.Success);
-			await send(message, content);
+			await send(message, skipped ? `${content}\n${skipped}` : content);
+			// Otherwise the result of the action would replace it:
+			if (skipped) free(message);
 		} else {
 			this.error(LanguageKeys.Commands.Management.CommandHandlerAborted);
 		}
